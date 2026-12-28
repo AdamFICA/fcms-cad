@@ -1,0 +1,54 @@
+{
+  "commands": [
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "L",
+        "expression": "60 mm"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "W",
+        "expression": "40 mm"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "T",
+        "expression": "6 mm"
+      }
+    },
+    {
+      "command": "parameters.add",
+      "params": {
+        "name": "H",
+        "expression": "40 mm"
+      }
+    },
+    {
+      "command": "solid.box",
+      "params": {
+        "length": "L",
+        "width": "W",
+        "height": "T",
+        "body_name": "Bracket"
+      }
+    },
+    {
+      "command": "solid.box",
+      "params": {
+        "length": "L",
+        "width": "T",
+        "height": "H",
+        "operation": "join",
+        "targets": [
+          "Bracket"
+        ],
+        "name": "Upright"
+      }
+    }
+  ]
+}

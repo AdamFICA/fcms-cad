@@ -1,0 +1,22 @@
+# Insert inside (fcms_site) in /etc/caddy/Caddyfile, beside the /ts handlers.
+# Do not apply until Howie approves the live Caddy change.
+# Then: sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy
+
+	# SolidCraft CAD — own container on loopback :8083
+	handle /cad {
+		redir * /cad/ permanent
+	}
+	handle_path /cad/* {
+		reverse_proxy 127.0.0.1:8083 {
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host {host}
+			header_up X-Forwarded-Prefix /cad
+			transport http {
+				read_timeout 5m
+				write_timeout 5m
+			}
+		}
+	}

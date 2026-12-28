@@ -1,0 +1,12 @@
+.env
+.bootstrap_password
+.generated_secrets
+sessions/*
+!sessions/.gitkeep
+!sessions/nonces/
+sessions/nonces/*
+!sessions/nonces/.gitkeep
+exports/*
+!exports/.gitkeep
+designs/*
+!designs/.gitkeep

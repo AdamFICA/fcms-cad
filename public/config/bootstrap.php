@@ -1,0 +1,464 @@
+<?php
+/**
+ * SolidCraft CAD helpers. Not a public URL (Apache denies /config).
+ */
+
+const CAD_DESIGNS = '/var/www/designs';
+const CAD_EXPORTS = '/var/www/exports';
+const CAD_SESSIONS = '/var/www/sessions';
+const CAD_EDITOR = '/opt/solidcraft-editor';
+const CAD_CLI = '/usr/local/bin/solidcraft-cli';
+const CAD_GIT = '/usr/bin/git';
+
+function cad_env_load(): void {
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+    $path = '/var/www/cad.env';
+    if (!is_readable($path)) {
+        return;
+    }
+    $lines = file($path, FILE_IGNORE_NEW_LINES);
+    if ($lines === false) {
+        return;
+    }
+    foreach ($lines as $line) {
+        $line = trim($line);
+        if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) {
+            continue;
+        }
+        [$k, $v] = explode('=', $line, 2);
+        $k = trim($k);
+        $v = trim($v);
+        if ($v !== '' && ($v[0] === '"' || $v[0] === "'") && str_ends_with($v, $v[0])) {
+            $v = substr($v, 1, -1);
+        }
+        if ($k === '') {
+            continue;
+        }
+        if (getenv($k) === false) {
+            putenv($k . '=' . $v);
+        }
+        $_ENV[$k] = $v;
+    }
+}
+
+function cad_env(string $key, string $default = ''): string {
+    cad_env_load();
+    if (isset($_ENV[$key]) && (string)$_ENV[$key] !== '') {
+        return trim((string)$_ENV[$key]);
+    }
+    $got = getenv($key);
+    if ($got === false || $got === '') {
+        return $default;
+    }
+    return trim((string)$got);
+}
+
+function cad_base(): string {
+    $fwd = $_SERVER['HTTP_X_FORWARDED_PREFIX'] ?? '';
+    if (is_string($fwd) && $fwd !== '') {
+        $fwd = '/' . trim($fwd, '/');
+        return $fwd === '/' ? '' : $fwd;
+    }
+    // Direct loopback (127.0.0.1:8083) has no prefix. Public traffic always sends X-Forwarded-Prefix.
+    return '';
+}
+
+function cad_url(string $path = '/'): string {
+    if ($path === '' || $path[0] !== '/') {
+        $path = '/' . $path;
+    }
+    return cad_base() . $path;
+}
+
+function cad_h(?string $s): string {
+    return htmlspecialchars((string)$s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+function cad_version(): string {
+    $v = @file_get_contents('/var/www/VERSION');
+    return $v === false ? '' : trim($v);
+}
+
+function cad_user(): ?array {
+    if (empty($_SESSION['cad_user']) || !is_array($_SESSION['cad_user'])) {
+        return null;
+    }
+    return $_SESSION['cad_user'];
+}
+
+function cad_require_user(): array {
+    $u = cad_user();
+    if ($u === null) {
+        header('Location: ' . cad_url('/login'), true, 303);
+        exit;
+    }
+    return $u;
+}
+
+function cad_csrf(): string {
+    if (empty($_SESSION['csrf']) || !is_string($_SESSION['csrf'])) {
+        $_SESSION['csrf'] = bin2hex(random_bytes(16));
+    }
+    return $_SESSION['csrf'];
+}
+
+function cad_csrf_ok(): bool {
+    $sent = $_POST['csrf'] ?? '';
+    $have = $_SESSION['csrf'] ?? '';
+    return is_string($sent) && is_string($have) && $have !== '' && hash_equals($have, $sent);
+}
+
+function cad_flash(?string $msg = null, string $kind = 'ok'): ?array {
+    if ($msg !== null) {
+        $_SESSION['flash'] = ['msg' => $msg, 'kind' => $kind];
+        return null;
+    }
+    if (empty($_SESSION['flash']) || !is_array($_SESSION['flash'])) {
+        return null;
+    }
+    $f = $_SESSION['flash'];
+    unset($_SESSION['flash']);
+    return $f;
+}
+
+function cad_b64url_decode(string $s) {
+    $s = strtr($s, '-_', '+/');
+    $pad = strlen($s) % 4;
+    if ($pad) {
+        $s .= str_repeat('=', 4 - $pad);
+    }
+    return base64_decode($s, true);
+}
+
+function cad_slug_ok(string $slug): bool {
+    return (bool)preg_match('/^[a-z0-9][a-z0-9_-]{0,62}$/', $slug);
+}
+
+function cad_file_ok(string $name): bool {
+    return (bool)preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(json|sc)$/', $name);
+}
+
+function cad_export_name_ok(string $name): bool {
+    return (bool)preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,160}\.(json|sc|step|stp|stl|png)$/', $name);
+}
+
+/** Resolve a path under $root. Returns real path or null. */
+function cad_under(string $root, string $rel): ?string {
+    $rel = str_replace('\\', '/', $rel);
+    if ($rel === '' || str_contains($rel, "\0") || str_starts_with($rel, '/') || preg_match('#(^|/)\.\.(/|$)#', $rel)) {
+        return null;
+    }
+    $rootReal = realpath($root);
+    if ($rootReal === false) {
+        return null;
+    }
+    $full = $rootReal . '/' . $rel;
+    $real = realpath($full);
+    if ($real === false) {
+        return null;
+    }
+    if ($real !== $rootReal && !str_starts_with($real, $rootReal . '/')) {
+        return null;
+    }
+    return $real;
+}
+
+/**
+ * Run a program with an argv array. Never passes a shell string.
+ * @param list<string> $argv
+ * @return array{code:int, stdout:string, stderr:string}
+ */
+function cad_proc(array $argv, ?string $cwd = null, int $timeout = 180): array {
+    $allowed = [CAD_CLI, CAD_GIT];
+    if ($argv === [] || !in_array($argv[0], $allowed, true)) {
+        return ['code' => 127, 'stdout' => '', 'stderr' => 'refused: program is not allowed'];
+    }
+    $desc = [
+        0 => ['pipe', 'r'],
+        1 => ['pipe', 'w'],
+        2 => ['pipe', 'w'],
+    ];
+    $env = [
+        'PATH' => '/usr/local/bin:/usr/bin:/bin',
+        'HOME' => '/tmp',
+        'LANG' => 'C.UTF-8',
+        'GIT_CONFIG_NOSYSTEM' => '0',
+        'GIT_TERMINAL_PROMPT' => '0',
+    ];
+    $proc = proc_open($argv, $desc, $pipes, $cwd, $env);
+    if (!is_resource($proc)) {
+        return ['code' => 127, 'stdout' => '', 'stderr' => 'could not start ' . basename($argv[0])];
+    }
+    fclose($pipes[0]);
+    stream_set_blocking($pipes[1], false);
+    stream_set_blocking($pipes[2], false);
+    $stdout = '';
+    $stderr = '';
+    $start = time();
+    while (true) {
+        $stdout .= stream_get_contents($pipes[1]) ?: '';
+        $stderr .= stream_get_contents($pipes[2]) ?: '';
+        $status = proc_get_status($proc);
+        if (!$status['running']) {
+            break;
+        }
+        if ((time() - $start) > $timeout) {
+            proc_terminate($proc);
+            $stderr .= "\ntimed out";
+            break;
+        }
+        usleep(50000);
+    }
+    $stdout .= stream_get_contents($pipes[1]) ?: '';
+    $stderr .= stream_get_contents($pipes[2]) ?: '';
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $code = proc_close($proc);
+    if (isset($status['exitcode']) && $status['exitcode'] >= 0) {
+        $code = $status['exitcode'];
+    }
+    return ['code' => (int)$code, 'stdout' => $stdout, 'stderr' => $stderr];
+}
+
+function cad_git(array $args, ?string $cwd = null): array {
+    $argv = array_merge([CAD_GIT, '-c', 'safe.directory=/var/www/designs', '-c', 'safe.directory=*'], $args);
+    return cad_proc($argv, $cwd ?? CAD_DESIGNS);
+}
+
+function cad_git_commit(string $rel, string $message, array $user): array {
+    $name = trim((string)($user['name'] ?? ''));
+    if ($name === '') {
+        $name = trim((string)($user['login'] ?? 'cad'));
+    }
+    $login = preg_replace('/[^A-Za-z0-9._-]+/', '', (string)($user['login'] ?? 'cad')) ?: 'cad';
+    $email = $login . '@fcms.local';
+    $add = cad_git(['add', '--', $rel]);
+    if ($add['code'] !== 0) {
+        return $add;
+    }
+    return cad_git([
+        '-c', 'user.name=' . $name,
+        '-c', 'user.email=' . $email,
+        'commit', '-m', $message, '--', $rel,
+    ]);
+}
+
+function cad_projects(): array {
+    $out = [];
+    if (!is_dir(CAD_DESIGNS)) {
+        return $out;
+    }
+    foreach (scandir(CAD_DESIGNS) ?: [] as $name) {
+        if ($name === '.' || $name === '..' || $name === '.git') {
+            continue;
+        }
+        $path = CAD_DESIGNS . '/' . $name;
+        if (is_dir($path) && cad_slug_ok($name)) {
+            $out[] = $name;
+        }
+    }
+    sort($out);
+    return $out;
+}
+
+function cad_design_files(string $slug): array {
+    $dir = cad_under(CAD_DESIGNS, $slug);
+    $files = [];
+    if ($dir === null || !is_dir($dir)) {
+        return $files;
+    }
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $f) {
+        if (!$f->isFile()) {
+            continue;
+        }
+        $name = $f->getFilename();
+        if (!preg_match('/\.(json|sc)$/i', $name)) {
+            continue;
+        }
+        $rel = substr($f->getPathname(), strlen($dir) + 1);
+        $files[] = [
+            'rel' => $rel,
+            'name' => $name,
+            'size' => $f->getSize(),
+            'mtime' => $f->getMTime(),
+        ];
+    }
+    usort($files, fn($a, $b) => strcmp($a['rel'], $b['rel']));
+    return $files;
+}
+
+function cad_log(string $pathspec = '', int $limit = 30): array {
+    $args = ['log', '-n', (string)$limit, '--date=iso-strict', '--pretty=format:%h%x09%an%x09%ad%x09%s'];
+    if ($pathspec !== '') {
+        $args[] = '--';
+        $args[] = $pathspec;
+    }
+    $r = cad_git($args);
+    $rows = [];
+    if ($r['code'] !== 0 || trim($r['stdout']) === '') {
+        return $rows;
+    }
+    foreach (explode("\n", trim($r['stdout'])) as $line) {
+        $parts = explode("\t", $line, 4);
+        if (count($parts) < 4) {
+            continue;
+        }
+        $rows[] = ['hash' => $parts[0], 'author' => $parts[1], 'date' => $parts[2], 'message' => $parts[3]];
+    }
+    return $rows;
+}
+
+function cad_nonce_consume(string $nonce, int $exp): bool {
+    if (!preg_match('/^[a-f0-9]{32}$/', $nonce)) {
+        return false;
+    }
+    $dir = CAD_SESSIONS . '/nonces';
+    if (!is_dir($dir) && !mkdir($dir, 0770, true) && !is_dir($dir)) {
+        return false;
+    }
+    // Drop expired nonce files.
+    foreach (glob($dir . '/*') ?: [] as $f) {
+        $stamp = (int)@file_get_contents($f);
+        if ($stamp > 0 && $stamp < time() - 120) {
+            @unlink($f);
+        }
+    }
+    $path = $dir . '/' . $nonce;
+    $fh = @fopen($path, 'x');
+    if ($fh === false) {
+        return false;
+    }
+    fwrite($fh, (string)$exp);
+    fclose($fh);
+    return true;
+}
+
+function cad_sso_verify(string $token): array {
+    $secret = cad_env('FCMS_CAD_SSO_SECRET');
+    if ($secret === '') {
+        return ['ok' => false, 'error' => 'FCMS sign-in is not configured.'];
+    }
+    $parts = explode('.', $token);
+    if (count($parts) !== 2 || $parts[0] === '' || $parts[1] === '') {
+        return ['ok' => false, 'error' => 'Sign-in ticket is malformed.'];
+    }
+    [$body, $sig] = $parts;
+    $expect = rtrim(strtr(base64_encode(hash_hmac('sha256', $body, $secret, true)), '+/', '-_'), '=');
+    if (!hash_equals($expect, $sig)) {
+        return ['ok' => false, 'error' => 'Sign-in ticket signature is not valid.'];
+    }
+    $json = cad_b64url_decode($body);
+    if ($json === false) {
+        return ['ok' => false, 'error' => 'Sign-in ticket payload is not valid.'];
+    }
+    $payload = json_decode($json, true);
+    if (!is_array($payload)) {
+        return ['ok' => false, 'error' => 'Sign-in ticket payload is not valid.'];
+    }
+    if ((int)($payload['v'] ?? 0) !== 1) {
+        return ['ok' => false, 'error' => 'Sign-in ticket version is not supported.'];
+    }
+    $sub = (int)($payload['sub'] ?? 0);
+    $iat = (int)($payload['iat'] ?? 0);
+    $exp = (int)($payload['exp'] ?? 0);
+    $nonce = (string)($payload['n'] ?? '');
+    $now = time();
+    if ($sub <= 0 || $iat <= 0 || $exp <= 0) {
+        return ['ok' => false, 'error' => 'Sign-in ticket is incomplete.'];
+    }
+    if ($exp < $now - 5 || $iat > $now + 30) {
+        return ['ok' => false, 'error' => 'Sign-in ticket has expired. Open CAD again from FCMS.'];
+    }
+    if ($exp - $iat > 120) {
+        return ['ok' => false, 'error' => 'Sign-in ticket lifetime is not valid.'];
+    }
+    if (!cad_nonce_consume($nonce, $exp)) {
+        return ['ok' => false, 'error' => 'Sign-in ticket was already used or is not valid.'];
+    }
+    $login = (string)($payload['login'] ?? '');
+    $name = (string)($payload['name'] ?? '');
+    if ($name === '') {
+        $name = $login !== '' ? $login : ('Employee ' . $sub);
+    }
+    return ['ok' => true, 'user' => [
+        'sub' => $sub,
+        'login' => $login,
+        'name' => $name,
+        'via' => 'fcms',
+    ]];
+}
+
+function cad_login_local(string $login, string $password): bool {
+    $admin = cad_env('CAD_BOOTSTRAP_ADMIN');
+    if ($admin === '' || !hash_equals($admin, $login)) {
+        return false;
+    }
+    $hash = cad_env('CAD_BOOTSTRAP_PASSWORD_HASH');
+    if ($hash !== '') {
+        return password_verify($password, $hash);
+    }
+    $plain = cad_env('CAD_BOOTSTRAP_PASSWORD');
+    if ($plain === '') {
+        return false;
+    }
+    return hash_equals($plain, $password);
+}
+
+function cad_starter_json(): string {
+    $doc = [
+        'commands' => [
+            ['command' => 'parameters.add', 'params' => ['name' => 'L', 'expression' => '60 mm']],
+            ['command' => 'parameters.add', 'params' => ['name' => 'W', 'expression' => '40 mm']],
+            ['command' => 'parameters.add', 'params' => ['name' => 'T', 'expression' => '6 mm']],
+            ['command' => 'parameters.add', 'params' => ['name' => 'H', 'expression' => '40 mm']],
+            ['command' => 'solid.box', 'params' => ['length' => 'L', 'width' => 'W', 'height' => 'T', 'body_name' => 'Bracket']],
+            ['command' => 'solid.box', 'params' => ['length' => 'L', 'width' => 'T', 'height' => 'H', 'operation' => 'join', 'targets' => ['Bracket'], 'name' => 'Upright']],
+        ],
+    ];
+    return json_encode($doc, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+}
+
+function cad_mime(string $file): string {
+    $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
+    return match ($ext) {
+        'html' => 'text/html; charset=utf-8',
+        'js' => 'text/javascript; charset=utf-8',
+        'css' => 'text/css; charset=utf-8',
+        'wasm' => 'application/wasm',
+        'json' => 'application/json',
+        'webmanifest' => 'application/manifest+json',
+        'svg' => 'image/svg+xml',
+        'png' => 'image/png',
+        'jpg', 'jpeg' => 'image/jpeg',
+        'ico' => 'image/x-icon',
+        'otf' => 'font/otf',
+        'ttf' => 'font/ttf',
+        'woff' => 'font/woff',
+        'woff2' => 'font/woff2',
+        'txt' => 'text/plain; charset=utf-8',
+        'map' => 'application/json',
+        default => 'application/octet-stream',
+    };
+}
+
+function cad_send_file(string $path, string $downloadName, bool $attachment): void {
+    if (!is_file($path) || !is_readable($path)) {
+        http_response_code(404);
+        echo 'Not found';
+        return;
+    }
+    $mime = cad_mime($downloadName);
+    header('Content-Type: ' . $mime);
+    header('Content-Length: ' . (string)filesize($path));
+    header('X-Content-Type-Options: nosniff');
+    if ($attachment) {
+        $safe = str_replace(['"', '\\', "\r", "\n"], '', $downloadName);
+        header('Content-Disposition: attachment; filename="' . $safe . '"');
+    }
+    readfile($path);
+}

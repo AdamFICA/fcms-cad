@@ -1,0 +1,34 @@
+# SolidCraft CAD (/cad/) — joins the existing FCMS Docker network.
+# App is loopback-only. Caddy on the host will route /cad* → 127.0.0.1:8083
+# after the snippet in deploy/caddy/cad.snippet is applied.
+# The browser editor is baked into the image at /opt/solidcraft-editor, so the
+# ./public bind mount does not hide it.
+
+services:
+  web:
+    build: ./docker
+    container_name: cad-web
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: ${CAD_TIMEZONE:-America/New_York}
+      CAD_BASE: ${CAD_BASE:-/cad}
+      CAD_TIMEZONE: ${CAD_TIMEZONE:-America/New_York}
+    ports:
+      - "127.0.0.1:8083:80"
+    volumes:
+      - ./public:/var/www/html
+      - ./designs:/var/www/designs
+      - ./exports:/var/www/exports
+      - ./sessions:/var/www/sessions
+      - ./.env:/var/www/cad.env:ro
+      - ./VERSION:/var/www/VERSION:ro
+      - ./docker/cad-security.ini:/usr/local/etc/php/conf.d/zz-cad-security.ini:ro
+      - ./docker/cad-apache-harden.conf:/etc/apache2/conf-available/cad-harden.conf:ro
+    networks:
+      - backend
+
+networks:
+  backend:
+    name: fcms_backend
+    external: true

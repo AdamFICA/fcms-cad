@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/config/bootstrap.php';
+require_once __DIR__ . '/config/shipping_brackets.php';
 
 session_start();
 
@@ -25,6 +26,7 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
     $nav = [
         '/' => 'Projects',
         '/new' => 'New design',
+        '/brackets' => 'Bracket Generator',
     ];
     echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">';
     echo '<meta name="viewport" content="width=device-width, initial-scale=1">';
@@ -1241,6 +1243,11 @@ if ($path === '/download') {
     }
     http_response_code(404);
     echo 'Not found';
+    exit;
+}
+
+if ($path === '/brackets') {
+    cad_bracket_page($user);
     exit;
 }
 

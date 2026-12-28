@@ -181,3 +181,32 @@ dialog.bom-modal { width: min(1040px, calc(100vw - 24px)); }
 .commit-table a.commit-link:hover, .commit-table a.commit-link:focus { color: #c8102e; text-decoration: underline; }
 .commit-projects { line-height: 2; min-width: 160px; }
 .link-pill.commit-project { max-width: 260px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+
+/* Bracket Generator */
+.family-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 12px; }
+.family-tab { border: 0; cursor: pointer; font: inherit; }
+.preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.preset-btn { display: grid; gap: 2px; text-align: left; background: #fff; color: #1f2328; border: 1px solid #c5c9d1; border-radius: 6px; padding: 8px 10px; cursor: pointer; font: inherit; }
+.preset-btn span { color: #4b5563; font-size: 0.85rem; }
+.preset-btn.selected { border-color: #c8102e; box-shadow: 0 0 0 2px rgba(200, 16, 46, 0.18); background: #fff5f6; }
+.bracket-layout { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.9fr); gap: 18px; align-items: start; }
+.bracket-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+.bracket-fields label { font-size: 0.92rem; }
+.bracket-fields input, .bracket-fields select { font-weight: 400; width: 100%; }
+.bracket-fields label.check { grid-column: 1 / -1; }
+.bracket-side-col { position: sticky; top: 70px; }
+#bracket-svg svg { display: block; background: #fafafa; border: 1px solid #e2e4e8; border-radius: 6px; }
+.dg-title { font: 700 12px sans-serif; fill: #1f2328; }
+.dg-dim { font: 11px sans-serif; fill: #374151; }
+.dg-label { font: 700 11px sans-serif; fill: #4b5563; }
+.spec-table { width: 100%; border-collapse: collapse; }
+.spec-table th, .spec-table td { text-align: left; padding: 6px 4px; border-bottom: 1px solid #eef1f5; font-size: 0.92rem; }
+.spec-table th { color: #4b5563; font-weight: 600; width: 55%; }
+.save-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 10px; align-items: end; margin-top: 14px; }
+@media (max-width: 900px) {
+  .bracket-layout { grid-template-columns: 1fr; }
+  .bracket-side-col { position: static; }
+  .bracket-fields, .save-row { grid-template-columns: 1fr; }
+}
+.preset-btn[hidden] { display: none; }
+label.check input[type=checkbox] { width: auto; }

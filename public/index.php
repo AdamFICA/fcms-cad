@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/config/bootstrap.php';
 require_once __DIR__ . '/config/shipping_brackets.php';
+require_once __DIR__ . '/config/bit_holders.php';
 
 session_start();
 
@@ -26,7 +27,6 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
     $nav = [
         '/' => 'Projects',
         '/new' => 'New design',
-        '/brackets' => 'Bracket Generator',
     ];
     echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">';
     echo '<meta name="viewport" content="width=device-width, initial-scale=1">';
@@ -41,6 +41,11 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
             $cls = ($current === $href) ? ' class="current"' : '';
             echo '<a' . $cls . ' href="' . cad_h(cad_url($href)) . '">' . cad_h($label) . '</a>';
         }
+        $genCurrent = in_array($current, ['/brackets', '/bit-holder'], true);
+        echo '<details class="nav-menu"><summary' . ($genCurrent ? ' class="current"' : '') . '>Generators</summary><div class="nav-menu-list">';
+        echo '<a' . ($current === '/brackets' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/brackets')) . '">Bracket Generator</a>';
+        echo '<a' . ($current === '/bit-holder' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/bit-holder')) . '">Bit Holder</a>';
+        echo '</div></details>';
         // Only project pages pass an editor link (the project's assembly or primary design).
         if ($editorHref !== null && $editorHref !== '') {
             echo '<a class="btn secondary" href="' . cad_h($editorHref) . '" target="_blank" rel="noopener" title="Open this project in the SolidCraft Web Editor">Open in Web Editor</a>';
@@ -1248,6 +1253,11 @@ if ($path === '/download') {
 
 if ($path === '/brackets') {
     cad_bracket_page($user);
+    exit;
+}
+
+if ($path === '/bit-holder') {
+    cad_bit_page($user);
     exit;
 }
 

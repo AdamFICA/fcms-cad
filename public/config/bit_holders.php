@@ -1,0 +1,1087 @@
+<?php
+/**
+ * Gridfinity angled 1/4" hex bit holder generator.
+ *
+ * Parametric SolidCraft JSON builder. Bits lean back, away from the user, so
+ * long bits fit in short drawers. Each row sits on its own seat perpendicular
+ * to the bit axis. The Gridfinity foot profile matches milwaukee-2235-20-gridfinity
+ * and pittsburgh-3577-punch-box (0.8 + 1.8 + 2.15 mm, 4.75 mm feet, 42 mm pitch).
+ *
+ * Optional magnetic retention: one low-carbon steel strip per row, slid in from
+ * the left side, with a disc magnet in a channel behind the strip.
+ */
+
+function cad_bit_defaults(): array {
+    return [
+        'grid_x' => 2, 'grid_y' => 1, 'angle' => 45.0, 'bit_preset' => '50', 'bit_length' => 50.0,
+        'hex_af' => 6.35, 'fit_clearance' => 0.40, 'pocket_depth' => 12.0,
+        'columns' => 0, 'rows' => 0, 'pitch_x' => 10.5, 'pitch_row' => 0.0, 'margin' => 3.0, 'staggered' => false,
+        'wall' => 1.6, 'min_floor' => 1.6, 'end_wall' => 2.0,
+        'magnetic' => true, 'strip_w' => 12.7, 'strip_t' => 1.5875, 'strip_clear' => 0.30,
+        'magnet_d' => 6.35, 'magnet_t' => 3.175, 'magnet_clear' => 0.25, 'magnets_per_strip' => 1,
+        'lip' => false, 'magnet_holes' => false, 'label' => true, 'label_text' => '1/4 HEX', 'label_depth' => 0.64,
+        'height_units' => 0,
+    ];
+}
+
+function cad_bit_presets(): array {
+    return [
+        '25' => ['label' => '25 mm insert bits', 'length' => 25.0],
+        '50' => ['label' => '50 mm power bits', 'length' => 50.0],
+        '65' => ['label' => '65 mm power bits', 'length' => 65.0],
+        '90' => ['label' => '90 mm power bits', 'length' => 90.0],
+        '150' => ['label' => '150 mm power bits', 'length' => 150.0],
+        'custom' => ['label' => 'Custom length', 'length' => 50.0],
+    ];
+}
+
+function cad_bit_num(mixed $v, float $default): float {
+    if (is_string($v)) {
+        $v = trim($v);
+    }
+    if ($v === null || $v === '' || !is_numeric($v)) {
+        return $default;
+    }
+    return (float)$v;
+}
+
+function cad_bit_bool(array $in, string $key, bool $default): bool {
+    if (!array_key_exists($key, $in)) {
+        return $default;
+    }
+    $v = $in[$key];
+    if (is_array($v)) {
+        $v = end($v);
+    }
+    return !in_array((string)$v, ['0', '', 'false', 'off'], true);
+}
+
+function cad_bit_mm(float $v): string {
+    $s = rtrim(rtrim(number_format($v, 4, '.', ''), '0'), '.');
+    if ($s === '' || $s === '-0') {
+        $s = '0';
+    }
+    return $s . ' mm';
+}
+
+function cad_bit_fmt(float $v, int $d = 2): string {
+    $s = number_format($v, $d, '.', '');
+    return str_contains($s, '.') ? rtrim(rtrim($s, '0'), '.') : $s;
+}
+
+/**
+ * @return array{ok:bool, errors:list<string>, warnings:list<string>, spec:array}
+ */
+function cad_bit_resolve(array $in): array {
+    $d = cad_bit_defaults();
+    $errors = [];
+    $warnings = [];
+    $s = $d;
+
+    $s['grid_x'] = (int)round(cad_bit_num($in['grid_x'] ?? null, (float)$d['grid_x']));
+    $s['grid_y'] = (int)round(cad_bit_num($in['grid_y'] ?? null, (float)$d['grid_y']));
+    $s['angle'] = cad_bit_num($in['angle'] ?? null, $d['angle']);
+    $presets = cad_bit_presets();
+    $bp = is_string($in['bit_preset'] ?? null) ? $in['bit_preset'] : '50';
+    if (!isset($presets[$bp])) {
+        $bp = '50';
+    }
+    $s['bit_preset'] = $bp;
+    if ($bp === 'custom') {
+        $s['bit_length'] = cad_bit_num($in['bit_length'] ?? null, 50.0);
+    } else {
+        $s['bit_length'] = (float)$presets[$bp]['length'];
+        if (isset($in['bit_length']) && $in['bit_length'] !== '' && is_numeric($in['bit_length']) && abs((float)$in['bit_length'] - $s['bit_length']) > 0.01 && !isset($in['preset_lock'])) {
+            // explicit custom length overrides preset only when preset is custom
+        }
+    }
+    foreach (['hex_af', 'fit_clearance', 'pocket_depth', 'pitch_x', 'pitch_row', 'margin', 'strip_w', 'strip_t', 'strip_clear', 'magnet_d', 'magnet_t', 'magnet_clear', 'label_depth'] as $k) {
+        $s[$k] = cad_bit_num($in[$k] ?? null, (float)$d[$k]);
+    }
+    $s['columns'] = (int)round(cad_bit_num($in['columns'] ?? null, 0));
+    $s['rows'] = (int)round(cad_bit_num($in['rows'] ?? null, 0));
+    $s['height_units'] = (int)round(cad_bit_num($in['height_units'] ?? null, 0));
+    $s['magnets_per_strip'] = (int)round(cad_bit_num($in['magnets_per_strip'] ?? null, 1));
+    $s['staggered'] = cad_bit_bool($in, 'staggered', false);
+    $s['magnetic'] = cad_bit_bool($in, 'magnetic', true);
+    $s['lip'] = cad_bit_bool($in, 'lip', false);
+    $s['magnet_holes'] = cad_bit_bool($in, 'magnet_holes', false);
+    $s['label'] = cad_bit_bool($in, 'label', true);
+    $label = is_string($in['label_text'] ?? null) ? trim($in['label_text']) : $d['label_text'];
+    $s['label_text'] = mb_substr(preg_replace('/[^A-Za-z0-9 \-\/\.]/', '', $label) ?? '', 0, 18);
+
+    $checks = [
+        'Grid width' => [$s['grid_x'], 1, 6],
+        'Grid depth' => [$s['grid_y'], 1, 6],
+        'Tilt angle' => [$s['angle'], 0, 75],
+        'Bit length' => [$s['bit_length'], 10, 200],
+        'Hex across flats' => [$s['hex_af'], 5.5, 8.0],
+        'Fit clearance' => [$s['fit_clearance'], 0.0, 1.5],
+        'Pocket depth' => [$s['pocket_depth'], 4, 40],
+        'Column pitch' => [$s['pitch_x'], 7.5, 30],
+        'Edge margin' => [$s['margin'], 1.0, 15],
+        'Label depth' => [$s['label_depth'], 0.2, 1.6],
+        'Strip width' => [$s['strip_w'], 6, 30],
+        'Strip thickness' => [$s['strip_t'], 0.6, 4],
+        'Strip clearance' => [$s['strip_clear'], 0.1, 1.0],
+        'Magnet diameter' => [$s['magnet_d'], 3, 20],
+        'Magnet thickness' => [$s['magnet_t'], 1, 8],
+        'Magnet clearance' => [$s['magnet_clear'], 0.05, 1.0],
+    ];
+    foreach ($checks as $name => [$v, $lo, $hi]) {
+        if ($v < $lo || $v > $hi) {
+            $errors[] = $name . ' must be between ' . $lo . ' and ' . $hi . '.';
+        }
+    }
+    if ($s['columns'] < 0 || $s['columns'] > 30) {
+        $errors[] = 'Columns must be 0 (auto) or between 1 and 30.';
+    }
+    if ($s['rows'] < 0 || $s['rows'] > 20) {
+        $errors[] = 'Rows must be 0 (auto) or between 1 and 20.';
+    }
+    if (!in_array($s['magnets_per_strip'], [1, 2], true)) {
+        $errors[] = 'Magnets per strip must be 1 or 2.';
+    }
+    if ($s['pitch_row'] < 0 || $s['pitch_row'] > 60) {
+        $errors[] = 'Row pitch must be 0 (auto) or up to 60 mm.';
+    }
+    if ($s['magnetic'] && $s['magnet_d'] + 2 * $s['magnet_clear'] >= $s['strip_w'] + 2 * $s['strip_clear'] - 1.0) {
+        $errors[] = 'The magnet channel must be narrower than the steel strip slot so the strip rests on the shoulders.';
+    }
+    if ($s['lip'] && abs($s['angle']) > 0.01) {
+        $warnings[] = 'A stacking lip only stacks when the bits are vertical, so it is omitted while the tilt is not 0°.';
+        $s['lip'] = false;
+    }
+
+    $th = deg2rad($s['angle']);
+    $s['th'] = $th;
+    $gx = max(1, $s['grid_x']);
+    $gy = max(1, $s['grid_y']);
+    $W = $gx * 42 - 0.5;
+    $D = $gy * 42 - 0.5;
+    $s['W'] = $W;
+    $s['D'] = $D;
+    $s['yf'] = -$D / 2;
+    $s['yb'] = $D / 2;
+    $af = $s['hex_af'] + $s['fit_clearance'];
+    $s['af'] = $af;
+    $R = $af / sqrt(3);
+    $s['R'] = $R;
+    $foot = 4.75;
+    $s['foot'] = $foot;
+    $mag = $s['magnetic'];
+    $cs = $s['strip_clear'];
+    $slotW = $s['strip_w'] + 2 * $cs;
+    $slotT = $s['strip_t'] + $cs;
+    $s['slot_w'] = $slotW;
+    $s['slot_t'] = $slotT;
+    $magPassW = $s['magnet_d'] + 2 * $s['magnet_clear'];
+    $magPassT = $s['magnet_t'] + $s['magnet_clear'];
+    $s['mag_pass_w'] = $magPassW;
+    $s['mag_pass_t'] = $magPassT;
+    $pd = $s['pocket_depth'];
+    $stack = $pd + ($mag ? $slotT + $magPassT : 0.0);
+    $s['stack'] = $stack;
+
+    $c = cos($th);
+    $sn = sin($th);
+    $slopeLen = $D / max($c, 1e-6);
+    $s['slope_len'] = $slopeLen;
+    $rowFeatureHalf = max($R, $mag ? $slotW / 2 : 0.0);
+    $pitchRow = $s['pitch_row'] > 0 ? $s['pitch_row'] : 2 * $rowFeatureHalf + $s['wall'];
+    $s['pitch_row_used'] = $pitchRow;
+    $m = $s['margin'];
+    $avail = $slopeLen - 2 * $m - 2 * $rowFeatureHalf;
+    $maxRows = $avail >= -1e-6 ? 1 + (int)floor($avail / $pitchRow + 1e-6) : 0;
+    $rows = $s['rows'] > 0 ? $s['rows'] : $maxRows;
+    $s['max_rows'] = $maxRows;
+    $pitchX = $s['pitch_x'];
+    $hexHalfX = $af / 2;
+    $availx = $W - 2 * $m - 2 * $hexHalfX;
+    $maxCols = $availx >= -1e-6 ? 1 + (int)floor($availx / $pitchX + 1e-6) : 0;
+    $cols = $s['columns'] > 0 ? $s['columns'] : $maxCols;
+    $s['max_cols'] = $maxCols;
+
+    $sMin = (($stack * $sn + $s['wall']) / max($c, 1e-6)) + ($mag ? $slotW / 2 : $R);
+    $sMin = max($sMin, $m + $rowFeatureHalf);
+    $sMax = $slopeLen - $m - $rowFeatureHalf;
+    $fitRows = $sMax >= $sMin ? 1 + (int)floor(($sMax - $sMin) / $pitchRow + 1e-6) : 0;
+    $s['fit_rows'] = $fitRows;
+    $s['s_min'] = $sMin;
+    $s['s_max'] = $sMax;
+    if ($s['rows'] <= 0) {
+        $rows = min($rows, max($fitRows, 0));
+    }
+    if ($rows < 1 || $cols < 1) {
+        $errors[] = 'This grid is too small for even one bit socket at the current angle, pocket and strip sizes.';
+        $rows = max(1, $rows);
+        $cols = max(1, $cols);
+    }
+    $span = ($rows - 1) * $pitchRow;
+    $s0 = $slopeLen / 2 - $span / 2;
+    if ($s0 < $sMin) {
+        $s0 = $sMin;
+    }
+    if ($s0 + $span > $sMax) {
+        $s0 = $sMax - $span;
+    }
+    if ($s0 < $sMin - 0.05) {
+        $warnings[] = 'The requested rows do not all fit with the steel-strip slots inside the front wall. Reduce rows, depth or pocket depth.';
+    }
+    $rowS = [];
+    for ($i = 0; $i < $rows; $i++) {
+        $rowS[] = $s0 + $i * $pitchRow;
+    }
+    $s['row_s'] = $rowS;
+    $s['rows_used'] = $rows;
+    $s['cols_used'] = $cols;
+
+    $slotHalf = $mag ? $slotW / 2 : $R;
+    $floorMin = $foot + $s['min_floor'];
+    $zminC = $floorMin + $stack * $c + $slotHalf * $sn;
+    $rbBit = $s['hex_af'] / sqrt(3);
+    $gap = 1.0;
+    $zc = [];
+    foreach ($rowS as $j => $sr) {
+        $z = $zminC;
+        if ($j > 0) {
+            $ds = $sr - $rowS[$j - 1];
+            $half = $ds / 2;
+            $axisRise = $th > 1e-6 ? ($half * $c) / tan($th) : 1e9;
+            $allowed = $zc[$j - 1] + $axisRise - $half * $sn - $rbBit * $sn - $gap;
+            $z = max($zminC, min($zc[$j - 1], $allowed));
+        }
+        $zc[] = $z;
+    }
+    $s['zc'] = $zc;
+
+    $seatHalf = $rowFeatureHalf + 0.8;
+    $prof = [];
+    foreach ($rowS as $j => $sr) {
+        $a0 = $j === 0 ? 0.0 : ($rowS[$j - 1] + $sr) / 2;
+        $a1 = $j === $rows - 1 ? $slopeLen : ($sr + $rowS[$j + 1]) / 2;
+        foreach ([$a0, $a1] as $a) {
+            $y = $s['yf'] + $a * $c;
+            $z = $zc[$j] - ($a - $sr) * $sn;
+            $prof[] = [$y, $z];
+        }
+    }
+    if ($th > deg2rad(1) && count($rowS) > 1) {
+        $pts = $prof;
+        $out = [$pts[0]];
+        $k = 1;
+        $n = count($pts);
+        while ($k < $n) {
+            $out[] = $pts[$k];
+            if ($k + 1 < $n) {
+                [$yb0, $zb0] = $pts[$k];
+                [$yn, $zn] = $pts[$k + 1];
+                $done = false;
+                if (abs($yn - $yb0) < 1e-6 && $zn > $zb0 + 1e-6 && $k + 2 < $n) {
+                    [$y2, $z2] = $pts[$k + 2];
+                    $dy = $y2 - $yn;
+                    $dz = $z2 - $zn;
+                    $det = $sn * $dz - $c * $dy;
+                    if (abs($det) > 1e-9) {
+                        $t = (($yn - $yb0) * $dz - ($zn - $zb0) * $dy) / $det;
+                        $yi = $yb0 + $t * $sn;
+                        $zi = $zb0 + $t * $c;
+                        if ($t > 0 && $zi < $zn - 0.2) {
+                            $out[] = [$yi, $zi];
+                            $k += 2;
+                            $done = true;
+                        }
+                    }
+                }
+                if (!$done) {
+                    $out[] = $pts[$k + 1];
+                    $k += 2;
+                }
+            } else {
+                $k += 1;
+            }
+        }
+        $prof = $out;
+    }
+    $s['prof'] = $prof;
+    $s['zf'] = $prof ? $prof[0][1] : $foot + 10;
+    $s['zb'] = $prof ? $prof[count($prof) - 1][1] : $foot + 10;
+
+    $pockets = [];
+    foreach ($rowS as $j => $sr) {
+        $ncol = $cols;
+        $stag = $s['staggered'] && $j % 2 === 1;
+        if ($stag && $s['columns'] <= 0 && $ncol > 1) {
+            $ncol = $cols - 1;
+        }
+        if ($stag && $s['columns'] > 0) {
+            // keep requested columns, shift by half pitch if they still fit
+        }
+        $spanx = ($ncol - 1) * $pitchX;
+        $shift = 0.0;
+        if ($stag) {
+            $shift = $pitchX / 2;
+            $halfSpan = $spanx / 2 + $shift + $hexHalfX;
+            if ($halfSpan > $W / 2 - $m) {
+                $shift = 0.0;
+                $warnings[] = 'Staggered rows would run into the side walls, so those rows are not shifted.';
+            }
+        }
+        for ($i = 0; $i < $ncol; $i++) {
+            $x = -$spanx / 2 + $i * $pitchX + $shift;
+            $pockets[] = [$x, $sr, $j];
+        }
+    }
+    $s['pockets'] = $pockets;
+    $s['count'] = count($pockets);
+
+    $L = $s['bit_length'];
+    $exposed = max(0.0, $L - $pd);
+    if ($L <= $pd) {
+        $warnings[] = 'The bit is not longer than the pocket, so it will not reach the bottom of the socket and may not touch the steel strip.';
+    }
+    $tipY = [];
+    $tipZ = [];
+    foreach ($pockets as [$x, $sr, $j]) {
+        $my = $s['yf'] + $sr * $c;
+        $mz = $zc[$j];
+        $tipY[] = $my + $exposed * $sn;
+        $tipZ[] = $mz + $exposed * $c;
+    }
+    $s['bit_top'] = $tipZ ? max($tipZ) + $rbBit * $sn : $s['zf'];
+    $lipAdd = ($s['lip'] && abs($s['angle']) < 0.01) ? 3.8 : 0.0;
+    $s['bin_top'] = ($prof ? max(array_map(fn($p) => $p[1], $prof)) : $s['zf']) + $lipAdd;
+    if ($s['height_units'] > 0) {
+        $want = $s['height_units'] * 7.0;
+        if ($want > $s['bin_top']) {
+            $warnings[] = 'Height units set a minimum bin height of ' . cad_bit_fmt($want) . ' mm, but the terraces are sized by the sockets. The computed bin height is ' . cad_bit_fmt($s['bin_top']) . ' mm.';
+        }
+    }
+    $s['total_top'] = max($s['bit_top'], $s['bin_top']);
+    $s['tip_overhang'] = $tipY ? max($tipY) - $s['yb'] : 0.0;
+    $s['drawer_clear'] = 58.4 - $s['total_top'];
+    $s['fits_drawer'] = $s['drawer_clear'] >= 0;
+    if (!$s['fits_drawer']) {
+        $warnings[] = 'With the bits seated, the holder reaches ' . cad_bit_fmt($s['total_top']) . ' mm, which is ' . cad_bit_fmt(-$s['drawer_clear']) . ' mm above the 58.4 mm PACKOUT 4-drawer interior.';
+    }
+    if ($s['tip_overhang'] > 0.5) {
+        $warnings[] = 'Bit tips extend ' . cad_bit_fmt($s['tip_overhang']) . ' mm past the back of the bin footprint.';
+    }
+    if ($s['angle'] > 50) {
+        $warnings[] = 'Above about 50° the upper wall of each angled socket overhangs more than 45°, so it may need support or print rough with a 0.8 mm nozzle.';
+    }
+    if ($W > 256 || $D > 256) {
+        $errors[] = 'The bin is larger than the 256 mm X2D bed.';
+    }
+    $s['strip_len'] = $W - $s['end_wall'] - 0.5;
+    $s['strip_count'] = $mag ? $rows : 0;
+    $s['magnet_count'] = $mag ? $rows * $s['magnets_per_strip'] : 0;
+    $s['exposed'] = $exposed;
+    return ['ok' => !$errors, 'errors' => $errors, 'warnings' => array_values(array_unique($warnings)), 'spec' => $s];
+}
+
+function cad_bit_script(array $s): array {
+    $cmds = [];
+    $add = function (string $c, array|stdClass $p) use (&$cmds): void {
+        $cmds[] = ['command' => $c, 'params' => ($p === [] ? new stdClass() : $p)];
+    };
+    $mm = 'cad_bit_mm';
+    $th = $s['th'];
+    $W = $s['W'];
+    $D = $s['D'];
+    $foot = $s['foot'];
+    $gx = $s['grid_x'];
+    $gy = $s['grid_y'];
+    $body = 'BitHolder';
+    $yf = $s['yf'];
+    $yb = $s['yb'];
+    $zb = $s['zb'];
+    $zf = $s['zf'];
+
+    $params = [
+        'grid_x' => (string)$gx,
+        'grid_y' => (string)$gy,
+        'tilt_angle' => cad_bit_fmt($s['angle'], 2) . ' deg',
+        'bit_length' => $mm($s['bit_length']),
+        'hex_across_flats' => $mm($s['af']),
+        'pocket_depth' => $mm($s['pocket_depth']),
+    ];
+    foreach ($params as $k => $v) {
+        $add('parameters.add', ['name' => $k, 'expression' => $v, 'unit' => str_contains((string)$v, 'deg') ? 'deg' : (str_contains((string)$v, 'mm') ? 'mm' : '')]);
+    }
+
+    $add('sketch.create', ['plane' => 'YZ', 'name' => 'BodyProfile']);
+    $pts = [[$yf, $foot - 0.01], [$yb, $foot - 0.01], [$yb, $zb]];
+    $rev = array_reverse($s['prof']);
+    foreach ($rev as $p) {
+        $pts[] = [$p[0], $p[1]];
+    }
+    $clean = [];
+    foreach ($pts as $p) {
+        if (!$clean || abs($clean[count($clean) - 1][0] - $p[0]) > 1e-6 || abs($clean[count($clean) - 1][1] - $p[1]) > 1e-6) {
+            $clean[] = $p;
+        }
+    }
+    if (count($clean) > 1 && abs($clean[0][0] - $clean[count($clean) - 1][0]) < 1e-6 && abs($clean[0][1] - $clean[count($clean) - 1][1]) < 1e-6) {
+        array_pop($clean);
+    }
+    $n = count($clean);
+    for ($i = 0; $i < $n; $i++) {
+        $a = $clean[$i];
+        $b = $clean[($i + 1) % $n];
+        $add('sketch.line', ['points' => [[$mm($a[0]), $mm($a[1])], [$mm($b[0]), $mm($b[1])]]]);
+    }
+    $add('sketch.finish', new stdClass());
+    $add('solid.extrude', ['distance' => $mm($W), 'direction' => 'symmetric', 'body_name' => $body, 'name' => 'Body']);
+
+    $add('sketch.create', ['plane' => 'XY', 'name' => 'OuterRound', 'offset' => '0 mm']);
+    $add('sketch.rectangle.rounded', ['p0' => [$mm(-$W / 2), $mm(-$D / 2)], 'p1' => [$mm($W / 2), $mm($D / 2)], 'radius' => '3.75 mm']);
+    $add('sketch.finish', new stdClass());
+    $add('solid.extrude', ['distance' => $mm($zf + 20), 'operation' => 'intersect', 'targets' => [$body], 'name' => 'RoundCorners']);
+
+    $rect = function (string $name, float $z, float $size, float $r, float $cx, float $cy) use ($add, $mm): void {
+        $add('sketch.create', ['plane' => 'XY', 'name' => $name, 'offset' => $mm($z)]);
+        $add('sketch.rectangle.rounded', ['p0' => [$mm($cx - $size / 2), $mm($cy - $size / 2)], 'p1' => [$mm($cx + $size / 2), $mm($cy + $size / 2)], 'radius' => $mm($r)]);
+        $add('sketch.finish', new stdClass());
+    };
+    $cx0 = -$gx * 42 / 2 + 21;
+    $cy0 = -$gy * 42 / 2 + 21;
+    $rect('ft_top0', 2.6, 37.2, 1.6, $cx0, $cy0);
+    $rect('ft_top1', 4.75, 41.5, 3.75, $cx0, $cy0);
+    $add('solid.loft', ['sections' => [['sketch' => 'ft_top0'], ['sketch' => 'ft_top1']], 'operation' => 'join', 'targets' => [$body], 'name' => 'GridFootTop']);
+    $rect('ft_mid', 0.8, 37.2, 1.6, $cx0, $cy0);
+    $add('solid.extrude', ['distance' => '1.8 mm', 'operation' => 'join', 'targets' => [$body], 'name' => 'GridFootMid']);
+    $rect('ft_bot0', 0.0, 35.6, 0.8, $cx0, $cy0);
+    $rect('ft_bot1', 0.8, 37.2, 1.6, $cx0, $cy0);
+    $add('solid.loft', ['sections' => [['sketch' => 'ft_bot0'], ['sketch' => 'ft_bot1']], 'operation' => 'join', 'targets' => [$body], 'name' => 'GridFootBot']);
+    $add('solid.pattern.rectangular', ['features' => ['GridFootTop', 'GridFootMid', 'GridFootBot'], 'dir1' => [1, 0, 0], 'count1' => $gx, 'spacing1' => '42 mm', 'dir2' => [0, 1, 0], 'count2' => $gy, 'spacing2' => '42 mm', 'name' => 'GridFootPattern']);
+
+    if ($s['magnet_holes']) {
+        // Optional Gridfinity foot magnet pockets, 6.5 mm dia x 2.4 mm, one near each corner of each foot.
+        $k = 0;
+        for ($ix = 0; $ix < $gx; $ix++) {
+            for ($iy = 0; $iy < $gy; $iy++) {
+                $fx = -$gx * 42 / 2 + 21 + $ix * 42;
+                $fy = -$gy * 42 / 2 + 21 + $iy * 42;
+                foreach ([[-1, -1], [-1, 1], [1, -1], [1, 1]] as [$sx, $sy]) {
+                    $mx = $fx + $sx * 13.0;
+                    $my = $fy + $sy * 13.0;
+                    $add('solid.cylinder', [
+                        'diameter' => '6.5 mm', 'height' => '2.4 mm',
+                        'base' => [$mm($mx), $mm($my), '0 mm'],
+                        'operation' => 'cut', 'targets' => [$body], 'name' => 'FootMagnet' . (++$k),
+                    ]);
+                }
+            }
+        }
+    }
+
+    $c = cos($th);
+    $sn = sin($th);
+    if ($s['label'] && $s['label_text'] !== '') {
+        $zcLab = $foot + ($s['zf'] - $foot) * 0.42;
+        $add('sketch.create', ['plane' => ['origin' => ['0 mm', $mm($yf), '0 mm'], 'x_dir' => [-1, 0, 0], 'y_dir' => [0, 0, 1]], 'name' => 'FrontLabel']);
+        $add('sketch.text', ['text' => $s['label_text'], 'at' => [0, round($zcLab, 3)], 'height' => $mm(min(8.0, ($s['zf'] - $foot) * 0.28)), 'align' => 'center', 'vertical_align' => 'middle']);
+        $add('sketch.finish', new stdClass());
+        $add('solid.extrude', ['distance' => $mm($s['label_depth']), 'direction' => 'positive', 'operation' => 'cut', 'targets' => [$body], 'name' => 'FrontLabelCut']);
+    }
+
+    $pd = $s['pocket_depth'];
+    foreach ($s['pockets'] as $k => [$x, $sr, $j]) {
+        $my = $yf + $sr * $c;
+        $mz = $s['zc'][$j];
+        $eps = 0.5;
+        $o = [$x, $my + $eps * $sn, $mz + $eps * $c];
+        $add('sketch.create', ['plane' => ['origin' => [$mm($o[0]), $mm($o[1]), $mm($o[2])], 'x_dir' => [1, 0, 0], 'y_dir' => [0, round($c, 6), round(-$sn, 6)]], 'name' => 'Hex' . $k]);
+        $add('sketch.polygon.inscribed', ['center' => [0, 0], 'radius' => round($s['R'], 4)]);
+        $add('sketch.finish', new stdClass());
+        $add('solid.extrude', ['distance' => $mm($pd + $eps), 'direction' => 'negative', 'operation' => 'cut', 'targets' => [$body], 'name' => 'Pocket' . $k]);
+    }
+
+    if ($s['magnetic']) {
+        $rows = [];
+        foreach ($s['pockets'] as [$x, $sr, $j]) {
+            $rows[$j] = $sr;
+        }
+        ksort($rows);
+        $sw = $s['slot_w'];
+        $st = $s['slot_t'];
+        $mw = $s['mag_pass_w'];
+        $mt = $s['mag_pass_t'];
+        $xStart = -$W / 2 - 1;
+        $xEnd = $W / 2 - $s['end_wall'];
+        foreach ($rows as $j => $sr) {
+            $my = $yf + $sr * $c;
+            $mz = $s['zc'][$j];
+            $P = function (float $a, float $t) use ($my, $mz, $c, $sn): array {
+                return [$my + $a * $c - $t * $sn, $mz - $a * $sn - $t * $c];
+            };
+            $quad = [$P(-$sw / 2, $pd), $P($sw / 2, $pd), $P($sw / 2, $pd + $st), $P(-$sw / 2, $pd + $st)];
+            $add('sketch.create', ['plane' => 'YZ', 'name' => 'Slot' . $j, 'offset' => $mm($xStart)]);
+            for ($i = 0; $i < 4; $i++) {
+                $a = $quad[$i];
+                $b = $quad[($i + 1) % 4];
+                $add('sketch.line', ['points' => [[$mm($a[0]), $mm($a[1])], [$mm($b[0]), $mm($b[1])]]]);
+            }
+            $add('sketch.finish', new stdClass());
+            $add('solid.extrude', ['distance' => $mm($xEnd - $xStart), 'operation' => 'cut', 'targets' => [$body], 'name' => 'StripSlot' . $j]);
+
+            // Closed disc pockets behind the strip. They open only into the strip slot,
+            // so the strip traps each magnet and the magnet cannot slide out the open side.
+            $sx0 = -$W / 2 + 0.5;
+            $inset = $s['magnet_d'] / 2 + $s['magnet_clear'] + 1.5;
+            $mxs = $s['magnets_per_strip'] === 2
+                ? [$sx0 + $inset, $sx0 + $s['strip_len'] - $inset]
+                : [$sx0 + $s['strip_len'] / 2];
+            $tb = $pd + $st - 0.05;
+            [$by, $bz] = $P(0.0, $tb);
+            foreach ($mxs as $mi => $mx) {
+                $add('solid.cylinder', [
+                    'diameter' => $mm($mw),
+                    'height' => $mm($mt + 0.05),
+                    'base' => [$mm($mx), $mm($by), $mm($bz)],
+                    'axis' => [0, round(-$sn, 6), round(-$c, 6)],
+                    'operation' => 'cut',
+                    'targets' => [$body],
+                    'name' => 'MagnetPocket' . $j . '_' . $mi,
+                ]);
+            }
+        }
+    }
+
+    if ($s['lip'] && abs($s['angle']) < 0.01) {
+        // Standard Gridfinity stacking lip, 3.8 mm tall, only meaningful on a flat top.
+        $top = $s['bin_top'] - 3.8;
+        $add('sketch.create', ['plane' => 'XY', 'name' => 'LipOuter', 'offset' => $mm($top)]);
+        $add('sketch.rectangle.rounded', ['p0' => [$mm(-$W / 2), $mm(-$D / 2)], 'p1' => [$mm($W / 2), $mm($D / 2)], 'radius' => '3.75 mm']);
+        $add('sketch.rectangle.rounded', ['p0' => [$mm(-$W / 2 + 1.9), $mm(-$D / 2 + 1.9)], 'p1' => [$mm($W / 2 - 1.9), $mm($D / 2 - 1.9)], 'radius' => '1.85 mm']);
+        $add('sketch.finish', new stdClass());
+        $add('solid.extrude', ['distance' => '3.8 mm', 'operation' => 'join', 'targets' => [$body], 'name' => 'StackingLip']);
+    }
+
+    $add('document.metadata.set', ['key' => 'com.fullcircle.cad_repo', 'value' => [
+        'generator' => 'bit-holder',
+        'grid' => [$gx, $gy],
+        'angle' => $s['angle'],
+        'bit_length' => $s['bit_length'],
+        'count' => $s['count'],
+    ]]);
+    return $cmds;
+}
+
+function cad_bit_json(array $s): string {
+    return json_encode(cad_bit_script($s), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
+}
+
+function cad_bit_basename(array $s): string {
+    $ang = cad_bit_fmt($s['angle'], 0);
+    return 'gridfinity-bit-holder-' . $s['grid_x'] . 'x' . $s['grid_y'] . '-' . $ang . 'deg-' . cad_bit_fmt($s['bit_length'], 0) . 'mm';
+}
+
+function cad_bit_stage(array $spec, string $base): array {
+    $id = '.bit-gen-' . bin2hex(random_bytes(5));
+    $dir = CAD_DESIGNS . '/' . $id;
+    if (!mkdir($dir, 0775, true) && !is_dir($dir)) {
+        return ['ok' => false, 'error' => 'Could not create a temporary folder.'];
+    }
+    $json = $dir . '/' . $base . '.json';
+    if (file_put_contents($json, cad_bit_json($spec)) === false) {
+        cad_rmdir_tree($dir);
+        return ['ok' => false, 'error' => 'Could not write the generated design.'];
+    }
+    return ['ok' => true, 'id' => $id, 'dir' => $dir, 'json' => $json, 'rel' => $id . '/' . $base . '.json'];
+}
+
+function cad_bit_unstage(string $id): void {
+    if (!preg_match('/^\.bit-gen-[a-f0-9]{10}$/', $id)) {
+        return;
+    }
+    cad_rmdir_tree(CAD_DESIGNS . '/' . $id);
+    cad_rmdir_tree(CAD_EXPORTS . '/' . $id);
+}
+
+function cad_bit_send_file(string $path, string $name, string $type): void {
+    header('Content-Type: ' . $type);
+    header('Content-Length: ' . (string)filesize($path));
+    header('Content-Disposition: attachment; filename="' . str_replace(['"', "\r", "\n"], '', $name) . '"');
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: no-store');
+    readfile($path);
+}
+
+function cad_bit_build_stl(string $json, string $stl): array {
+    $run = cad_proc([CAD_CLI, 'run', $json, '--out', $stl], dirname($json), 300);
+    if ($run['code'] !== 0 || !is_file($stl) || filesize($stl) <= 84) {
+        $msg = trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']);
+        return ['ok' => false, 'error' => 'SolidCraft could not build the bit holder.' . ($msg !== '' ? ' ' . mb_substr($msg, 0, 400) : '')];
+    }
+    return ['ok' => true];
+}
+
+function cad_bit_build_sc(string $json, string $sc): array {
+    $run = cad_proc([CAD_CLI, 'run', $json, '--save', $sc], dirname($json), 180);
+    if ($run['code'] !== 0 || !is_file($sc) || filesize($sc) < 16) {
+        $msg = trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']);
+        return ['ok' => false, 'error' => 'SolidCraft could not save the .sc file.' . ($msg !== '' ? ' ' . mb_substr($msg, 0, 400) : '')];
+    }
+    return ['ok' => true];
+}
+
+function cad_bit_description(array $s): string {
+    $mag = $s['magnetic']
+        ? ' Magnetic retention: one ' . cad_bit_fmt($s['strip_w']) . ' × ' . cad_bit_fmt($s['strip_t']) . ' mm low-carbon steel strip per row (' . cad_bit_fmt($s['strip_len']) . ' mm cut length), slid in from the left side, with ' . $s['magnets_per_strip'] . ' disc magnet' . ($s['magnets_per_strip'] === 1 ? '' : 's') . ' (Ø' . cad_bit_fmt($s['magnet_d']) . ' × ' . cad_bit_fmt($s['magnet_t']) . ' mm) behind each strip.'
+        : '';
+    return 'Parametric ' . $s['grid_x'] . ' × ' . $s['grid_y'] . ' Gridfinity holder for 1/4 in hex bits, generated by the CAD Repo Bit Holder generator. '
+        . $s['count'] . ' sockets in ' . $s['rows_used'] . ' row' . ($s['rows_used'] === 1 ? '' : 's') . ', tilted ' . cad_bit_fmt($s['angle'], 1) . '° back from vertical, away from the user, for ' . cad_bit_fmt($s['bit_length']) . ' mm bits. '
+        . 'Hex socket ' . cad_bit_fmt($s['af']) . ' mm across flats (' . cad_bit_fmt($s['hex_af']) . ' mm nominal + ' . cad_bit_fmt($s['fit_clearance']) . ' mm), ' . cad_bit_fmt($s['pocket_depth']) . ' mm deep. '
+        . 'Footprint ' . cad_bit_fmt($s['W']) . ' × ' . cad_bit_fmt($s['D']) . ' mm. Bin height ' . cad_bit_fmt($s['bin_top']) . ' mm; with bits seated ' . cad_bit_fmt($s['total_top']) . ' mm, '
+        . ($s['fits_drawer'] ? cad_bit_fmt($s['drawer_clear']) . ' mm under' : cad_bit_fmt(-$s['drawer_clear']) . ' mm over') . ' the 58.4 mm PACKOUT 4-drawer interior.'
+        . $mag;
+}
+
+function cad_bit_bom(array $s): array {
+    if (!$s['magnetic']) {
+        return [];
+    }
+    $bom = [[
+        'qty' => (int)$s['strip_count'],
+        'name' => 'Low-carbon steel flat bar, ' . cad_bit_fmt($s['strip_t']) . ' mm × ' . cad_bit_fmt($s['strip_w']) . ' mm (1/16 in × 1/2 in), cut to ' . cad_bit_fmt($s['strip_len'], 1) . ' mm',
+        'spec' => '1018 low-carbon (mild) steel, ASTM A108. Not 300-series stainless: the strip must be magnetic. McMaster-Carr 7702N126 is 1/16 in × 1/2 in × 6 ft.',
+        'usage' => 'One strip per row, slid in from the left side slot so every bit tip seats on the steel',
+        'links' => [
+            ['label' => 'McMaster-Carr', 'url' => 'https://www.mcmaster.com/7702N126/'],
+            ['label' => 'Amazon', 'url' => 'https://www.amazon.com/s?k=1%2F2+x+1%2F16+steel+flat+bar+1018'],
+        ],
+    ]];
+    $magName = abs($s['magnet_d'] - 6.35) < 0.05 && abs($s['magnet_t'] - 3.175) < 0.05
+        ? 'N52 neodymium disc magnet, 1/4 in OD × 1/8 in thick (6.35 × 3.175 mm), nickel plated'
+        : 'N52 neodymium disc magnet, Ø' . cad_bit_fmt($s['magnet_d']) . ' × ' . cad_bit_fmt($s['magnet_t']) . ' mm';
+    $mc = 'https://www.mcmaster.com/5862K103/';
+    if (abs($s['magnet_d'] - 9.525) < 0.05 && abs($s['magnet_t'] - 3.175) < 0.05) {
+        $magName = 'N52 neodymium disc magnet, 3/8 in OD × 1/8 in thick (9.525 × 3.175 mm), nickel plated';
+        $mc = 'https://www.mcmaster.com/5862K104/';
+    }
+    $bom[] = [
+        'qty' => (int)$s['magnet_count'],
+        'name' => $magName,
+        'spec' => 'Magnetized through thickness. McMaster-Carr 5862K103 is the 1/4 in × 1/8 in N52 disc (max pull 2.8 lbf).',
+        'usage' => $s['magnets_per_strip'] === 1 ? 'One magnet per strip, centered behind the strip' : 'Two magnets per strip, one near each end, behind the strip',
+        'links' => [
+            ['label' => 'McMaster-Carr', 'url' => $mc],
+            ['label' => 'Amazon', 'url' => 'https://www.amazon.com/s?k=1%2F4+x+1%2F8+N52+neodymium+disc+magnets'],
+        ],
+    ];
+    return $bom;
+}
+
+function cad_bit_handle_post(array $user): string {
+    if (!cad_csrf_ok()) {
+        return 'The form expired. Reload the page and try again.';
+    }
+    $r = cad_bit_resolve($_POST);
+    if (!$r['ok']) {
+        return implode(' ', $r['errors']);
+    }
+    $spec = $r['spec'];
+    $action = (string)($_POST['action'] ?? '');
+    if (!in_array($action, ['3mf', 'sc', 'stl', 'save'], true)) {
+        return 'Unknown action.';
+    }
+    $presets = cad_3mf_presets();
+    $presetId = is_string($_POST['print_preset'] ?? null) ? $_POST['print_preset'] : 'x2d-08-asa-heavy';
+    if (!isset($presets[$presetId])) {
+        $presetId = 'x2d-08-asa-heavy';
+    }
+    $base = cad_bit_basename($spec);
+    $stage = cad_bit_stage($spec, $base);
+    if (!$stage['ok']) {
+        return $stage['error'];
+    }
+    $id = $stage['id'];
+    try {
+        if ($action === 'sc') {
+            $sc = $stage['dir'] . '/' . $base . '.sc';
+            $b = cad_bit_build_sc($stage['json'], $sc);
+            if (!$b['ok']) {
+                return $b['error'];
+            }
+            cad_bit_send_file($sc, $base . '.sc', 'application/x-solidcraft');
+            cad_bit_unstage($id);
+            exit;
+        }
+        if ($action === 'stl') {
+            $stl = $stage['dir'] . '/' . $base . '.stl';
+            $b = cad_bit_build_stl($stage['json'], $stl);
+            if (!$b['ok']) {
+                return $b['error'];
+            }
+            cad_bit_send_file($stl, $base . '.stl', 'model/stl');
+            cad_bit_unstage($id);
+            exit;
+        }
+        $dest = $stage['dir'] . '/' . $base . '.3mf';
+        $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => 'Gridfinity bit holder']], $dest, ['preset' => $presetId]);
+        if (!$built['ok'] || !is_file($dest)) {
+            return 'Could not build the .3mf: ' . (string)($built['error'] ?? 'unknown error');
+        }
+        if ($action === '3mf') {
+            cad_bit_send_file($dest, $base . '.3mf', 'model/3mf');
+            cad_bit_unstage($id);
+            exit;
+        }
+
+        $slug = strtolower(trim((string)($_POST['project_slug'] ?? '')));
+        if ($slug === '') {
+            $slug = $base;
+        }
+        if (!cad_slug_ok($slug)) {
+            return 'Project name must be lowercase letters, numbers, dash or underscore.';
+        }
+        $dir = CAD_DESIGNS . '/' . $slug;
+        if (file_exists($dir)) {
+            return 'A project named ' . $slug . ' already exists. Choose another project name.';
+        }
+        if (!mkdir($dir . '/print-files', 0775, true) && !is_dir($dir . '/print-files')) {
+            return 'Could not create the project folder.';
+        }
+        $sc = $stage['dir'] . '/' . $base . '.sc';
+        $b = cad_bit_build_sc($stage['json'], $sc);
+        $ok = copy($stage['json'], $dir . '/' . $base . '.json')
+            && copy($dest, $dir . '/print-files/' . $base . '.3mf')
+            && (!$b['ok'] || copy($sc, $dir . '/' . $base . '.sc'));
+        if (!$ok) {
+            cad_rmdir_tree($dir);
+            return 'Could not write the project files.';
+        }
+        $meta = cad_project_meta($slug);
+        $meta['title'] = 'Gridfinity 1/4 in Bit Holder ' . $spec['grid_x'] . '×' . $spec['grid_y'] . ' at ' . cad_bit_fmt($spec['angle'], 0) . '°';
+        $meta['status'] = 'Draft';
+        $meta['printer'] = 'Bambu Lab X2D';
+        $meta['material'] = 'ASA';
+        $meta['description'] = cad_bit_description($spec);
+        $meta['tags'] = ['gridfinity', 'bit-holder', 'bit-holder-generator', 'packout', 'asa', 'bambu-x2d'];
+        if ($spec['magnetic']) {
+            $meta['tags'][] = 'magnetic';
+        }
+        $meta['tags'] = array_values(array_unique(array_filter(array_map('cad_tag_slug', $meta['tags']))));
+        $meta['notes'] = 'Generated by the CAD Repo Bit Holder generator.' . "\n"
+            . 'Gridfinity feet match milwaukee-2235-20-gridfinity (0.8 + 1.8 + 2.15 mm, 4.75 mm tall).' . "\n"
+            . 'Print preset: ' . (string)($presets[$presetId]['label'] ?? $presetId) . '.' . "\n"
+            . 'Hex fit: modeled ' . cad_bit_fmt($spec['af']) . ' mm across flats = 6.35 mm nominal + ' . cad_bit_fmt($spec['fit_clearance']) . ' mm clearance, a starting snug fit for 0.8 mm ASA.';
+        $bom = cad_bit_bom($spec);
+        if ($bom) {
+            $meta['bom'] = $bom;
+        }
+        $meta['generator'] = [
+            'name' => 'bit-holder',
+            'print_preset' => $presetId,
+            'parameters' => array_intersect_key($spec, array_flip([
+                'grid_x', 'grid_y', 'angle', 'bit_preset', 'bit_length', 'hex_af', 'fit_clearance', 'pocket_depth',
+                'columns', 'rows', 'pitch_x', 'pitch_row', 'margin', 'staggered', 'magnetic', 'strip_w', 'strip_t',
+                'strip_clear', 'magnet_d', 'magnet_t', 'magnet_clear', 'magnets_per_strip', 'lip', 'magnet_holes',
+                'label', 'label_text', 'label_depth', 'count', 'rows_used', 'cols_used',
+            ])),
+        ];
+        cad_project_meta_write($slug, $meta);
+        cad_project_stamp_creator($slug, $user);
+        $message = trim((string)($_POST['commit_message'] ?? ''));
+        if ($message === '') {
+            $message = 'Add Gridfinity bit holder generated by the Bit Holder generator';
+        }
+        $c = cad_git_commit_paths([$slug], mb_substr($message, 0, 200), $user);
+        cad_bit_unstage($id);
+        [$msg, $kind] = cad_commit_note($c, 'Saved ' . $slug . ' to CAD Repo and committed it.');
+        cad_flash($msg, $kind);
+        cad_redirect('/project/' . rawurlencode($slug));
+    } finally {
+        cad_bit_unstage($id);
+    }
+    return '';
+}
+
+function cad_bit_page(array $user): void {
+    $error = '';
+    $in = $_GET;
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && (string)($_POST['action'] ?? '') === 'preview') {
+        header('Content-Type: application/json');
+        if (!cad_csrf_ok()) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'errors' => ['The form expired. Reload the page and try again.']]);
+            exit;
+        }
+        $pr = cad_bit_resolve($_POST);
+        $payload = $pr['spec'];
+        unset($payload['th']);
+        echo json_encode(['ok' => $pr['ok'], 'errors' => $pr['errors'], 'warnings' => $pr['warnings'], 'spec' => $payload], JSON_UNESCAPED_SLASHES);
+        exit;
+    }
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+        $in = $_POST;
+        $error = cad_bit_handle_post($user);
+    }
+    $r = cad_bit_resolve($in);
+    $spec = $r['spec'];
+    if (!$r['ok'] && $error === '') {
+        $error = implode(' ', $r['errors']);
+    }
+    $printPresets = cad_3mf_presets();
+    $printId = is_string($in['print_preset'] ?? null) && isset($printPresets[$in['print_preset']]) ? $in['print_preset'] : 'x2d-08-asa-heavy';
+    $f = static fn(string $k, int $d = 2): string => cad_h(cad_bit_fmt((float)$spec[$k], $d));
+    $presets = cad_bit_presets();
+
+    $h = '<div class="bracket-page bit-page">';
+    $h .= '<h1>Bit Holder</h1>';
+    $h .= '<p class="muted">Parametric Gridfinity holder for 1/4 in hex bits. The bits lean back, away from you, so long bits fit in short drawers. Each row sits on a seat perpendicular to the bit. Optional steel strips and disc magnets hold the bits when the PACKOUT is moved.</p>';
+    if ($error !== '') {
+        $h .= '<p class="flash err">' . cad_h($error) . '</p>';
+    }
+    foreach ($r['warnings'] as $w) {
+        $h .= '<p class="flash err">' . cad_h($w) . '</p>';
+    }
+    $h .= '<form method="post" action="' . cad_h(cad_url('/bit-holder')) . '" id="bit-form">';
+    $h .= '<input type="hidden" name="csrf" value="' . cad_h(cad_csrf()) . '">';
+    $h .= '<div class="bracket-layout"><div class="bracket-form-col">';
+
+    $h .= '<section class="panel"><h2>1. Grid and angle</h2><div class="bracket-fields">';
+    $h .= '<label>Grid width (units)<input type="number" step="1" min="1" max="6" name="grid_x" data-field="grid_x" value="' . (int)$spec['grid_x'] . '"><span class="small muted">42 mm pitch. Default 2.</span></label>';
+    $h .= '<label>Grid depth (units)<input type="number" step="1" min="1" max="6" name="grid_y" data-field="grid_y" value="' . (int)$spec['grid_y'] . '"><span class="small muted">Front to back. Default 1.</span></label>';
+    $h .= '<label>Tilt away from user (deg)<input type="number" step="1" min="0" max="75" name="angle" data-field="angle" value="' . $f('angle', 1) . '"><span class="small muted">0° is vertical. Default 45°.</span></label>';
+    $h .= '<label>Height units (optional)<input type="number" step="1" min="0" max="12" name="height_units" data-field="height_units" value="' . (int)$spec['height_units'] . '"><span class="small muted">0 = computed from the sockets. 1 unit = 7 mm.</span></label>';
+    $h .= '</div></section>';
+
+    $h .= '<section class="panel"><h2>2. Bits</h2><div class="bracket-fields">';
+    $h .= '<label>Bit length preset<select name="bit_preset" id="bit_preset" data-field="bit_preset">';
+    foreach ($presets as $id => $p) {
+        $h .= '<option value="' . cad_h($id) . '"' . ($id === $spec['bit_preset'] ? ' selected' : '') . '>' . cad_h($p['label']) . '</option>';
+    }
+    $h .= '</select></label>';
+    $h .= '<label>Bit length (mm)<input type="number" step="0.5" name="bit_length" data-field="bit_length" value="' . $f('bit_length') . '"></label>';
+    $h .= '<label>Hex across flats, nominal (mm)<input type="number" step="0.01" name="hex_af" data-field="hex_af" value="' . $f('hex_af') . '"><span class="small muted">1/4 in hex is 6.35 mm.</span></label>';
+    $h .= '<label>Fit clearance (mm)<input type="number" step="0.05" name="fit_clearance" data-field="fit_clearance" value="' . $f('fit_clearance') . '"><span class="small muted">Added across flats. Default 0.40 mm for a snug 0.8 mm ASA fit.</span></label>';
+    $h .= '<label>Pocket depth (mm)<input type="number" step="0.5" name="pocket_depth" data-field="pocket_depth" value="' . $f('pocket_depth') . '"><span class="small muted">How far the bit shank enters. Default 12 mm.</span></label>';
+    $h .= '</div></section>';
+
+    $h .= '<section class="panel"><h2>3. Layout</h2><div class="bracket-fields">';
+    $h .= '<label>Columns (0 = auto)<input type="number" step="1" min="0" max="30" name="columns" data-field="columns" value="' . (int)$spec['columns'] . '"></label>';
+    $h .= '<label>Rows (0 = auto)<input type="number" step="1" min="0" max="20" name="rows" data-field="rows" value="' . (int)$spec['rows'] . '"></label>';
+    $h .= '<label>Column pitch (mm)<input type="number" step="0.1" name="pitch_x" data-field="pitch_x" value="' . $f('pitch_x') . '"></label>';
+    $h .= '<label>Row pitch along the seat (mm, 0 = auto)<input type="number" step="0.1" name="pitch_row" data-field="pitch_row" value="' . $f('pitch_row') . '"></label>';
+    $h .= '<label>Edge margin (mm)<input type="number" step="0.1" name="margin" data-field="margin" value="' . $f('margin') . '"></label>';
+    $h .= '<label class="check"><input type="hidden" name="staggered" value="0"><input type="checkbox" name="staggered" value="1"' . ($spec['staggered'] ? ' checked' : '') . '> Stagger alternate rows</label>';
+    $h .= '</div></section>';
+
+    $h .= '<section class="panel"><h2>4. Magnetic retention</h2><div class="bracket-fields">';
+    $h .= '<label class="check"><input type="hidden" name="magnetic" value="0"><input type="checkbox" name="magnetic" value="1" data-field="magnetic"' . ($spec['magnetic'] ? ' checked' : '') . '> Magnetic retention: steel strip + magnet</label>';
+    $h .= '<label>Strip width (mm)<input type="number" step="0.01" name="strip_w" data-field="strip_w" value="' . $f('strip_w') . '"><span class="small muted">Default 12.70 mm (1/2 in) 1018 low-carbon steel.</span></label>';
+    $h .= '<label>Strip thickness (mm)<input type="number" step="0.01" name="strip_t" data-field="strip_t" value="' . $f('strip_t', 4) . '"><span class="small muted">Default 1.5875 mm (1/16 in).</span></label>';
+    $h .= '<label>Strip clearance per side (mm)<input type="number" step="0.05" name="strip_clear" data-field="strip_clear" value="' . $f('strip_clear') . '"></label>';
+    $h .= '<label>Magnet diameter (mm)<input type="number" step="0.01" name="magnet_d" data-field="magnet_d" value="' . $f('magnet_d') . '"><span class="small muted">Default 6.35 mm (1/4 in) N52 disc.</span></label>';
+    $h .= '<label>Magnet thickness (mm)<input type="number" step="0.01" name="magnet_t" data-field="magnet_t" value="' . $f('magnet_t', 3) . '"><span class="small muted">Default 3.175 mm (1/8 in).</span></label>';
+    $h .= '<label>Magnet clearance (mm)<input type="number" step="0.05" name="magnet_clear" data-field="magnet_clear" value="' . $f('magnet_clear') . '"></label>';
+    $h .= '<label>Magnets per strip<select name="magnets_per_strip" data-field="magnets_per_strip">';
+    foreach ([1 => '1 (centered)', 2 => '2 (one at each end)'] as $mv => $ml) {
+        $h .= '<option value="' . $mv . '"' . ((int)$spec['magnets_per_strip'] === $mv ? ' selected' : '') . '>' . $ml . '</option>';
+    }
+    $h .= '</select></label>';
+    $h .= '<p class="small muted">Use low-carbon steel, not 300-series stainless. The strip slides in from the left side and traps the magnet behind it, so no glue is needed. Bit tips seat directly on the steel.</p>';
+    $h .= '</div></section>';
+
+    $h .= '<section class="panel"><h2>5. Options and print</h2><div class="bracket-fields">';
+    $h .= '<label class="check"><input type="hidden" name="lip" value="0"><input type="checkbox" name="lip" value="1"' . ($spec['lip'] ? ' checked' : '') . '> Stacking lip (only when tilt is 0°)</label>';
+    $h .= '<label class="check"><input type="hidden" name="magnet_holes" value="0"><input type="checkbox" name="magnet_holes" value="1"' . ($spec['magnet_holes'] ? ' checked' : '') . '> Gridfinity foot magnet holes (existing bins do not use them)</label>';
+    $h .= '<label class="check"><input type="hidden" name="label" value="0"><input type="checkbox" name="label" value="1"' . ($spec['label'] ? ' checked' : '') . '> Debossed front label</label>';
+    $h .= '<label>Label text<input type="text" name="label_text" maxlength="18" value="' . cad_h($spec['label_text']) . '"></label>';
+    $h .= '<label>Label depth (mm)<input type="number" step="0.01" name="label_depth" data-field="label_depth" value="' . $f('label_depth') . '"></label>';
+    $h .= '<label>Print preset<select name="print_preset">';
+    foreach ($printPresets as $pid => $pp) {
+        $h .= '<option value="' . cad_h($pid) . '"' . ($pid === $printId ? ' selected' : '') . '>' . cad_h((string)$pp['label']) . '</option>';
+    }
+    $h .= '</select></label>';
+    $h .= '</div></section>';
+
+    $h .= '<section class="panel"><h2>6. Generate</h2><div class="actions">';
+    $h .= '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
+    $h .= '<button class="btn secondary" type="submit" name="action" value="sc">Download .SC (SolidCraft)</button>';
+    $h .= '<button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button>';
+    $h .= '</div>';
+    $h .= '<div class="save-row"><label>Project name<input type="text" name="project_slug" pattern="[a-z0-9][a-z0-9_-]{0,62}" placeholder="' . cad_h(cad_bit_basename($spec)) . '"></label>';
+    $h .= '<label>Commit message<input type="text" name="commit_message" maxlength="200" placeholder="Add Gridfinity bit holder generated by the Bit Holder generator"></label>';
+    $h .= '<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button></div>';
+    $h .= '<p class="small muted">Saving creates a project with the SolidCraft design, a Bambu Studio .3mf, project info, and a hardware BOM when magnetic retention is on, then commits it to the local designs history.</p>';
+    $h .= '</section></div>';
+
+    $h .= '<div class="bracket-side-col"><section class="panel"><h2>Preview</h2><div id="bit-svg"></div><p class="small muted">Top view and side section. The side section shows the tilt, the seated bits, the steel strip and the magnet. The dashed line is the 58.4 mm drawer ceiling.</p></section>';
+    $h .= '<div id="bit-live-notes"></div>';
+    $h .= '<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="spec-table"><tbody>';
+    $rows = [
+        ['Grid', (int)$spec['grid_x'] . ' × ' . (int)$spec['grid_y']],
+        ['Footprint', $f('W') . ' × ' . $f('D') . ' mm'],
+        ['Tilt', $f('angle', 1) . '° from vertical'],
+        ['Bits', (int)$spec['count'] . ' (' . (int)$spec['cols_used'] . ' columns × ' . (int)$spec['rows_used'] . ' rows)'],
+        ['Bit length', $f('bit_length') . ' mm'],
+        ['Socket across flats', $f('af') . ' mm'],
+        ['Bin height', $f('bin_top') . ' mm'],
+        ['Height with bits', $f('total_top') . ' mm'],
+        ['PACKOUT drawer clearance', $f('drawer_clear') . ' mm' . ($spec['fits_drawer'] ? '' : ' — does not fit')],
+        ['Tip overhang past back', $f('tip_overhang') . ' mm'],
+        ['Steel strips', $spec['magnetic'] ? ((int)$spec['strip_count'] . ' × ' . $f('strip_len', 1) . ' mm') : 'off'],
+        ['Magnets', $spec['magnetic'] ? (string)(int)$spec['magnet_count'] : 'off'],
+    ];
+    foreach ($rows as [$k, $v]) {
+        $h .= '<tr><th>' . cad_h($k) . '</th><td>' . cad_h($v) . '</td></tr>';
+    }
+    $h .= '</tbody></table><div id="drawer-note"></div></section></div></div></form></div>';
+
+    $payload = $spec;
+    unset($payload['th']);
+    $h .= '<script type="application/json" id="bit-data">' . json_encode(['spec' => $payload, 'presets' => $presets], JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) . '<\/script>';
+    $h .= cad_bit_page_js();
+    cad_layout('Bit Holder', $h, $user, '/bit-holder');
+}
+
+function cad_bit_page_js(): string {
+    return <<<'JS'
+<script>
+(function () {
+  var form = document.getElementById('bit-form');
+  if (!form) return;
+  var data = JSON.parse(document.getElementById('bit-data').textContent);
+  var preset = document.getElementById('bit_preset');
+  function field(name) { return form.querySelector('[data-field="' + name + '"]'); }
+  preset.addEventListener('change', function () {
+    var p = data.presets[preset.value];
+    if (p && preset.value !== 'custom') field('bit_length').value = p.length;
+  });
+  field('bit_length').addEventListener('input', function () { preset.value = 'custom'; });
+
+  function draw(spec) {
+    var W = spec.W, D = spec.D;
+    var pad = 28;
+    var topW = 360, topH = 220;
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 520" width="100%">';
+    var k = Math.min((topW - 2 * pad) / W, (topH - 2 * pad) / D);
+    var ox = pad + (topW - 2 * pad - W * k) / 2;
+    var oy = pad + (topH - 2 * pad - D * k) / 2;
+    function TX(x) { return ox + (x + W / 2) * k; }
+    function TY(y) { return oy + (D / 2 - y) * k; }
+    svg += '<text x="16" y="18" font-size="13" fill="#333">Top view (front at bottom)</text>';
+    svg += '<rect x="' + TX(-W/2) + '" y="' + TY(D/2) + '" width="' + (W*k) + '" height="' + (D*k) + '" rx="' + (3.75*k) + '" fill="#e8eaee" stroke="#444"/>';
+    var c = Math.cos(spec.angle * Math.PI / 180), sn = Math.sin(spec.angle * Math.PI / 180);
+    (spec.pockets || []).forEach(function (p) {
+      var x = p[0], sr = p[1];
+      var my = spec.yf + sr * c;
+      var af = spec.af;
+      svg += '<circle cx="' + TX(x) + '" cy="' + TY(my) + '" r="' + (af / 2 * k) + '" fill="#fff" stroke="#1d4e89"/>';
+    });
+    svg += '<text x="' + TX(0) + '" y="' + (TY(-D/2) + 16) + '" text-anchor="middle" font-size="11" fill="#555">front (user)</text>';
+
+    // side section
+    var sx0 = 400;
+    svg += '<text x="' + sx0 + '" y="18" font-size="13" fill="#333">Side section (front left, back right)</text>';
+    var prof = spec.prof || [];
+    var maxZ = Math.max(spec.total_top, 58.4, spec.bin_top) + 4;
+    var minY = -D / 2 - 4, maxY = D / 2 + Math.max(0, spec.tip_overhang) + 8;
+    var ks = Math.min(320 / (maxY - minY), 460 / maxZ);
+    var base = 500;
+    function SY(y) { return sx0 + 20 + (y - minY) * ks; }
+    function SZ(z) { return base - z * ks; }
+    var d = 'M ' + SY(-D/2) + ' ' + SZ(0) + ' L ' + SY(D/2) + ' ' + SZ(0) + ' L ' + SY(D/2) + ' ' + SZ(spec.zb);
+    for (var i = prof.length - 1; i >= 0; i--) d += ' L ' + SY(prof[i][0]) + ' ' + SZ(prof[i][1]);
+    d += ' Z';
+    svg += '<path d="' + d + '" fill="#d5d8de" stroke="#333"/>';
+    // drawer line
+    svg += '<line x1="' + SY(minY) + '" y1="' + SZ(58.4) + '" x2="' + SY(maxY) + '" y2="' + SZ(58.4) + '" stroke="#c8102e" stroke-dasharray="5 4"/>';
+    svg += '<text x="' + (SY(maxY) - 4) + '" y="' + (SZ(58.4) - 4) + '" text-anchor="end" font-size="11" fill="#c8102e">58.4 mm drawer</text>';
+    // bits and hardware for rows, using first column x ignored
+    var rows = {};
+    (spec.pockets || []).forEach(function (p) { rows[p[2]] = p[1]; });
+    Object.keys(rows).forEach(function (j) {
+      var sr = rows[j];
+      var my = spec.yf + sr * c;
+      var mz = spec.zc[j];
+      var L = spec.bit_length;
+      var pd = spec.pocket_depth;
+      var tipY = my + (L - pd) * sn;
+      var tipZ = mz + (L - pd) * c;
+      var botY = my - pd * sn;
+      var botZ = mz - pd * c;
+      svg += '<line x1="' + SY(botY) + '" y1="' + SZ(botZ) + '" x2="' + SY(tipY) + '" y2="' + SZ(tipZ) + '" stroke="#222" stroke-width="' + Math.max(2, 6.35 * ks) + '" stroke-linecap="butt" opacity="0.85"/>';
+      if (spec.magnetic) {
+        var sw = spec.strip_w, st = spec.strip_t;
+        function P(a, t) { return [my + a * c - t * sn, mz - a * sn - t * c]; }
+        var t0 = pd + spec.strip_clear, t1 = t0 + st;
+        var q = [P(-sw/2, t0), P(sw/2, t0), P(sw/2, t1), P(-sw/2, t1)];
+        svg += '<polygon points="' + q.map(function (p) { return SY(p[0]) + ',' + SZ(p[1]); }).join(' ') + '" fill="#6b7c93" stroke="#334"/>';
+        var md = spec.magnet_d, mt = spec.magnet_t;
+        var tb0 = t1, tb1 = tb0 + mt;
+        var qm = [P(-md/2, tb0), P(md/2, tb0), P(md/2, tb1), P(-md/2, tb1)];
+        svg += '<polygon points="' + qm.map(function (p) { return SY(p[0]) + ',' + SZ(p[1]); }).join(' ') + '" fill="#c0392b" stroke="#711"/>';
+      }
+    });
+    svg += '<text x="' + sx0 + '" y="512" font-size="11" fill="#555">Angle ' + spec.angle + '° from vertical. Gray strip, red magnet.</text>';
+    svg += '</svg>';
+    document.getElementById('bit-svg').innerHTML = svg;
+    var note = document.getElementById('drawer-note');
+    if (spec.fits_drawer) {
+      note.innerHTML = '<p class="small">Fits the 58.4 mm PACKOUT 4-drawer with ' + spec.drawer_clear.toFixed(1) + ' mm to spare.</p>';
+    } else {
+      note.innerHTML = '<p class="flash err">Does not fit the 58.4 mm PACKOUT 4-drawer: ' + (-spec.drawer_clear).toFixed(1) + ' mm too tall with bits seated.</p>';
+    }
+  }
+  draw(data.spec);
+
+  var timer = null;
+  function refresh() {
+    var fd = new FormData(form);
+    fd.set('action', 'preview');
+    fetch(form.action, { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+      .then(function (res) { return res.json(); })
+      .then(function (out) {
+        if (!out || !out.spec) return;
+        draw(out.spec);
+        updateSpec(out);
+      })
+      .catch(function () {});
+  }
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(refresh, 250);
+  }
+  form.addEventListener('input', schedule);
+  form.addEventListener('change', schedule);
+
+  function updateSpec(out) {
+    var spec = out.spec;
+    var table = document.getElementById('spec-table');
+    if (table) {
+      var rows = [
+        ['Grid', spec.grid_x + ' × ' + spec.grid_y],
+        ['Footprint', spec.W.toFixed(2) + ' × ' + spec.D.toFixed(2) + ' mm'],
+        ['Tilt', Number(spec.angle).toFixed(1) + '° from vertical'],
+        ['Bits', spec.count + ' (' + spec.cols_used + ' columns × ' + spec.rows_used + ' rows)'],
+        ['Bit length', Number(spec.bit_length).toFixed(2) + ' mm'],
+        ['Socket across flats', Number(spec.af).toFixed(2) + ' mm'],
+        ['Bin height', Number(spec.bin_top).toFixed(2) + ' mm'],
+        ['Height with bits', Number(spec.total_top).toFixed(2) + ' mm'],
+        ['Drawer clearance', Number(spec.drawer_clear).toFixed(2) + ' mm'],
+        ['Steel strips', spec.magnetic ? (spec.strip_count + ' × ' + Number(spec.strip_len).toFixed(1) + ' mm') : 'off'],
+        ['Magnets', spec.magnetic ? String(spec.magnet_count) : 'off']
+      ];
+      var body = table.querySelector('tbody') || table;
+      var html = '';
+      rows.forEach(function (r) { html += '<tr><th>' + r[0] + '</th><td>' + r[1] + '</td></tr>'; });
+      body.innerHTML = html;
+    }
+    var box = document.getElementById('bit-live-notes');
+    if (box) {
+      var html2 = '';
+      (out.errors || []).concat(out.warnings || []).forEach(function (w) {
+        html2 += '<p class="flash err">' + String(w).replace(/[&<>]/g, function (ch) { return ({'&':'&amp;','<':'&lt;','>':'&gt;'})[ch]; }) + '</p>';
+      });
+      box.innerHTML = html2;
+    }
+  }
+})();
+<\/script>
+JS;
+}

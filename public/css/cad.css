@@ -210,3 +210,12 @@ dialog.bom-modal { width: min(1040px, calc(100vw - 24px)); }
 }
 .preset-btn[hidden] { display: none; }
 label.check input[type=checkbox] { width: auto; }
+
+.nav-menu { position: relative; }
+.nav-menu summary { color: #fff; cursor: pointer; list-style: none; padding-bottom: 3px; border-bottom: 2px solid transparent; }
+.nav-menu summary::-webkit-details-marker { display: none; }
+.nav-menu summary.current, .nav-menu summary:hover { border-bottom-color: #c8102e; }
+.nav-menu-list { position: absolute; top: 100%; left: 0; background: #1f2933; border-radius: 6px; padding: 8px 0; min-width: 190px; z-index: 20; box-shadow: 0 6px 18px rgba(0,0,0,.25); }
+.nav-menu-list a { display: block; padding: 7px 14px; border-bottom: 0; }
+.nav-menu-list a.current { color: #fff; background: rgba(200,16,46,.35); }
+#bit-svg svg { display: block; background: #fafafa; border: 1px solid #e2e4e8; border-radius: 6px; }

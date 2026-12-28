@@ -599,15 +599,27 @@ function cad_bit_script(array $s): array {
     }
 
     $pd = $s['pocket_depth'];
+    // Cut every socket of a row in one extrude: all sockets of a row share one
+    // sketch plane (same origin Y/Z, same axes), so one sketch holds all of the
+    // row's hexagons. One boolean per row instead of one per socket keeps large
+    // grids fast (3x6: 220 separate cuts before).
+    $rowsByJ = [];
     foreach ($s['pockets'] as $k => [$x, $sr, $j]) {
+        $rowsByJ[$j][] = [$x, $sr];
+    }
+    ksort($rowsByJ);
+    foreach ($rowsByJ as $j => $rowPockets) {
+        $sr = $rowPockets[0][1];
         $my = $yf + $sr * $c;
         $mz = $s['zc'][$j];
         $eps = 0.5;
-        $o = [$x, $my + $eps * $sn, $mz + $eps * $c];
-        $add('sketch.create', ['plane' => ['origin' => [$mm($o[0]), $mm($o[1]), $mm($o[2])], 'x_dir' => [1, 0, 0], 'y_dir' => [0, round($c, 6), round(-$sn, 6)]], 'name' => 'Hex' . $k]);
-        $add('sketch.polygon.inscribed', ['center' => [0, 0], 'radius' => round($s['R'], 4)]);
+        $o = [0.0, $my + $eps * $sn, $mz + $eps * $c];
+        $add('sketch.create', ['plane' => ['origin' => [$mm($o[0]), $mm($o[1]), $mm($o[2])], 'x_dir' => [1, 0, 0], 'y_dir' => [0, round($c, 6), round(-$sn, 6)]], 'name' => 'HexRow' . $j]);
+        foreach ($rowPockets as [$x, $srk]) {
+            $add('sketch.polygon.inscribed', ['center' => [round($x, 4), 0], 'radius' => round($s['R'], 4)]);
+        }
         $add('sketch.finish', new stdClass());
-        $add('solid.extrude', ['distance' => $mm($pd + $eps), 'direction' => 'negative', 'operation' => 'cut', 'targets' => [$body], 'name' => 'Pocket' . $k]);
+        $add('solid.extrude', ['distance' => $mm($pd + $eps), 'direction' => 'negative', 'operation' => 'cut', 'targets' => [$body], 'name' => 'PocketRow' . $j]);
     }
 
     if ($s['magnetic']) {
@@ -705,6 +717,7 @@ function cad_bit_stage(array $spec, string $base): array {
 }
 
 function cad_bit_unstage(string $id): void {
+    $GLOBALS['cad_staged_ids']['bit'] = null;
     if (!preg_match('/^\.bit-gen-[a-f0-9]{10}$/', $id)) {
         return;
     }
@@ -722,18 +735,24 @@ function cad_bit_send_file(string $path, string $name, string $type): void {
 }
 
 function cad_bit_build_stl(string $json, string $stl): array {
-    $run = cad_proc([CAD_CLI, 'run', $json, '--out', $stl], dirname($json), 300);
+    $run = cad_proc([CAD_CLI, 'run', $json, '--out', $stl, '--validation', 'off'], dirname($json), CAD_BUILD_TIMEOUT);
     if ($run['code'] !== 0 || !is_file($stl) || filesize($stl) <= 84) {
         $msg = trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']);
+        if (!empty($run['timed_out'])) {
+            return ['ok' => false, 'error' => cad_job_timeout_message('bit-holder')];
+        }
         return ['ok' => false, 'error' => 'SolidCraft could not build the bit holder.' . ($msg !== '' ? ' ' . mb_substr($msg, 0, 400) : '')];
     }
     return ['ok' => true];
 }
 
 function cad_bit_build_sc(string $json, string $sc): array {
-    $run = cad_proc([CAD_CLI, 'run', $json, '--save', $sc], dirname($json), 180);
+    $run = cad_proc([CAD_CLI, 'run', $json, '--save', $sc, '--validation', 'off'], dirname($json), CAD_BUILD_TIMEOUT);
     if ($run['code'] !== 0 || !is_file($sc) || filesize($sc) < 16) {
         $msg = trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']);
+        if (!empty($run['timed_out'])) {
+            return ['ok' => false, 'error' => cad_job_timeout_message('bit-holder')];
+        }
         return ['ok' => false, 'error' => 'SolidCraft could not save the .sc file.' . ($msg !== '' ? ' ' . mb_substr($msg, 0, 400) : '')];
     }
     return ['ok' => true];
@@ -787,7 +806,7 @@ function cad_bit_bom(array $s): array {
 }
 
 function cad_bit_handle_post(array $user): string {
-    if (!cad_csrf_ok()) {
+    if (cad_job_current() === null && !cad_csrf_ok()) {
         return 'The form expired. Reload the page and try again.';
     }
     $r = cad_bit_resolve($_POST);
@@ -810,37 +829,43 @@ function cad_bit_handle_post(array $user): string {
         return $stage['error'];
     }
     $id = $stage['id'];
+    $GLOBALS['cad_staged_ids']['bit'] = $id;
+    cad_job_stage_safe('Generating design', 5);
     register_shutdown_function(static function () use ($id): void {
         cad_bit_unstage($id);
     });
     try {
         if ($action === 'sc') {
+            cad_job_stage_safe('Building with solidcraft-cli', 10, ['build']);
             $sc = $stage['dir'] . '/' . $base . '.sc';
             $b = cad_bit_build_sc($stage['json'], $sc);
             if (!$b['ok']) {
                 return $b['error'];
             }
-            cad_bit_send_file($sc, $base . '.sc', 'application/x-solidcraft');
+            cad_job_deliver($sc, $base . '.sc', 'application/x-solidcraft');
             cad_bit_unstage($id);
             exit;
         }
         if ($action === 'stl') {
+            cad_job_stage_safe('Building with solidcraft-cli', 10, ['build']);
             $stl = $stage['dir'] . '/' . $base . '.stl';
             $b = cad_bit_build_stl($stage['json'], $stl);
             if (!$b['ok']) {
                 return $b['error'];
             }
-            cad_bit_send_file($stl, $base . '.stl', 'model/stl');
+            cad_job_deliver($stl, $base . '.stl', 'model/stl');
             cad_bit_unstage($id);
             exit;
         }
+        cad_job_stage_safe('Building with solidcraft-cli', 10, ($action === '3mf' ? ['build', 'pack'] : ['build', 'pack', 'save']));
         $dest = $stage['dir'] . '/' . $base . '.3mf';
         $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => 'Gridfinity bit holder']], $dest, ['preset' => $presetId]);
         if (!$built['ok'] || !is_file($dest)) {
             return 'Could not build the .3mf: ' . (string)($built['error'] ?? 'unknown error');
         }
+        cad_job_stage_safe('Packing .3mf', 85, ['pack']);
         if ($action === '3mf') {
-            cad_bit_send_file($dest, $base . '.3mf', 'model/3mf');
+            cad_job_deliver($dest, $base . '.3mf', 'model/3mf');
             cad_bit_unstage($id);
             exit;
         }
@@ -907,7 +932,7 @@ function cad_bit_handle_post(array $user): string {
         cad_bit_unstage($id);
         [$msg, $kind] = cad_commit_note($c, 'Saved ' . $slug . ' to CAD Repo and committed it.');
         cad_flash($msg, $kind);
-        cad_redirect('/project/' . rawurlencode($slug));
+        cad_job_finish_redirect('/project/' . rawurlencode($slug), 'Saved ' . $slug . ' to CAD Repo.');
     } finally {
         cad_bit_unstage($id);
     }
@@ -930,9 +955,11 @@ function cad_bit_page(array $user): void {
         echo json_encode(['ok' => $pr['ok'], 'errors' => $pr['errors'], 'warnings' => $pr['warnings'], 'spec' => $payload], JSON_UNESCAPED_SLASHES);
         exit;
     }
+    cad_gen_sweep();
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $in = $_POST;
-        $error = cad_bit_handle_post($user);
+        $err = cad_job_handle_generator_post('bit-holder', $user);
+        $error = $err ?? '';
     }
     $r = cad_bit_resolve($in);
     $spec = $r['spec'];
@@ -1049,8 +1076,9 @@ function cad_bit_page(array $user): void {
 
     $payload = $spec;
     unset($payload['th']);
-    $h .= '<script type="application/json" id="bit-data">' . json_encode(['spec' => $payload, 'presets' => $presets], JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) . '<\/script>';
+    $h .= '<script type="application/json" id="bit-data">' . json_encode(['spec' => $payload, 'presets' => $presets], JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) . '</script>';
     $h .= cad_bit_page_js();
+    $h .= cad_job_progress_js();
     cad_layout('Bit Holder', $h, $user, '/bit-holder');
 }
 
@@ -1149,7 +1177,7 @@ function cad_bit_page_js(): string {
   function refresh() {
     var fd = new FormData(form);
     fd.set('action', 'preview');
-    fetch(form.action, { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+    fetch(form.getAttribute('action') || window.location.href, { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
       .then(function (res) { return res.json(); })
       .then(function (out) {
         if (!out || !out.spec) return;
@@ -1197,6 +1225,6 @@ function cad_bit_page_js(): string {
     }
   }
 })();
-<\/script>
+</script>
 JS;
 }

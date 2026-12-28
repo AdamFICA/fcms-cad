@@ -221,3 +221,10 @@ label.check input[type=checkbox] { width: auto; }
 #bit-svg svg { display: block; background: #fafafa; border: 1px solid #e2e4e8; border-radius: 6px; }
 
 .flash.warn { background: #fff6dd; }
+
+/* Generator build progress */
+.cad-progress { margin-top: 14px; }
+.cad-progress-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.cad-progress-track { height: 14px; background: #e6e8ec; border-radius: 7px; overflow: hidden; margin: 8px 0 4px; }
+.cad-progress-fill { height: 100%; width: 0; background: linear-gradient(90deg, #c8102e, #e5533d); transition: width .6s ease; }
+form.is-building button[type=submit] { opacity: .55; cursor: not-allowed; }

@@ -43,7 +43,7 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
         }
         $genCurrent = in_array($current, ['/brackets', '/bit-holder'], true);
         echo '<details class="nav-menu"><summary' . ($genCurrent ? ' class="current"' : '') . '>Generators</summary><div class="nav-menu-list">';
-        echo '<a' . ($current === '/brackets' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/brackets')) . '">Bracket Generator</a>';
+        echo '<a' . ($current === '/brackets' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/brackets')) . '">Shipping Brackets Generator</a>';
         echo '<a' . ($current === '/bit-holder' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/bit-holder')) . '">Bit Holder</a>';
         echo '</div></details>';
         // Only project pages pass an editor link (the project's assembly or primary design).
@@ -695,8 +695,10 @@ if ($path === '/build' && $method === 'POST') {
     $sc = $outDir . '/' . $baseName . '.sc';
     $meas = $outDir . '/' . $baseName . '.measure.json';
 
+    cad_session_release();
     $run = cad_proc([CAD_CLI, 'run', $src, '--out', $step, '--out', $stl, '--save', $sc], $outDir, 180);
     $eval = cad_proc([CAD_CLI, 'eval', $src, '--json-out', $meas], $outDir, 180);
+    cad_session_resume();
     if ($run['code'] !== 0) {
         cad_flash('Build failed: ' . trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']), 'err');
     } elseif ($eval['code'] !== 0) {
@@ -716,6 +718,7 @@ if (preg_match('#^/sc/([a-z0-9][a-z0-9_-]{0,62})/([A-Za-z0-9][A-Za-z0-9._-]{0,12
         echo 'Not found';
         exit;
     }
+    cad_session_release();
     $sc = cad_resolve_sc($rel);
     if (!$sc['ok']) {
         http_response_code(500);
@@ -1033,6 +1036,7 @@ if ($path === '/print-file/generate' && $method === 'POST') {
     $back = cad_slug_ok($slug) ? '/project/' . rawurlencode($slug) : '/';
     $wantsJson = (string)($_POST['ajax'] ?? '') === '1';
     $fail = function (string $msg, int $code = 400) use ($wantsJson, $back): void {
+        cad_session_resume();
         if ($wantsJson) {
             cad_json_response(['ok' => false, 'error' => $msg], $code);
         }
@@ -1134,6 +1138,7 @@ if ($path === '/print-file/generate' && $method === 'POST') {
     } else {
         $dest = $dir . '/print-files/' . $output;
     }
+    cad_session_release();
     $res = cad_build_multiplate_3mf($slug, $designs, $dest, ['preset' => $resolved['preset'], 'overrides' => $overrides]);
     if (!$res['ok']) {
         if ($tmpDownload !== null) {
@@ -1181,6 +1186,7 @@ if ($path === '/print-file/generate' && $method === 'POST') {
         $ok .= ' Not committed to Git.';
     }
     $download = cad_url('/download?kind=print&path=' . rawurlencode($slug . '/print-files/' . $output));
+    cad_session_resume();
     if ($wantsJson) {
         if ($kind === 'ok') {
             cad_flash($ok, 'ok');
@@ -1205,7 +1211,8 @@ if ($path === '/download') {
     $kind = (string)($_GET['kind'] ?? '');
     $rel = (string)($_GET['path'] ?? '');
     if ($kind === 'sc') {
-        $sc = cad_resolve_sc($rel);
+        cad_session_release();
+    $sc = cad_resolve_sc($rel);
         if (!$sc['ok']) {
             http_response_code(404);
             echo cad_h($sc['error'] ?? 'Not found');
@@ -1248,6 +1255,21 @@ if ($path === '/download') {
     }
     http_response_code(404);
     echo 'Not found';
+    exit;
+}
+
+if ($path === '/generator-job/status' && $method === 'GET') {
+    cad_job_status_endpoint($user);
+    exit;
+}
+
+if ($path === '/generator-job/download' && $method === 'GET') {
+    cad_job_download_endpoint($user);
+    exit;
+}
+
+if ($path === '/generator-job' && $method === 'GET') {
+    cad_job_page($user);
     exit;
 }
 

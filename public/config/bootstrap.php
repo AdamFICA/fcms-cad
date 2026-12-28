@@ -168,14 +168,47 @@ function cad_under(string $root, string $rel): ?string {
 }
 
 /**
- * Run a program with an argv array. Never passes a shell string.
- * @param list<string> $argv
- * @return array{code:int, stdout:string, stderr:string}
+ * Hard limit for one solidcraft-cli run, in seconds. The largest supported
+ * generator design (6x6 bit holder, dense spacing) measured about 165 s.
  */
-function cad_proc(array $argv, ?string $cwd = null, int $timeout = 180): array {
+const CAD_BUILD_TIMEOUT = 240;
+
+/** Kill a process and every descendant (depth first). */
+function cad_kill_tree(int $pid, int $signal = 9): void {
+    if ($pid <= 1) {
+        return;
+    }
+    $children = [];
+    foreach (glob('/proc/' . $pid . '/task/*/children') ?: [] as $f) {
+        $txt = @file_get_contents($f);
+        if (is_string($txt)) {
+            foreach (preg_split('/\s+/', trim($txt)) ?: [] as $c) {
+                if ($c !== '' && ctype_digit($c)) {
+                    $children[] = (int)$c;
+                }
+            }
+        }
+    }
+    foreach ($children as $c) {
+        cad_kill_tree($c, $signal);
+    }
+    if (function_exists('posix_kill')) {
+        @posix_kill($pid, $signal);
+    }
+}
+
+/**
+ * Run a program with an argv array. Never passes a shell string.
+ * The process is always killed (SIGTERM, then SIGKILL, whole tree) when it
+ * runs longer than $timeout seconds, so a runaway build cannot linger.
+ *
+ * @param list<string> $argv
+ * @return array{code:int, stdout:string, stderr:string, timed_out:bool}
+ */
+function cad_proc(array $argv, ?string $cwd = null, int $timeout = CAD_BUILD_TIMEOUT): array {
     $allowed = [CAD_CLI, CAD_GIT];
     if ($argv === [] || !in_array($argv[0], $allowed, true)) {
-        return ['code' => 127, 'stdout' => '', 'stderr' => 'refused: program is not allowed'];
+        return ['code' => 127, 'stdout' => '', 'stderr' => 'refused: program is not allowed', 'timed_out' => false];
     }
     $desc = [
         0 => ['pipe', 'r'],
@@ -191,14 +224,17 @@ function cad_proc(array $argv, ?string $cwd = null, int $timeout = 180): array {
     ];
     $proc = proc_open($argv, $desc, $pipes, $cwd, $env);
     if (!is_resource($proc)) {
-        return ['code' => 127, 'stdout' => '', 'stderr' => 'could not start ' . basename($argv[0])];
+        return ['code' => 127, 'stdout' => '', 'stderr' => 'could not start ' . basename($argv[0]), 'timed_out' => false];
     }
     fclose($pipes[0]);
     stream_set_blocking($pipes[1], false);
     stream_set_blocking($pipes[2], false);
     $stdout = '';
     $stderr = '';
-    $start = time();
+    $timedOut = false;
+    $start = microtime(true);
+    $status = proc_get_status($proc);
+    $pid = (int)($status['pid'] ?? 0);
     while (true) {
         $stdout .= stream_get_contents($pipes[1]) ?: '';
         $stderr .= stream_get_contents($pipes[2]) ?: '';
@@ -206,9 +242,29 @@ function cad_proc(array $argv, ?string $cwd = null, int $timeout = 180): array {
         if (!$status['running']) {
             break;
         }
-        if ((time() - $start) > $timeout) {
-            proc_terminate($proc);
-            $stderr .= "\ntimed out";
+        if ((microtime(true) - $start) > $timeout) {
+            $timedOut = true;
+            proc_terminate($proc, 15);
+            $grace = microtime(true) + 3;
+            while (microtime(true) < $grace) {
+                usleep(100000);
+                $st = proc_get_status($proc);
+                if (!$st['running']) {
+                    break;
+                }
+            }
+            cad_kill_tree($pid, 9);
+            proc_terminate($proc, 9);
+            $stderr .= "\ntimed out after " . $timeout . " s";
+            // Give the kernel a moment to reap, but never wait forever.
+            $hard = microtime(true) + 5;
+            while (microtime(true) < $hard) {
+                $st = proc_get_status($proc);
+                if (!$st['running']) {
+                    break;
+                }
+                usleep(100000);
+            }
             break;
         }
         usleep(50000);
@@ -218,10 +274,27 @@ function cad_proc(array $argv, ?string $cwd = null, int $timeout = 180): array {
     fclose($pipes[1]);
     fclose($pipes[2]);
     $code = proc_close($proc);
-    if (isset($status['exitcode']) && $status['exitcode'] >= 0) {
+    if (!$timedOut && isset($status['exitcode']) && $status['exitcode'] >= 0) {
         $code = $status['exitcode'];
     }
-    return ['code' => (int)$code, 'stdout' => $stdout, 'stderr' => $stderr];
+    if ($timedOut) {
+        $code = 124;
+    }
+    return ['code' => (int)$code, 'stdout' => $stdout, 'stderr' => $stderr, 'timed_out' => $timedOut];
+}
+
+/** Release the session lock so a slow build never blocks this user's other pages. */
+function cad_session_release(): void {
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
+}
+
+/** Re-open the session for writing (for flash messages after a build). */
+function cad_session_resume(): void {
+    if (session_status() !== PHP_SESSION_ACTIVE) {
+        @session_start();
+    }
 }
 
 function cad_git(array $args, ?string $cwd = null): array {
@@ -568,7 +641,7 @@ function cad_resolve_sc(string $rel): array {
         if (!is_dir($outDir) && !mkdir($outDir, 0775, true) && !is_dir($outDir)) {
             return ['ok' => false, 'error' => 'Could not create the export folder.'];
         }
-        $run = cad_proc([CAD_CLI, 'run', $src, '--save', $sc], $outDir, 180);
+        $run = cad_proc([CAD_CLI, 'run', $src, '--save', $sc], $outDir, CAD_BUILD_TIMEOUT);
         if ($run['code'] !== 0 || !is_file($sc)) {
             $msg = trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']);
             return ['ok' => false, 'error' => 'Could not build the .sc file.' . ($msg !== '' ? ' ' . $msg : '')];
@@ -619,3 +692,4 @@ function cad_find_design_by_base(string $slug, string $base): ?string {
 require_once __DIR__ . '/zip.php';
 require_once __DIR__ . '/threemf.php';
 require_once __DIR__ . '/project.php';
+require_once __DIR__ . '/jobs.php';

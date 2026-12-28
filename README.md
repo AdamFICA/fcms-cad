@@ -1,4 +1,4 @@
-# SolidCraft CAD for FCMS
+# CAD Repo for FCMS
 
 Standalone add-on, same pattern as Tism-steps. Team URL, after Caddy is wired: `https://fcms.tplinkdns.com/cad/`.
 

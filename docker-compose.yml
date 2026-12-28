@@ -1,4 +1,4 @@
-# SolidCraft CAD (/cad/) — joins the existing FCMS Docker network.
+# CAD Repo (/cad/) — joins the existing FCMS Docker network.
 # App is loopback-only. Caddy on the host will route /cad* → 127.0.0.1:8083
 # after the snippet in deploy/caddy/cad.snippet is applied.
 # The browser editor is baked into the image at /opt/solidcraft-editor, so the

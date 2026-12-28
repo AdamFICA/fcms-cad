@@ -8,10 +8,10 @@
  */
 ?>
         <section class="dash-section dash-section-cad">
-        <h4 class="dash-section-title">7. SolidCraft CAD</h4>
+        <h4 class="dash-section-title">7. CAD Repo</h4>
         <ul class="quick-links">
             <li>
-                <a href="cad-open.php"><strong>Open SolidCraft CAD</strong></a>
+                <a href="cad-open.php"><strong>CAD Repo</strong></a>
                 <?= fcms_help_aside('parametric CAD; signs you in from this FCMS login') ?>
             </li>
         </ul>

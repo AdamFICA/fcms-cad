@@ -28,11 +28,11 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
     ];
     echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">';
     echo '<meta name="viewport" content="width=device-width, initial-scale=1">';
-    echo '<title>' . cad_h($title) . ' · SolidCraft CAD</title>';
+    echo '<title>' . cad_h($title) . ' · CAD Repo</title>';
     echo '<link rel="stylesheet" href="' . cad_h(cad_url('/css/cad.css')) . '">';
     echo '</head><body>';
     echo '<header class="top"><div class="top-inner">';
-    echo '<a class="brand" href="' . cad_h(cad_url('/')) . '">Full Circle <span>CAD</span></a>';
+    echo '<a class="brand" href="' . cad_h(cad_url('/')) . '">CAD <span>Repo</span></a>';
     echo '<nav>';
     if ($user) {
         foreach ($nav as $href => $label) {
@@ -60,7 +60,7 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
     }
     echo $body;
     echo '</main>';
-    echo '<footer class="ver">SolidCraft CAD ' . cad_h($ver) . '</footer>';
+    echo '<footer class="ver">CAD Repo ' . cad_h($ver) . '</footer>';
     echo '</body></html>';
 }
 
@@ -177,7 +177,7 @@ if ($path === '/login') {
             }
         }
     }
-    $body = '<h1>SolidCraft CAD</h1><p class="muted">Sign in from the FCMS dashboard, or use the local CAD login.</p>';
+    $body = '<h1>CAD Repo</h1><p class="muted">Sign in from the FCMS dashboard, or use the local CAD login.</p>';
     if ($error !== '') {
         $body .= '<p class="flash err">' . cad_h($error) . '</p>';
     }
@@ -1266,7 +1266,7 @@ function cad_log_table(array $log): string {
     }
     $html = '<table><thead><tr><th>Commit</th><th>Author</th><th>Date</th><th>Message</th></tr></thead><tbody>';
     foreach ($log as $row) {
-        $html .= '<tr><td><code>' . cad_h($row['hash']) . '</code></td><td>' . cad_h($row['author']) . '</td><td>' . cad_h($row['date']) . '</td><td>' . cad_h($row['message']) . '</td></tr>';
+        $html .= '<tr><td><code>' . cad_h($row['hash']) . '</code></td><td>' . cad_h(cad_repo_display_name($row['author'])) . '</td><td>' . cad_h($row['date']) . '</td><td>' . cad_h($row['message']) . '</td></tr>';
     }
     $html .= '</tbody></table>';
     return $html;

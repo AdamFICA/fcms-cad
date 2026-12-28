@@ -146,6 +146,14 @@ function cad_git_project_creators(): array {
 }
 
 /**
+ * Show the renamed program name wherever the old app identity "SolidCraft CAD" was
+ * recorded as a creator or commit author. Stored values and Git history are unchanged.
+ */
+function cad_repo_display_name(string $name): string {
+    return trim($name) === 'SolidCraft CAD' ? 'CAD Repo' : $name;
+}
+
+/**
  * Who created a project: project.json "created_by" when set, otherwise the author of
  * the earliest Git commit touching the project folder.
  *
@@ -156,11 +164,11 @@ function cad_project_created_by(string $slug, ?array $meta = null): array {
     $saved = $meta['created_by'] ?? '';
     $saved = is_scalar($saved) ? trim((string)$saved) : '';
     if ($saved !== '') {
-        return ['name' => $saved, 'source' => 'meta'];
+        return ['name' => cad_repo_display_name($saved), 'source' => 'meta'];
     }
     $git = trim((string)(cad_git_project_creators()[$slug] ?? ''));
     if ($git !== '') {
-        return ['name' => $git, 'source' => 'git'];
+        return ['name' => cad_repo_display_name($git), 'source' => 'git'];
     }
     return ['name' => '', 'source' => ''];
 }

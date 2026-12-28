@@ -2,7 +2,7 @@
 # Do not apply until Howie approves the live Caddy change.
 # Then: sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy
 
-	# SolidCraft CAD — own container on loopback :8083
+	# CAD Repo — own container on loopback :8083
 	handle /cad {
 		redir * /cad/ permanent
 	}

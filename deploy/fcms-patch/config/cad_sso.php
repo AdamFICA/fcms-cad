@@ -1,6 +1,6 @@
 <?php
 /**
- * One-click hop from a signed-in FCMS user into SolidCraft CAD.
+ * One-click hop from a signed-in FCMS user into CAD Repo.
  * Shared HMAC secret only — not a shared user table.
  * Copy to ~/dev/fcms/public/config/cad_sso.php after approval. Not applied yet.
  *

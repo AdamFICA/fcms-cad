@@ -1,6 +1,6 @@
 <?php
 /**
- * Signed-in FCMS users: mint a one-time hop token and send the browser to SolidCraft CAD.
+ * Signed-in FCMS users: mint a one-time hop token and send the browser to CAD Repo.
  * Copy to ~/dev/fcms/public/cad-open.php after approval. Not applied yet.
  */
 session_start();
@@ -15,7 +15,7 @@ if (!is_logged_in()) {
 
 $secret = fcms_cad_sso_secret();
 if ($secret === '') {
-    $_SESSION['error'] = 'SolidCraft CAD sign-in is not configured on this server.';
+    $_SESSION['error'] = 'CAD Repo sign-in is not configured on this server.';
     header('Location: dashboard.php');
     exit;
 }
@@ -36,7 +36,7 @@ try {
 
 $token = fcms_cad_sso_mint($employee_id, $login, $display);
 if ($token === '') {
-    $_SESSION['error'] = 'Could not start SolidCraft CAD sign-in.';
+    $_SESSION['error'] = 'Could not start CAD Repo sign-in.';
     header('Location: dashboard.php');
     exit;
 }

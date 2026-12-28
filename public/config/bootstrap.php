@@ -1,6 +1,6 @@
 <?php
 /**
- * SolidCraft CAD helpers. Not a public URL (Apache denies /config).
+ * CAD Repo helpers. Not a public URL (Apache denies /config).
  */
 
 const CAD_DESIGNS = '/var/www/designs';

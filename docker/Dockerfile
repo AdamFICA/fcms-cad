@@ -1,4 +1,4 @@
-# SolidCraft CAD add-on for FCMS.
+# CAD Repo add-on for FCMS.
 # Runtime pin matches tism-steps: PHP 8.2 reaches EOL on 31 Dec 2026, so this
 # image uses the same php:8.5.13-apache pin rather than floating php:8.2-apache.
 FROM php:8.5.13-apache

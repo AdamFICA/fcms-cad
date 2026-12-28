@@ -1,4 +1,4 @@
-# FCMS patch for SolidCraft CAD (not applied)
+# FCMS patch for CAD Repo (not applied)
 
 These files are ready to copy into live FCMS after Howie approves. This scaffold does not change `~/dev/fcms` or `/etc/caddy/Caddyfile`.
 

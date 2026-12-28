@@ -469,24 +469,16 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         }
         $body .= '</tbody></table>';
     }
-    $body .= '<div class="grid-forms">';
-    $body .= '<div><h3>Generate Multi-Plate .3mf</h3>';
-    if (!$files) {
-        $body .= '<p class="muted">Add a CAD design first.</p>';
+    $body .= '<div class="print-toolbar">';
+    if ($files) {
+        $body .= '<button type="button" id="open-3mf-dialog">Generate .3MF</button>';
     } else {
-        $body .= '<form class="card wide" method="post" action="' . cad_h(cad_url('/print-file/generate')) . '">';
-        $body .= '<input type="hidden" name="csrf" value="' . $csrf . '"><input type="hidden" name="project" value="' . cad_h($slug) . '">';
-        $body .= '<p class="muted">Each checked design goes on its own plate, in the order listed. Uses the Bambu Lab X2D / Generic ASA template profile. Missing or outdated STL exports are rebuilt automatically.</p>';
-        $body .= '<fieldset class="checks"><legend>Designs (one plate each)</legend>';
-        foreach ($files as $f) {
-            $bn = pathinfo($f['name'], PATHINFO_FILENAME);
-            $isTile = str_contains($bn, '-tile-');
-            $body .= '<label class="check"><input type="checkbox" name="designs[]" value="' . cad_h($f['rel']) . '"' . ($isTile ? ' checked' : '') . '> ' . cad_h($f['rel']) . ' <span class="muted">→ ' . cad_h(cad_plate_label($bn, $slug)) . '</span></label>';
-        }
-        $body .= '</fieldset>';
-        $body .= '<label>Output file name <input name="output" value="' . cad_h($slug . '-x2d-asa.3mf') . '" required></label>';
-        $body .= '<div><button type="submit">Generate Multi-Plate .3mf</button></div></form>';
+        $body .= '<button type="button" disabled title="Add a CAD design first">Generate .3MF</button> <span class="muted">Add a CAD design first.</span>';
     }
+    $body .= '</div>';
+    $body .= '<div class="grid-forms">';
+    $body .= '<div><h3>Generate with presets</h3>';
+    $body .= '<p class="muted">Pick the designs for each plate, choose a Bambu Studio preset (X2D 0.8 mm or 0.4 mm ASA), adjust slicer settings if needed, then save the .3mf to this project or download it for a one-off test slice. Missing or outdated STL exports are rebuilt automatically.</p>';
     $body .= '</div><div><h3>Upload .3mf</h3>';
     $body .= '<form class="card wide" method="post" action="' . cad_h(cad_url('/print-file/upload')) . '" enctype="multipart/form-data">';
     $body .= '<input type="hidden" name="csrf" value="' . $csrf . '"><input type="hidden" name="project" value="' . cad_h($slug) . '">';
@@ -510,6 +502,9 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     }
     $body .= '</section>';
 
+    if ($files) {
+        $body .= cad_3mf_dialog($slug, $files, $prints, cad_csrf());
+    }
     $body .= '<h2>History</h2>' . cad_log_table(cad_log($slug, 40));
     cad_layout($title, $body, $user, '/');
     exit;
@@ -894,58 +889,173 @@ if ($path === '/print-file/delete' && $method === 'POST') {
 if ($path === '/print-file/generate' && $method === 'POST') {
     $slug = strtolower(trim((string)($_POST['project'] ?? '')));
     $back = cad_slug_ok($slug) ? '/project/' . rawurlencode($slug) : '/';
+    $wantsJson = (string)($_POST['ajax'] ?? '') === '1';
+    $fail = function (string $msg, int $code = 400) use ($wantsJson, $back): void {
+        if ($wantsJson) {
+            cad_json_response(['ok' => false, 'error' => $msg], $code);
+        }
+        cad_flash($msg, 'err');
+        cad_redirect($back . '#print-files');
+    };
     if (!cad_csrf_ok()) {
-        cad_flash('The form expired. Try again.', 'err');
-        cad_redirect($back);
+        $fail('The form expired. Reload the page and try again.', 403);
     }
     $dir = cad_slug_ok($slug) ? cad_under(CAD_DESIGNS, $slug) : null;
     if ($dir === null || !is_dir($dir)) {
+        if ($wantsJson) {
+            cad_json_response(['ok' => false, 'error' => 'Project not found.'], 404);
+        }
         cad_flash('Project not found.', 'err');
         cad_redirect('/');
     }
+    $mode = (string)($_POST['mode'] ?? 'save');
+    if (!in_array($mode, ['save', 'download'], true)) {
+        $fail('Unknown action. Use Save to Project or Download Only.');
+    }
+
+    // Designs: keep the project listing order so plates follow the table order.
     $known = [];
     foreach (cad_design_files($slug) as $f) {
         $known[$f['rel']] = true;
     }
     $picked = $_POST['designs'] ?? [];
-    $designs = [];
-    if (is_array($picked)) {
-        // Keep the project listing order so plates follow the table order.
-        foreach (array_keys($known) as $rel) {
-            if (in_array($rel, $picked, true)) {
-                $designs[] = ['rel' => $slug . '/' . $rel];
+    // Plate labels arrive as parallel arrays (plate_for[] = design rel, plate_label[] = label),
+    // because PHP rewrites dots in POST field names to underscores.
+    $labels = [];
+    $labelFor = $_POST['plate_for'] ?? [];
+    $labelText = $_POST['plate_label'] ?? [];
+    if (is_array($labelFor) && is_array($labelText)) {
+        foreach (array_values($labelFor) as $i => $relKey) {
+            $vals = array_values($labelText);
+            if (is_string($relKey) && isset($vals[$i]) && is_string($vals[$i])) {
+                $labels[$relKey] = $vals[$i];
             }
         }
     }
+    $designs = [];
+    if (is_array($picked)) {
+        foreach (array_keys($known) as $rel) {
+            if (!in_array($rel, $picked, true)) {
+                continue;
+            }
+            $d = ['rel' => $slug . '/' . $rel];
+            if (isset($labels[$rel])) {
+                $label = cad_3mf_clean_label($labels[$rel]);
+                if ($label !== '') {
+                    $d['name'] = $label;
+                }
+            }
+            $designs[] = $d;
+        }
+    }
     if (!$designs) {
-        cad_flash('Select at least one design to put on a plate.', 'err');
-        cad_redirect($back . '#print-files');
+        $fail('Select at least one design to put on a plate.');
     }
-    $output = trim((string)($_POST['output'] ?? ''));
-    if ($output === '') {
-        $output = $slug . '-x2d-asa.3mf';
+    if (count($designs) > 36) {
+        $fail('Bambu Studio supports at most 36 plates.');
     }
-    if (!preg_match('/\.3mf$/i', $output)) {
-        $output .= '.3mf';
+
+    // Preset and overrides.
+    $presetId = is_string($_POST['preset'] ?? null) ? (string)$_POST['preset'] : '';
+    $overrides = [];
+    $posted = $_POST['overrides'] ?? [];
+    if (is_array($posted)) {
+        foreach ($posted as $k => $v) {
+            $overrides[(string)$k] = $v;
+        }
     }
+    // Also accept flat fields (layer_height=...) for scripted callers.
+    foreach (array_keys(cad_3mf_setting_specs()) as $k) {
+        if (!array_key_exists($k, $overrides) && isset($_POST[$k]) && is_string($_POST[$k])) {
+            $overrides[$k] = $_POST[$k];
+        }
+    }
+    $resolved = cad_3mf_resolve_settings($presetId, $overrides);
+    if (!$resolved['ok']) {
+        $fail($resolved['error']);
+    }
+
+    $output = is_string($_POST['output'] ?? null) ? (string)$_POST['output'] : '';
+    $output = cad_3mf_sanitize_output($output, $slug);
     if (!cad_3mf_name_ok($output)) {
-        cad_flash('Output name must be a simple .3mf file name.', 'err');
-        cad_redirect($back . '#print-files');
+        $fail('Output name must be a simple .3mf file name (letters, numbers, dot, dash, underscore).');
     }
+
     @set_time_limit(0);
-    $dest = $dir . '/print-files/' . $output;
-    $res = cad_build_multiplate_3mf($slug, $designs, $dest);
+    $tmpDownload = null;
+    if ($mode === 'download') {
+        $tmpDownload = tempnam(sys_get_temp_dir(), 'cad3mf-dl-');
+        if ($tmpDownload === false) {
+            $fail('Could not create a temporary file.', 500);
+        }
+        $dest = $tmpDownload;
+    } else {
+        $dest = $dir . '/print-files/' . $output;
+    }
+    $res = cad_build_multiplate_3mf($slug, $designs, $dest, ['preset' => $resolved['preset'], 'overrides' => $overrides]);
     if (!$res['ok']) {
-        cad_flash('Could not generate the .3mf: ' . ($res['error'] ?? 'unknown error'), 'err');
-        cad_redirect($back . '#print-files');
+        if ($tmpDownload !== null) {
+            @unlink($tmpDownload);
+        }
+        $fail('Could not generate the .3mf: ' . ($res['error'] ?? 'unknown error'), 500);
     }
     $n = count($res['parts']);
-    $ok = 'Generated ' . $output . ' with ' . $n . ' plate' . ($n === 1 ? '' : 's') . '.';
+    $plates = $n . ' plate' . ($n === 1 ? '' : 's');
+
+    if ($mode === 'download') {
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        header('Content-Type: application/octet-stream');
+        header('Content-Length: ' . (string)filesize($dest));
+        header('Content-Disposition: attachment; filename="' . $output . '"');
+        header('X-Content-Type-Options: nosniff');
+        header('Cache-Control: no-store');
+        header('X-Cad-Preset: ' . $resolved['preset']);
+        readfile($dest);
+        @unlink($dest);
+        exit;
+    }
+
+    // Save to project. Commit unless the dialog's "Commit to Git" box was unticked.
+    $commit = true;
+    if (array_key_exists('commit_present', $_POST)) {
+        $commit = (string)($_POST['commit'] ?? '') === '1';
+    }
+    $ok = 'Generated ' . $output . ' with ' . $plates . ' using ' . $resolved['label'] . '.';
+    if (!empty($resolved['overridden'])) {
+        $ok .= ' Custom: ' . implode(', ', $resolved['overridden']) . '.';
+    }
     if (!empty($res['warnings'])) {
         $ok .= ' Note: ' . implode(' ', $res['warnings']);
     }
-    [$msg, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/print-files/' . $output], 'Generate multi-plate ' . $output . ' (' . $n . ' plates)', $user), $ok);
-    cad_flash($msg, $kind);
+    $kind = 'ok';
+    $committed = false;
+    if ($commit) {
+        $msgText = 'Generate multi-plate ' . $output . ' (' . $plates . ', ' . $resolved['preset'] . ')';
+        [$ok, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/print-files/' . $output], $msgText, $user), $ok);
+        $committed = $kind === 'ok';
+    } else {
+        $ok .= ' Not committed to Git.';
+    }
+    $download = cad_url('/download?kind=print&path=' . rawurlencode($slug . '/print-files/' . $output));
+    if ($wantsJson) {
+        if ($kind === 'ok') {
+            cad_flash($ok, 'ok');
+        }
+        cad_json_response([
+            'ok' => $kind === 'ok',
+            'message' => $ok,
+            'file' => $output,
+            'plates' => $n,
+            'preset' => $resolved['preset'],
+            'settings' => $resolved['settings'],
+            'committed' => $committed,
+            'download' => $download,
+            'warnings' => $res['warnings'] ?? [],
+        ], $kind === 'ok' ? 200 : 500);
+    }
+    cad_flash($ok, $kind);
     cad_redirect($back . '#print-files');
 }
 
@@ -1045,4 +1155,274 @@ function cad_list_exports(string $slug): array {
     }
     sort($out);
     return $out;
+}
+
+function cad_json_response(array $data, int $code = 200): void {
+    http_response_code($code);
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+/** Trim a custom plate label and drop control characters. */
+function cad_3mf_clean_label(string $label): string {
+    $label = preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $label) ?? '';
+    $label = trim(preg_replace('/\s+/u', ' ', $label) ?? '');
+    return function_exists('mb_substr') ? mb_substr($label, 0, 80) : substr($label, 0, 80);
+}
+
+/** Sanitise an output name to [A-Za-z0-9._-]+.3mf. */
+function cad_3mf_sanitize_output(string $output, string $slug): string {
+    $output = trim(basename(str_replace('\\', '/', trim($output))));
+    if ($output === '') {
+        $output = $slug . '-x2d-asa.3mf';
+    }
+    $output = preg_replace('/\.3mf$/i', '', $output) ?? '';
+    $output = preg_replace('/[^A-Za-z0-9._-]+/', '-', $output) ?? '';
+    $output = ltrim($output, '.-_');
+    if ($output === '') {
+        $output = $slug . '-x2d-asa';
+    }
+    $output = substr($output, 0, 116);
+    return $output . '.3mf';
+}
+
+/**
+ * "Generate .3MF" modal: model/plate picker, preset selector, slicer overrides,
+ * output name, and Save to Project / Download Only actions.
+ * Works as a plain form without JavaScript (Save posts and redirects); the inline
+ * script adds preset population, modified highlighting, busy state and blob downloads.
+ */
+function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf): string {
+    $presets = cad_3mf_presets_for_ui();
+    $default = null;
+    foreach ($presets as $p) {
+        if ($p['id'] === CAD_3MF_DEFAULT_PRESET) {
+            $default = $p;
+        }
+    }
+    $default = $default ?? $presets[0];
+
+    $hasTiles = false;
+    foreach ($files as $f) {
+        if (str_contains(pathinfo($f['name'], PATHINFO_FILENAME), '-tile-')) {
+            $hasTiles = true;
+        }
+    }
+    $outName = $slug . '-x2d-asa.3mf';
+    if ($prints) {
+        $names = array_column($prints, 'name');
+        if (!in_array($outName, $names, true)) {
+            $outName = $names[0];
+        }
+    }
+
+    $h = '<dialog class="modal" id="dlg-3mf" aria-labelledby="dlg-3mf-title">';
+    $h .= '<form method="post" action="' . cad_h(cad_url('/print-file/generate')) . '" id="form-3mf" class="modal-form">';
+    $h .= '<div class="modal-head"><h2 id="dlg-3mf-title">Generate .3MF</h2><button type="button" class="modal-close" data-close-3mf aria-label="Close">&times;</button></div>';
+    $h .= '<input type="hidden" name="csrf" value="' . cad_h($csrf) . '"><input type="hidden" name="project" value="' . cad_h($slug) . '">';
+    $h .= '<input type="hidden" name="commit_present" value="1">';
+
+    // Models / plates
+    $h .= '<fieldset class="checks plates"><legend>Models / Plates</legend>';
+    $h .= '<p class="muted small">Each checked design becomes one plate, in the order listed.' . ($hasTiles ? ' Tile files are pre-selected; the master is left out.' : '') . '</p>';
+    foreach ($files as $f) {
+        $bn = pathinfo($f['name'], PATHINFO_FILENAME);
+        $isTile = str_contains($bn, '-tile-');
+        $checked = $hasTiles ? $isTile : true;
+        $id = 'plate-' . preg_replace('/[^A-Za-z0-9_-]/', '_', $f['rel']);
+        $h .= '<div class="plate-row"><label class="check" for="' . cad_h($id) . '"><input type="checkbox" id="' . cad_h($id) . '" name="designs[]" value="' . cad_h($f['rel']) . '"' . ($checked ? ' checked' : '') . '> <span>' . cad_h($f['rel']) . '</span></label>';
+        $h .= '<input type="hidden" name="plate_for[]" value="' . cad_h($f['rel']) . '">';
+        $h .= '<input class="plate-label" type="text" name="plate_label[]" maxlength="80" value="' . cad_h(cad_plate_label($bn, $slug)) . '" aria-label="Plate name for ' . cad_h($f['rel']) . '"></div>';
+    }
+    $h .= '</fieldset>';
+
+    // Preset
+    $h .= '<fieldset class="preset-box"><legend>Preset</legend>';
+    $h .= '<label>Bambu Studio preset <select name="preset" id="preset-3mf">';
+    foreach ($presets as $p) {
+        $h .= '<option value="' . cad_h($p['id']) . '"' . ($p['id'] === $default['id'] ? ' selected' : '') . '>' . cad_h($p['label']) . '</option>';
+    }
+    $h .= '</select></label>';
+    $h .= '<p class="preset-summary" id="preset-summary">' . cad_h($default['summary']) . ' <span class="muted">Template: ' . cad_h($default['template']) . '</span></p></fieldset>';
+
+    // Overrides
+    $specs = cad_3mf_setting_specs();
+    $ui = [
+        'layer_height' => ['Layer Height (mm)', '0.01'],
+        'wall_loops' => ['Wall Loops', '1'],
+        'top_shell_layers' => ['Top Shell Layers', '1'],
+        'bottom_shell_layers' => ['Bottom Shell Layers', '1'],
+        'sparse_infill_pattern' => ['Infill Pattern', null],
+        'sparse_infill_density' => ['Infill Density (%)', '0.5'],
+        'wall_generator' => ['Wall Generator', null],
+        'brim_type' => ['Brim Type', null],
+        'brim_width' => ['Brim Width (mm)', '0.5'],
+        'brim_object_gap' => ['Brim Gap (mm)', '0.05'],
+        'chamber_temperature' => ['Chamber Temp (°C)', '1'],
+        'filament_shrink' => ['Filament Shrinkage (%)', '0.1'],
+    ];
+    $enumLabels = [
+        'gyroid' => 'Gyroid', 'grid' => 'Grid', 'cubic' => 'Cubic', 'adaptive_cubic' => 'Adaptive Cubic', 'rectilinear' => 'Rectilinear', 'lightning' => 'Lightning',
+        'arachne' => 'Arachne', 'classic' => 'Classic',
+        'outer_only' => 'Outer only', 'no_brim' => 'No brim', 'auto_brim' => 'Auto', 'outer_and_inner' => 'Outer and inner',
+    ];
+    $h .= '<fieldset class="overrides"><legend>Slicer Overrides <button type="button" class="linkbtn" id="reset-3mf">Reset to Preset</button> <span class="modified-count" id="modified-count"></span></legend>';
+    $h .= '<div class="override-grid">';
+    foreach ($ui as $key => [$label, $step]) {
+        $spec = $specs[$key];
+        $val = (string)($default['settings'][$key] ?? '');
+        $h .= '<label class="ov" data-key="' . cad_h($key) . '">' . cad_h($label);
+        if ($spec['kind'] === 'enum') {
+            $h .= '<select name="overrides[' . cad_h($key) . ']" data-setting="' . cad_h($key) . '">';
+            foreach ($spec['values'] as $v) {
+                $h .= '<option value="' . cad_h($v) . '"' . ($v === $val ? ' selected' : '') . '>' . cad_h($enumLabels[$v] ?? $v) . '</option>';
+            }
+            $h .= '</select>';
+        } else {
+            $shown = $spec['kind'] === 'percent' ? rtrim($val, '%') : $val;
+            $h .= '<input type="number" name="overrides[' . cad_h($key) . ']" data-setting="' . cad_h($key) . '" value="' . cad_h($shown) . '" step="' . cad_h((string)$step) . '" min="' . cad_h((string)$spec['min']) . '" max="' . cad_h((string)$spec['max']) . '"' . ($spec['kind'] === 'int' ? ' inputmode="numeric"' : ' inputmode="decimal"') . '>';
+        }
+        $h .= '</label>';
+    }
+    $h .= '</div></fieldset>';
+
+    // Output
+    $h .= '<div class="output-row"><label>Output file name <input type="text" name="output" id="output-3mf" maxlength="120" value="' . cad_h($outName) . '" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]*(\.[3MFmf]{3})?"></label>';
+    $h .= '<label class="check commit-check"><input type="checkbox" name="commit" value="1" checked id="commit-3mf"> Commit to Git when saving</label></div>';
+
+    $h .= '<p class="modal-status" id="status-3mf" role="status" aria-live="polite"></p>';
+    $h .= '<div class="modal-actions">';
+    $h .= '<button type="submit" name="mode" value="save" id="save-3mf">Save to Project</button>';
+    $h .= '<button type="submit" name="mode" value="download" id="download-3mf" class="secondary">Download Only</button>';
+    $h .= '<button type="button" class="quiet-btn" data-close-3mf>Cancel</button>';
+    $h .= '<span class="busy" id="busy-3mf" hidden><span class="spinner" aria-hidden="true"></span> Generating… exporting meshes with solidcraft-cli and packing the .3mf.</span>';
+    $h .= '</div></form></dialog>';
+
+    $json = json_encode(['presets' => $presets, 'default' => $default['id']], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+    $h .= '<script type="application/json" id="presets-3mf">' . $json . '</script>';
+    $h .= '<script>' . cad_3mf_dialog_js() . '</script>';
+    return $h;
+}
+
+function cad_3mf_dialog_js(): string {
+    return <<<'JS'
+(function () {
+  var dlg = document.getElementById('dlg-3mf');
+  var openBtn = document.getElementById('open-3mf-dialog');
+  if (!dlg || !openBtn) return;
+  var form = document.getElementById('form-3mf');
+  var data = JSON.parse(document.getElementById('presets-3mf').textContent);
+  var presets = {};
+  data.presets.forEach(function (p) { presets[p.id] = p; });
+  var sel = document.getElementById('preset-3mf');
+  var summary = document.getElementById('preset-summary');
+  var status = document.getElementById('status-3mf');
+  var busy = document.getElementById('busy-3mf');
+  var count = document.getElementById('modified-count');
+  var fields = Array.prototype.slice.call(form.querySelectorAll('[data-setting]'));
+  var supportsDialog = typeof dlg.showModal === 'function';
+
+  function display(key, v) {
+    v = String(v == null ? '' : v);
+    return /_density$|shrink$/.test(key) ? v.replace(/%$/, '') : v;
+  }
+  function current(p) { return presets[p] || presets[data.default]; }
+  function applyPreset(id) {
+    var p = current(id);
+    fields.forEach(function (el) { el.value = display(el.getAttribute('data-setting'), p.settings[el.getAttribute('data-setting')]); });
+    summary.innerHTML = '';
+    summary.appendChild(document.createTextNode(p.summary + ' '));
+    var t = document.createElement('span'); t.className = 'muted'; t.textContent = 'Template: ' + p.template;
+    summary.appendChild(t);
+    markModified();
+  }
+  function markModified() {
+    var p = current(sel.value), n = 0;
+    fields.forEach(function (el) {
+      var key = el.getAttribute('data-setting');
+      var a = String(el.value).trim().replace(/%$/, '').replace(',', '.');
+      var b = display(key, p.settings[key]);
+      var same = (a !== '' && !isNaN(parseFloat(a)) && !isNaN(parseFloat(b)) && el.tagName !== 'SELECT') ? Math.abs(parseFloat(a) - parseFloat(b)) < 1e-9 : a === b;
+      el.parentNode.classList.toggle('modified', !same);
+      if (!same) n++;
+    });
+    count.textContent = n ? (n + ' modified') : '';
+  }
+  function setStatus(msg, kind) {
+    status.textContent = msg || '';
+    status.className = 'modal-status' + (kind ? ' ' + kind : '');
+  }
+  function setBusy(on) {
+    busy.hidden = !on;
+    Array.prototype.forEach.call(form.querySelectorAll('button'), function (b) { if (!b.hasAttribute('data-close-3mf')) b.disabled = on; });
+    form.classList.toggle('is-busy', on);
+  }
+  function open() {
+    setStatus('');
+    if (supportsDialog) dlg.showModal(); else { dlg.setAttribute('open', ''); dlg.classList.add('fallback'); }
+  }
+  function close() {
+    if (supportsDialog) dlg.close(); else { dlg.removeAttribute('open'); dlg.classList.remove('fallback'); }
+  }
+  openBtn.addEventListener('click', open);
+  Array.prototype.forEach.call(dlg.querySelectorAll('[data-close-3mf]'), function (b) { b.addEventListener('click', close); });
+  dlg.addEventListener('click', function (e) { if (e.target === dlg && !form.classList.contains('is-busy')) close(); });
+  sel.addEventListener('change', function () { applyPreset(sel.value); });
+  fields.forEach(function (el) { el.addEventListener('input', markModified); el.addEventListener('change', markModified); });
+  document.getElementById('reset-3mf').addEventListener('click', function () { applyPreset(sel.value); });
+  markModified();
+
+  var mode = 'save';
+  Array.prototype.forEach.call(form.querySelectorAll('button[type=submit]'), function (b) {
+    b.addEventListener('click', function () { mode = b.value; });
+  });
+  form.addEventListener('submit', function (e) {
+    if (!window.fetch || !window.FormData) return; // plain submit fallback
+    e.preventDefault();
+    var submitter = e.submitter;
+    var m = submitter && submitter.value ? submitter.value : mode;
+    if (!form.querySelectorAll('input[name="designs[]"]:checked').length) { setStatus('Select at least one design to put on a plate.', 'err'); return; }
+    if (!form.reportValidity()) return;
+    var fd = new FormData(form);
+    fd.set('mode', m);
+    fd.set('ajax', '1');
+    setBusy(true);
+    setStatus('');
+    fetch(form.action, { method: 'POST', body: fd, credentials: 'same-origin' }).then(function (r) {
+      var ct = r.headers.get('Content-Type') || '';
+      if (ct.indexOf('application/json') !== -1) {
+        return r.json().then(function (j) {
+          if (j.ok && m === 'save') {
+            setStatus(j.message + ' Reloading…', 'ok');
+            window.location.hash = '#print-files';
+            window.location.reload();
+            return;
+          }
+          setBusy(false);
+          setStatus(j.error || j.message || 'Could not generate the .3mf.', 'err');
+        });
+      }
+      if (!r.ok) { setBusy(false); setStatus('Could not generate the .3mf (HTTP ' + r.status + ').', 'err'); return; }
+      return r.blob().then(function (blob) {
+        var name = fd.get('output') || 'project.3mf';
+        var cd = r.headers.get('Content-Disposition') || '';
+        var mm = /filename="([^"]+)"/.exec(cd);
+        if (mm) name = mm[1];
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url; a.download = name;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+        setBusy(false);
+        setStatus('Downloaded ' + name + '. Nothing was saved to the project.', 'ok');
+      });
+    }).catch(function (err) {
+      setBusy(false);
+      setStatus('Request failed: ' + (err && err.message ? err.message : err), 'err');
+    });
+  });
+})();
+JS;
 }

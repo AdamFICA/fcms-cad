@@ -10,6 +10,137 @@
 
 require_once __DIR__ . '/zip.php';
 
+require_once __DIR__ . '/presets.php';
+
+/**
+ * Replace a scalar string value ("key": "value") in a Bambu project_settings JSON text,
+ * leaving every other byte (including CRLF line endings) untouched.
+ */
+function cad_3mf_patch_scalar(string $json, string $key, string $value, bool &$found): string {
+    $pattern = '/("' . preg_quote($key, '/') . '"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"/';
+    $enc = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    $count = 0;
+    $out = preg_replace_callback($pattern, fn($m) => $m[1] . $enc, $json, 1, $count);
+    $found = $count > 0;
+    return $out ?? $json;
+}
+
+/**
+ * Set a filament value. Bambu stores filament settings as arrays of strings
+ * (one per filament); every element is set. Falls back to a scalar string.
+ */
+function cad_3mf_patch_filament(string $json, string $key, string $value, bool &$found): string {
+    $enc = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    $pattern = '/("' . preg_quote($key, '/') . '"\\s*:\\s*)\\[((?:[^\\]"\\\\]|"(?:[^"\\\\]|\\\\.)*"|\\\\.)*)\\]/s';
+    $count = 0;
+    $out = preg_replace_callback($pattern, function ($m) use ($enc) {
+        $inner = preg_replace('/"(?:[^"\\\\]|\\\\.)*"/', str_replace(['\\', '$'], ['\\\\', '\\$'], $enc), $m[2]);
+        if ($inner === null || !preg_match('/"/', $inner)) {
+            $inner = "\n        " . $enc . "\n    ";
+        }
+        return $m[1] . '[' . $inner . ']';
+    }, $json, 1, $count);
+    if ($count > 0) {
+        $found = true;
+        return $out ?? $json;
+    }
+    return cad_3mf_patch_scalar($json, $key, $value, $found);
+}
+
+/**
+ * Merge keys into the 3-element different_settings_to_system array:
+ * [0] print settings, [1] filament settings, [2] printer settings (left intact).
+ * Existing entries are kept, duplicates dropped, and the array is created if missing.
+ */
+function cad_3mf_patch_different(string $json, array $printKeys, array $filamentKeys): string {
+    $pattern = '/"different_settings_to_system"\\s*:\\s*\\[(.*?)\\]/s';
+    $slots = ['', '', ''];
+    $exists = preg_match($pattern, $json, $m) === 1;
+    if ($exists) {
+        preg_match_all('/"((?:[^"\\\\]|\\\\.)*)"/', $m[1], $vals);
+        foreach ($vals[1] as $i => $v) {
+            if ($i < 3) {
+                $slots[$i] = stripcslashes($v);
+            }
+        }
+    }
+    foreach ([0 => $printKeys, 1 => $filamentKeys] as $idx => $keys) {
+        $list = $slots[$idx] === '' ? [] : explode(';', $slots[$idx]);
+        $list = array_values(array_filter(array_map('trim', $list), fn($k) => $k !== ''));
+        foreach ($keys as $k) {
+            if (!in_array($k, $list, true)) {
+                $list[] = $k;
+            }
+        }
+        $slots[$idx] = implode(';', $list);
+    }
+    $nl = str_contains($json, "\r\n") ? "\r\n" : "\n";
+    $enc = fn($s) => json_encode($s, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    $body = $nl . '        ' . $enc($slots[0]) . ',' . $nl . '        ' . $enc($slots[1]) . ',' . $nl . '        ' . $enc($slots[2]) . $nl . '    ';
+    if ($exists) {
+        return preg_replace_callback($pattern, fn($m) => '"different_settings_to_system": [' . $body . ']', $json, 1) ?? $json;
+    }
+    // Insert before the final closing brace of the top-level object.
+    $pos = strrpos($json, '}');
+    if ($pos === false) {
+        return $json;
+    }
+    $head = rtrim(substr($json, 0, $pos));
+    $tail = substr($json, $pos);
+    if (!str_ends_with($head, '{') && !str_ends_with($head, ',')) {
+        $head .= ',';
+    }
+    return $head . $nl . '    "different_settings_to_system": [' . $body . ']' . $nl . $tail;
+}
+
+/**
+ * Apply resolved slicer settings to a project_settings.config text.
+ * @param array<string,string> $settings
+ * @return array{ok:bool, config?:string, error?:string}
+ */
+function cad_3mf_apply_settings(string $json, array $settings): array {
+    $specs = cad_3mf_setting_specs();
+    $printKeys = [];
+    $filamentKeys = [];
+    $before = json_decode($json, true);
+    foreach ($settings as $key => $value) {
+        if (!isset($specs[$key])) {
+            return ['ok' => false, 'error' => 'Unknown slicer setting: ' . $key . '.'];
+        }
+        $spec = $specs[$key];
+        $found = false;
+        if ($spec['scope'] === 'filament') {
+            $json = cad_3mf_patch_filament($json, $spec['bambu'], (string)$value, $found);
+            $filamentKeys[] = $spec['bambu'];
+        } else {
+            $json = cad_3mf_patch_scalar($json, $spec['bambu'], (string)$value, $found);
+            $printKeys[] = $spec['bambu'];
+        }
+        if (!$found) {
+            return ['ok' => false, 'error' => 'The Bambu Studio template has no ' . $spec['bambu'] . ' setting.'];
+        }
+    }
+    // Keep the first layer in step with the layer height when the template ties them together.
+    if (isset($settings['layer_height'])) {
+        // Compare the template's own values, before layer_height was patched above.
+        if (is_array($before) && isset($before['layer_height'], $before['initial_layer_print_height'])
+            && is_string($before['initial_layer_print_height']) && is_numeric($before['layer_height'])
+            && is_numeric($before['initial_layer_print_height'])
+            && abs((float)$before['initial_layer_print_height'] - (float)$before['layer_height']) < 0.0001) {
+            $found = false;
+            $json = cad_3mf_patch_scalar($json, 'initial_layer_print_height', (string)$settings['layer_height'], $found);
+            if ($found) {
+                $printKeys[] = 'initial_layer_print_height';
+            }
+        }
+    }
+    $json = cad_3mf_patch_different($json, $printKeys, $filamentKeys);
+    if (!is_array(json_decode($json, true))) {
+        return ['ok' => false, 'error' => 'Patching the Bambu Studio project settings produced invalid JSON.'];
+    }
+    return ['ok' => true, 'config' => $json];
+}
+
 const CAD_3MF_TEMPLATE = __DIR__ . '/templates/bambu-x2d-asa.3mf';
 const CAD_3MF_BED = 256.0;
 const CAD_3MF_DUAL_X = 235.5;
@@ -313,11 +444,30 @@ function cad_plate_label(string $base, string $slug): string {
 
 /**
  * Build a multi-plate .3mf.
+ *
  * @param list<array{rel:string, name?:string}> $designs design paths relative to designs/ (slug/file)
- * @return array{ok:bool, error?:string, parts?:list<array>, warnings?:list<string>}
+ * @param array|string|null $options Options array:
+ *   - preset: built-in preset id (default x2d-08-asa-fast)
+ *   - overrides: map of slicer overrides (see cad_3mf_setting_specs())
+ *   - template: explicit template path (overrides the preset's template)
+ *   A template path string is also accepted for backwards compatibility.
+ *   With no preset and no overrides, the default preset's settings are applied.
+ * @return array{ok:bool, error?:string, parts?:list<array>, warnings?:list<string>, preset?:string, settings?:array<string,string>, template?:string}
  */
-function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ?string $template = null): array {
-    $template = $template ?? CAD_3MF_TEMPLATE;
+function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, array|string|null $options = []): array {
+    if (is_string($options)) {
+        $options = ['template' => $options];
+    }
+    $options = $options ?? [];
+    $presetId = isset($options['preset']) && is_string($options['preset']) ? $options['preset'] : '';
+    $overrides = isset($options['overrides']) && is_array($options['overrides']) ? $options['overrides'] : [];
+    $resolved = cad_3mf_resolve_settings($presetId, $overrides);
+    if (!$resolved['ok']) {
+        return ['ok' => false, 'error' => $resolved['error']];
+    }
+    $template = isset($options['template']) && is_string($options['template']) && $options['template'] !== ''
+        ? $options['template']
+        : $resolved['template'];
     if (!is_file($template)) {
         return ['ok' => false, 'error' => 'The Bambu Studio template is missing.'];
     }
@@ -488,6 +638,11 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ?s
                 $entries[$keep] = $tpl[$keep];
             }
         }
+        $patched = cad_3mf_apply_settings($entries['Metadata/project_settings.config'], $resolved['settings']);
+        if (!$patched['ok']) {
+            throw new RuntimeException($patched['error']);
+        }
+        $entries['Metadata/project_settings.config'] = $patched['config'];
         // Root relationships: keep the model relationship, drop thumbnail links to removed plate PNGs.
         $rootRels = $tpl['_rels/.rels'] ?? "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
 <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">
@@ -537,7 +692,7 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ?s
         unset($p['file']);
     }
     unset($p);
-    return ['ok' => true, 'parts' => $parts, 'warnings' => $warnings];
+    return ['ok' => true, 'parts' => $parts, 'warnings' => $warnings, 'preset' => $resolved['preset'], 'settings' => $resolved['settings'], 'template' => basename($template)];
 }
 
 function cad_rmdir_tree(string $dir): void {

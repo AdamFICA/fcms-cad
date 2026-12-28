@@ -1,0 +1,225 @@
+<?php
+/**
+ * Built-in Bambu Studio .3mf presets and slicer override validation.
+ *
+ * Each preset picks a Bambu Studio project template from public/config/templates/
+ * and a full set of slicer settings that the multi-plate generator writes into
+ * Metadata/project_settings.config (and marks in different_settings_to_system).
+ *
+ * Setting keys used here are the UI/API names. "chamber_temperature" maps to the
+ * Bambu filament key "chamber_temperatures" (a JSON array of strings).
+ */
+
+const CAD_3MF_TEMPLATE_DIR = __DIR__ . '/templates';
+const CAD_3MF_DEFAULT_PRESET = 'x2d-08-asa-fast';
+
+/** Preset definitions, in display order. */
+function cad_3mf_presets(): array {
+    $common = [
+        'wall_generator' => 'arachne',
+        'brim_type' => 'outer_only',
+        'brim_object_gap' => '0.1',
+        'chamber_temperature' => '65',
+        'filament_shrink' => '99.5%',
+    ];
+    return [
+        'x2d-08-asa-fast' => [
+            'label' => 'X2D 0.8mm ASA — Fast Tool Bin (Default)',
+            'summary' => '0.8 mm nozzle, 0.32 mm layers, 2 walls, 3 top / 3 bottom, 8% gyroid, 2 mm outer brim.',
+            'template' => 'bambu-x2d-asa.3mf',
+            'settings' => ['layer_height' => '0.32', 'wall_loops' => '2', 'top_shell_layers' => '3', 'bottom_shell_layers' => '3', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '8%', 'brim_width' => '2'] + $common,
+        ],
+        'x2d-08-asa-heavy' => [
+            'label' => 'X2D 0.8mm ASA — Heavy Duty / Structural',
+            'summary' => '0.8 mm nozzle, 0.32 mm layers, 3 walls, 4 top / 4 bottom, 15% gyroid, 3 mm outer brim.',
+            'template' => 'bambu-x2d-asa.3mf',
+            'settings' => ['layer_height' => '0.32', 'wall_loops' => '3', 'top_shell_layers' => '4', 'bottom_shell_layers' => '4', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '15%', 'brim_width' => '3'] + $common,
+        ],
+        'x2d-08-asa-draft' => [
+            'label' => 'X2D 0.8mm ASA — Ultra-Fast Draft',
+            'summary' => '0.8 mm nozzle, 0.40 mm layers, 2 walls, 3 top / 3 bottom, 5% gyroid, 2 mm outer brim.',
+            'template' => 'bambu-x2d-asa.3mf',
+            'settings' => ['layer_height' => '0.40', 'wall_loops' => '2', 'top_shell_layers' => '3', 'bottom_shell_layers' => '3', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '5%', 'brim_width' => '2'] + $common,
+        ],
+        'x2d-04-asa-detail' => [
+            'label' => 'X2D 0.4mm ASA — Fine Detail',
+            'summary' => '0.4 mm nozzle, 0.20 mm layers, 3 walls, 4 top / 4 bottom, 15% gyroid, 3 mm outer brim.',
+            'template' => 'bambu-x2d-asa-0.4.3mf',
+            'settings' => ['layer_height' => '0.20', 'wall_loops' => '3', 'top_shell_layers' => '4', 'bottom_shell_layers' => '4', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '15%', 'brim_width' => '3'] + $common,
+        ],
+    ];
+}
+
+/**
+ * Overridable settings.
+ * kind: float | int | percent | enum
+ * scope: print | filament (which different_settings_to_system slot the Bambu key goes in)
+ * bambu: key written in project_settings.config
+ */
+function cad_3mf_setting_specs(): array {
+    return [
+        'layer_height' => ['label' => 'Layer Height', 'kind' => 'float', 'min' => 0.04, 'max' => 0.8, 'scope' => 'print', 'bambu' => 'layer_height'],
+        'wall_loops' => ['label' => 'Wall Loops', 'kind' => 'int', 'min' => 1, 'max' => 20, 'scope' => 'print', 'bambu' => 'wall_loops'],
+        'top_shell_layers' => ['label' => 'Top Shell Layers', 'kind' => 'int', 'min' => 0, 'max' => 30, 'scope' => 'print', 'bambu' => 'top_shell_layers'],
+        'bottom_shell_layers' => ['label' => 'Bottom Shell Layers', 'kind' => 'int', 'min' => 0, 'max' => 30, 'scope' => 'print', 'bambu' => 'bottom_shell_layers'],
+        'sparse_infill_pattern' => ['label' => 'Infill Pattern', 'kind' => 'enum', 'values' => ['gyroid', 'grid', 'cubic', 'adaptive_cubic', 'rectilinear', 'lightning'], 'scope' => 'print', 'bambu' => 'sparse_infill_pattern'],
+        'sparse_infill_density' => ['label' => 'Infill Density', 'kind' => 'percent', 'min' => 0, 'max' => 100, 'scope' => 'print', 'bambu' => 'sparse_infill_density'],
+        'wall_generator' => ['label' => 'Wall Generator', 'kind' => 'enum', 'values' => ['arachne', 'classic'], 'scope' => 'print', 'bambu' => 'wall_generator'],
+        'brim_type' => ['label' => 'Brim Type', 'kind' => 'enum', 'values' => ['outer_only', 'no_brim', 'auto_brim', 'outer_and_inner'], 'scope' => 'print', 'bambu' => 'brim_type'],
+        'brim_width' => ['label' => 'Brim Width', 'kind' => 'float', 'min' => 0, 'max' => 30, 'scope' => 'print', 'bambu' => 'brim_width'],
+        'brim_object_gap' => ['label' => 'Brim Gap', 'kind' => 'float', 'min' => 0, 'max' => 2, 'scope' => 'print', 'bambu' => 'brim_object_gap'],
+        'chamber_temperature' => ['label' => 'Chamber Temp', 'kind' => 'int', 'min' => 0, 'max' => 65, 'scope' => 'filament', 'bambu' => 'chamber_temperatures'],
+        'filament_shrink' => ['label' => 'Filament Shrinkage', 'kind' => 'percent', 'min' => 90, 'max' => 110, 'scope' => 'filament', 'bambu' => 'filament_shrink'],
+    ];
+}
+
+/** Format a float the way Bambu Studio writes it: at least one decimal, no trailing zeros beyond that. */
+function cad_3mf_fmt_float(float $v, int $decimals = 2): string {
+    $s = number_format($v, $decimals, '.', '');
+    if (str_contains($s, '.')) {
+        $s = rtrim(rtrim($s, '0'), '.');
+    }
+    return $s === '-0.0' ? '0.0' : $s;
+}
+
+/** Format a percentage number without a trailing .0 (8 -> '8', 99.5 -> '99.5'). */
+function cad_3mf_fmt_percent(float $v): string {
+    $s = number_format($v, 2, '.', '');
+    $s = rtrim(rtrim($s, '0'), '.');
+    return $s === '-0' ? '0' : $s;
+}
+
+/**
+ * Validate and normalise one override value.
+ * @return array{ok:bool, value?:string, error?:string}
+ */
+function cad_3mf_normalize_setting(string $key, mixed $raw): array {
+    $specs = cad_3mf_setting_specs();
+    if (!isset($specs[$key])) {
+        return ['ok' => false, 'error' => 'Unknown slicer setting: ' . $key . '.'];
+    }
+    $spec = $specs[$key];
+    if (is_bool($raw) || is_array($raw) || is_object($raw) || $raw === null) {
+        return ['ok' => false, 'error' => $spec['label'] . ' has an invalid value.'];
+    }
+    $v = trim((string)$raw);
+    if ($v === '') {
+        return ['ok' => false, 'error' => $spec['label'] . ' is empty.'];
+    }
+    if (strlen($v) > 32) {
+        return ['ok' => false, 'error' => $spec['label'] . ' is too long.'];
+    }
+    switch ($spec['kind']) {
+        case 'enum':
+            $e = strtolower($v);
+            if (!in_array($e, $spec['values'], true)) {
+                return ['ok' => false, 'error' => $spec['label'] . ' must be one of: ' . implode(', ', $spec['values']) . '.'];
+            }
+            return ['ok' => true, 'value' => $e];
+        case 'int':
+            if (!preg_match('/^[+-]?\d+$/', $v)) {
+                return ['ok' => false, 'error' => $spec['label'] . ' must be a whole number.'];
+            }
+            $n = (int)$v;
+            if ($n < $spec['min'] || $n > $spec['max']) {
+                return ['ok' => false, 'error' => $spec['label'] . ' must be between ' . $spec['min'] . ' and ' . $spec['max'] . '.'];
+            }
+            return ['ok' => true, 'value' => (string)$n];
+        case 'float':
+            $v = str_replace(',', '.', $v);
+            if (!preg_match('/^\d*\.?\d+$/', $v)) {
+                return ['ok' => false, 'error' => $spec['label'] . ' must be a number.'];
+            }
+            $f = (float)$v;
+            if ($f < $spec['min'] || $f > $spec['max']) {
+                return ['ok' => false, 'error' => $spec['label'] . ' must be between ' . cad_3mf_fmt_float((float)$spec['min']) . ' and ' . cad_3mf_fmt_float((float)$spec['max']) . '.'];
+            }
+            return ['ok' => true, 'value' => cad_3mf_fmt_float($f)];
+        case 'percent':
+            $p = rtrim($v, '% ');
+            $p = str_replace(',', '.', $p);
+            if (!preg_match('/^\d*\.?\d+$/', $p)) {
+                return ['ok' => false, 'error' => $spec['label'] . ' must be a percentage.'];
+            }
+            $f = (float)$p;
+            if ($f < $spec['min'] || $f > $spec['max']) {
+                return ['ok' => false, 'error' => $spec['label'] . ' must be between ' . $spec['min'] . '% and ' . $spec['max'] . '%.'];
+            }
+            return ['ok' => true, 'value' => cad_3mf_fmt_percent($f) . '%'];
+    }
+    return ['ok' => false, 'error' => 'Unsupported setting type.'];
+}
+
+/**
+ * Resolve a preset plus overrides into the template path and final settings.
+ *
+ * @param string $presetId preset id, or '' for the default preset
+ * @param array<string,mixed> $overrides user overrides (empty strings are ignored)
+ * @return array{ok:bool, error?:string, preset?:string, label?:string, template?:string, settings?:array<string,string>, overridden?:list<string>}
+ */
+function cad_3mf_resolve_settings(string $presetId, array $overrides = []): array {
+    $presets = cad_3mf_presets();
+    $presetId = trim($presetId);
+    if ($presetId === '') {
+        $presetId = CAD_3MF_DEFAULT_PRESET;
+    }
+    if (!isset($presets[$presetId])) {
+        return ['ok' => false, 'error' => 'Unknown .3mf preset: ' . $presetId . '.'];
+    }
+    $preset = $presets[$presetId];
+    $template = CAD_3MF_TEMPLATE_DIR . '/' . $preset['template'];
+    if (!is_file($template)) {
+        return ['ok' => false, 'error' => 'The Bambu Studio template for ' . $preset['label'] . ' is missing (' . $preset['template'] . ').'];
+    }
+    $settings = [];
+    foreach ($preset['settings'] as $k => $v) {
+        $n = cad_3mf_normalize_setting($k, $v);
+        if (!$n['ok']) {
+            return ['ok' => false, 'error' => 'Preset ' . $presetId . ' is invalid: ' . $n['error']];
+        }
+        $settings[$k] = $n['value'];
+    }
+    $specs = cad_3mf_setting_specs();
+    $changed = [];
+    foreach ($overrides as $k => $raw) {
+        $k = (string)$k;
+        if (!isset($specs[$k])) {
+            return ['ok' => false, 'error' => 'Unknown slicer setting: ' . $k . '.'];
+        }
+        if ($raw === null || (is_string($raw) && trim($raw) === '')) {
+            continue;
+        }
+        $n = cad_3mf_normalize_setting($k, $raw);
+        if (!$n['ok']) {
+            return ['ok' => false, 'error' => $n['error']];
+        }
+        if ($n['value'] !== $settings[$k]) {
+            $changed[] = $k;
+        }
+        $settings[$k] = $n['value'];
+    }
+    return [
+        'ok' => true,
+        'preset' => $presetId,
+        'label' => $preset['label'],
+        'template' => $template,
+        'settings' => $settings,
+        'overridden' => $changed,
+    ];
+}
+
+/** Presets shaped for the browser dialog (id, label, summary, template, settings). */
+function cad_3mf_presets_for_ui(): array {
+    $out = [];
+    foreach (cad_3mf_presets() as $id => $p) {
+        $r = cad_3mf_resolve_settings($id);
+        $out[] = [
+            'id' => $id,
+            'label' => $p['label'],
+            'summary' => $p['summary'],
+            'template' => $p['template'],
+            'settings' => $r['ok'] ? $r['settings'] : $p['settings'],
+        ];
+    }
+    return $out;
+}

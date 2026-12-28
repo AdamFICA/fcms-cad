@@ -292,3 +292,5 @@ function cad_status_class(string $status): string {
 function cad_nl(string $s): string {
     return nl2br(cad_h($s));
 }
+
+require_once __DIR__ . '/bom.php';

@@ -462,7 +462,17 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     $body .= '<label>Tags <input name="tags" maxlength="600" value="' . cad_h(implode(', ', $meta['tags'])) . '" placeholder="comma separated, e.g. milwaukee, packout, gridfinity"></label>';
     $body .= '<label>Notes <textarea name="notes" rows="4" maxlength="4000" placeholder="Print and fit notes">' . cad_h($meta['notes']) . '</textarea></label>';
     $body .= '<label>Created by <input name="created_by" maxlength="120" value="' . cad_h($createdBy['name']) . '" placeholder="Who created this project"></label>';
-    $body .= '<div><button type="submit">Save Project Info</button></div></form></details></section>';
+    $body .= '<div><button type="submit">Save Project Info</button></div></form></details>';
+    $bom = cad_project_bom($meta);
+    if (!$bom) {
+        $body .= '<p class="bom-add-line"><button type="button" class="quiet-btn small" data-open-bom>+ Add Hardware BOM</button> <span class="muted small">List screws, nuts, inserts or other purchased hardware with supplier links.</span></p>';
+    }
+    $body .= '</section>';
+
+    // ---- Bill of Materials (Hardware) ---- only when the project lists hardware
+    if ($bom) {
+        $body .= cad_bom_section($slug, $bom);
+    }
 
     // ---- Photos ----
     $photos = cad_project_photos($slug, $meta);
@@ -576,6 +586,7 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     if ($files) {
         $body .= cad_3mf_dialog($slug, $files, $prints, cad_csrf());
     }
+    $body .= cad_bom_dialog($slug, $bom, cad_csrf());
     $body .= '<h2>History</h2>' . cad_log_table(cad_log($slug, 40));
     $editorFile = cad_project_editor_file($slug);
     $editorHref = $editorFile !== null ? cad_editor_open_url($slug, $editorFile) : null;
@@ -753,6 +764,38 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/meta$#', $path, $m) && $me
     [$msg, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/project.json'], 'Update project info for ' . $slug, $user), 'Saved project info for ' . $slug . '.');
     cad_flash($msg, $kind);
     cad_redirect($back);
+}
+
+// ---- hardware bill of materials ----
+if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/bom$#', $path, $m) && $method === 'POST') {
+    $slug = $m[1];
+    $back = '/project/' . rawurlencode($slug);
+    if (!cad_csrf_ok()) {
+        cad_flash('The form expired. Try again.', 'err');
+        cad_redirect($back);
+    }
+    $dir = cad_under(CAD_DESIGNS, $slug);
+    if ($dir === null || !is_dir($dir)) {
+        cad_flash('Project not found.', 'err');
+        cad_redirect('/');
+    }
+    $previous = cad_project_bom(cad_project_meta($slug));
+    [$rows, $errors] = cad_bom_from_post($_POST, $previous);
+    if ($errors) {
+        cad_flash('BOM not saved. ' . implode(' ', array_slice($errors, 0, 5)), 'err');
+        cad_redirect($back);
+    }
+    if (!cad_project_bom_write($slug, $rows)) {
+        cad_flash('Could not save project.json.', 'err');
+        cad_redirect($back);
+    }
+    $n = count($rows);
+    $ok = $n === 0
+        ? 'Cleared the hardware BOM for ' . $slug . '.'
+        : 'Saved the hardware BOM for ' . $slug . ' (' . $n . ' item' . ($n === 1 ? '' : 's') . ').';
+    [$msg, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/project.json'], 'Update hardware BOM for ' . $slug, $user), $ok);
+    cad_flash($msg, $kind);
+    cad_redirect($back . ($n ? '#bom' : ''));
 }
 
 // ---- photos ----

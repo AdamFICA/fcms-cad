@@ -137,3 +137,37 @@ button.quiet-btn { background: #fff; color: #1f2328; border: 1px solid #c5c9d1; 
 }
 .byline, .created-by { font-size: 0.85rem; }
 .small-note { font-size: 0.82rem; font-weight: 400; }
+
+/* Bill of Materials (Hardware) */
+.bom-head { justify-content: space-between; margin-bottom: 4px; }
+.bom-head h2 { margin-bottom: 0; }
+.bom-intro { margin: 2px 0 10px; }
+.bom-scroll { overflow-x: auto; }
+table.bom-table td { vertical-align: top; }
+table.bom-table th.bom-qty, table.bom-table td.bom-qty { width: 64px; text-align: center; white-space: nowrap; }
+.bom-name { font-weight: 700; }
+.bom-links { min-width: 220px; line-height: 2; }
+.link-pill { display: inline-block; border: 1px solid #c5c9d1; border-radius: 999px; padding: 1px 10px; font-size: 0.85rem; text-decoration: none; background: #f8f9fb; color: #1f2328; white-space: nowrap; margin: 1px 2px 1px 0; }
+.link-pill:hover { border-color: #c8102e; color: #c8102e; background: #fff5f6; }
+.bom-add-line { margin: 12px 0 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+dialog.bom-modal { width: min(1040px, calc(100vw - 24px)); }
+.bom-edit-row { display: grid; grid-template-columns: 64px minmax(0, 1.4fr) minmax(0, 1.2fr) minmax(0, 1.3fr); gap: 8px 10px; border: 1px solid #e2e4e8; border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; background: #fafbfc; align-items: end; }
+.bom-edit-row[hidden] { display: none; }
+.bom-edit-row label { font-size: 0.85rem; }
+.bom-edit-row input { font-weight: 400; width: 100%; min-width: 0; }
+.bom-f-pn { grid-column: 1 / 2; }
+.bom-f-mc { grid-column: 2 / 3; }
+.bom-f-amz { grid-column: 3 / 4; }
+.bom-f-del { grid-column: 4 / 5; justify-self: end; }
+.bom-other { grid-column: 1 / -1; margin: 0; }
+#bom-rows:empty::after { content: "No hardware rows. Save to clear the BOM, or add a row."; color: #4b5563; }
+@media (max-width: 720px) {
+    table.bom-table, table.bom-table tbody, table.bom-table tr, table.bom-table td { display: block; }
+    table.bom-table thead { display: none; }
+    table.bom-table td.bom-qty { width: auto; text-align: left; }
+    table.bom-table td[data-label]::before { content: attr(data-label) ": "; font-weight: 700; color: #4b5563; font-size: 0.85rem; }
+    table.bom-table td.bom-qty[data-label]::before { content: ""; }
+    .bom-edit-row { grid-template-columns: 1fr; }
+    .bom-f-pn, .bom-f-mc, .bom-f-amz, .bom-f-del { grid-column: auto; }
+    .bom-f-del { justify-self: start; }
+}

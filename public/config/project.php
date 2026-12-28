@@ -95,6 +95,110 @@ function cad_project_meta_write(string $slug, array $meta): bool {
     return file_put_contents($dir . '/project.json', $json . "\n", LOCK_EX) !== false;
 }
 
+/** Display name of the signed-in user: FCMS display name, else login. */
+function cad_user_display_name(array $user): string {
+    $name = trim((string)($user['name'] ?? ''));
+    if ($name === '') {
+        $name = trim((string)($user['login'] ?? ''));
+    }
+    return mb_substr($name, 0, 120);
+}
+
+/**
+ * Earliest Git author for each project folder in the designs repo, keyed by slug.
+ * One "git log" per request (cached), oldest commit first, so the first commit that
+ * touches <slug>/... wins. Read-only: never writes to designs/.
+ *
+ * @return array<string,string>
+ */
+function cad_git_project_creators(): array {
+    static $cache = null;
+    if (is_array($cache)) {
+        return $cache;
+    }
+    $cache = [];
+    if (!is_dir(CAD_DESIGNS . '/.git')) {
+        return $cache;
+    }
+    $r = cad_git(['-c', 'core.quotepath=off', 'log', '--reverse', '--format=%x1e%an', '--name-only']);
+    if ($r['code'] !== 0 || trim($r['stdout']) === '') {
+        return $cache;
+    }
+    $author = '';
+    foreach (explode("\n", $r['stdout']) as $line) {
+        if (str_starts_with($line, "\x1e")) {
+            $author = trim(substr($line, 1));
+            continue;
+        }
+        $line = trim($line);
+        if ($line === '' || $author === '' || !str_contains($line, '/')) {
+            continue;
+        }
+        if (strlen($line) >= 2 && $line[0] === '"' && str_ends_with($line, '"')) {
+            $line = stripcslashes(substr($line, 1, -1));
+        }
+        $slug = substr($line, 0, (int)strpos($line, '/'));
+        if (cad_slug_ok($slug) && !isset($cache[$slug])) {
+            $cache[$slug] = mb_substr($author, 0, 120);
+        }
+    }
+    return $cache;
+}
+
+/**
+ * Who created a project: project.json "created_by" when set, otherwise the author of
+ * the earliest Git commit touching the project folder.
+ *
+ * @return array{name:string, source:string} source is "meta", "git" or ""
+ */
+function cad_project_created_by(string $slug, ?array $meta = null): array {
+    $meta = $meta ?? cad_project_meta($slug);
+    $saved = $meta['created_by'] ?? '';
+    $saved = is_scalar($saved) ? trim((string)$saved) : '';
+    if ($saved !== '') {
+        return ['name' => $saved, 'source' => 'meta'];
+    }
+    $git = trim((string)(cad_git_project_creators()[$slug] ?? ''));
+    if ($git !== '') {
+        return ['name' => $git, 'source' => 'git'];
+    }
+    return ['name' => '', 'source' => ''];
+}
+
+/** Saved created_at (Y-m-d) or ''. */
+function cad_project_created_at(?array $meta): string {
+    $v = $meta['created_at'] ?? '';
+    return is_scalar($v) ? trim((string)$v) : '';
+}
+
+/**
+ * Record the creator of a newly created project in project.json.
+ * Existing created_by / created_at values are kept. Returns true when the file was written.
+ */
+function cad_project_stamp_creator(string $slug, array $user): bool {
+    if (!cad_slug_ok($slug) || !is_dir(CAD_DESIGNS . '/' . $slug)) {
+        return false;
+    }
+    $meta = cad_project_meta($slug);
+    $changed = false;
+    $saved = $meta['created_by'] ?? '';
+    if (!is_scalar($saved) || trim((string)$saved) === '') {
+        $name = cad_user_display_name($user);
+        if ($name !== '') {
+            $meta['created_by'] = $name;
+            $changed = true;
+        }
+    }
+    if (cad_project_created_at($meta) === '') {
+        $meta['created_at'] = date('Y-m-d');
+        $changed = true;
+    }
+    if (!$changed) {
+        return false;
+    }
+    return cad_project_meta_write($slug, $meta);
+}
+
 function cad_project_title(string $slug, array $meta): string {
     return trim($meta['title']) !== '' ? trim($meta['title']) : $slug;
 }

@@ -177,12 +177,12 @@ if ($path === '/' || $path === '/projects') {
             continue;
         }
         if ($q !== '') {
-            $hay = strtolower(implode(' ', [$slug, $meta['title'], $meta['part_number'], implode(' ', $meta['tags']), $meta['description'], $meta['material'], $meta['printer']]));
+            $hay = strtolower(implode(' ', [$slug, $meta['title'], $meta['part_number'], implode(' ', $meta['tags']), $meta['description'], $meta['material'], $meta['printer'], cad_project_created_by($slug, $meta)['name']]));
             if (!str_contains($hay, strtolower($q))) {
                 continue;
             }
         }
-        $cards[] = ['slug' => $slug, 'meta' => $meta];
+        $cards[] = ['slug' => $slug, 'meta' => $meta, 'created_by' => cad_project_created_by($slug, $meta)['name']];
     }
     ksort($allTags);
     $body = '<h1>Projects</h1>';
@@ -191,7 +191,7 @@ if ($path === '/' || $path === '/projects') {
     $body .= '<a class="btn secondary" href="' . cad_h(cad_url('/editor/')) . '" target="_blank" rel="noopener">Open in Web Editor</a></p>';
 
     $body .= '<form class="filters" method="get" action="' . cad_h(cad_url('/')) . '">';
-    $body .= '<input type="search" name="q" value="' . cad_h($q) . '" placeholder="Search title, part number, tags, description" aria-label="Search projects">';
+    $body .= '<input type="search" name="q" value="' . cad_h($q) . '" placeholder="Search title, part number, tags, description, creator" aria-label="Search projects">';
     if ($tagFilter !== '') {
         $body .= '<input type="hidden" name="tag" value="' . cad_h($tagFilter) . '">';
     }
@@ -236,6 +236,9 @@ if ($path === '/' || $path === '/projects') {
             if (cad_project_title($slug, $meta) !== $slug) {
                 $body .= '<div class="muted slug">' . cad_h($slug) . '</div>';
             }
+            if ($c['created_by'] !== '') {
+                $body .= '<div class="muted byline">by ' . cad_h($c['created_by']) . '</div>';
+            }
             $desc = trim($meta['description']);
             if ($desc !== '') {
                 if (mb_strlen($desc) > 180) {
@@ -279,7 +282,8 @@ if ($path === '/new') {
                 $error = 'File name must be a simple .json name.';
             } else {
                 $dir = CAD_DESIGNS . '/' . $slug;
-                if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+                $isNewProject = !is_dir($dir);
+                if ($isNewProject && !mkdir($dir, 0775, true) && !is_dir($dir)) {
                     $error = 'Could not create the project folder.';
                 } else {
                     $dest = $dir . '/' . $name;
@@ -291,7 +295,11 @@ if ($path === '/new') {
                         if ($message === '') {
                             $message = 'Add ' . $slug . '/' . $name;
                         }
-                        $c = cad_git_commit($slug . '/' . $name, $message, $user);
+                        if ($isNewProject && cad_project_stamp_creator($slug, $user)) {
+                            $c = cad_git_commit_paths([$slug . '/' . $name, $slug . '/project.json'], $message, $user);
+                        } else {
+                            $c = cad_git_commit($slug . '/' . $name, $message, $user);
+                        }
                         if ($c['code'] !== 0) {
                             cad_flash('Design saved, but Git commit failed: ' . trim($c['stderr'] . ' ' . $c['stdout']), 'err');
                         } else {
@@ -339,6 +347,18 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     if ($title !== $slug) {
         $body .= '<p class="muted slug">Project folder: ' . cad_h($slug) . '</p>';
     }
+    $createdBy = cad_project_created_by($slug, $meta);
+    $createdAt = cad_project_created_at($meta);
+    if ($createdBy['name'] !== '' || $createdAt !== '') {
+        $bits = [];
+        if ($createdBy['name'] !== '') {
+            $bits[] = 'Created by ' . cad_h($createdBy['name']);
+        }
+        if ($createdAt !== '') {
+            $bits[] = cad_h($createdAt);
+        }
+        $body .= '<p class="muted created-by">' . implode(' · ', $bits) . '</p>';
+    }
 
     // ---- Project Info ----
     $body .= '<section class="panel" id="project-info"><div class="panel-head"><h2>Project Info</h2>';
@@ -352,6 +372,16 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         'Material' => $meta['material'],
     ];
     $body .= '<dl class="info">';
+    if ($createdBy['name'] !== '') {
+        $body .= '<dt>Created by</dt><dd>' . cad_h($createdBy['name']);
+        if ($createdBy['source'] === 'git') {
+            $body .= ' <span class="muted small-note">(from Git history)</span>';
+        }
+        $body .= '</dd>';
+    }
+    if ($createdAt !== '') {
+        $body .= '<dt>Created</dt><dd>' . cad_h($createdAt) . '</dd>';
+    }
     foreach ($rows as $k => $v) {
         if (trim($v) !== '') {
             $body .= '<dt>' . cad_h($k) . '</dt><dd>' . cad_h($v) . '</dd>';
@@ -391,6 +421,7 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     $body .= '<label>Description <textarea name="description" rows="4" maxlength="4000">' . cad_h($meta['description']) . '</textarea></label>';
     $body .= '<label>Tags <input name="tags" maxlength="600" value="' . cad_h(implode(', ', $meta['tags'])) . '" placeholder="comma separated, e.g. milwaukee, packout, gridfinity"></label>';
     $body .= '<label>Notes <textarea name="notes" rows="4" maxlength="4000" placeholder="Print and fit notes">' . cad_h($meta['notes']) . '</textarea></label>';
+    $body .= '<label>Created by <input name="created_by" maxlength="120" value="' . cad_h($createdBy['name']) . '" placeholder="Who created this project"></label>';
     $body .= '<div><button type="submit">Save Project Info</button></div></form></details></section>';
 
     // ---- Photos ----
@@ -521,7 +552,8 @@ if ($path === '/upload' && $method === 'POST') {
         cad_redirect('/');
     }
     $dir = CAD_DESIGNS . '/' . $slug;
-    if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+    $isNewProject = !is_dir($dir);
+    if ($isNewProject && !mkdir($dir, 0775, true) && !is_dir($dir)) {
         cad_flash('Could not create the project folder.', 'err');
         cad_redirect('/');
     }
@@ -562,7 +594,11 @@ if ($path === '/upload' && $method === 'POST') {
     if ($message === '') {
         $message = 'Upload ' . $slug . '/' . $orig;
     }
-    $c = cad_git_commit($slug . '/' . $orig, $message, $user);
+    if ($isNewProject && cad_project_stamp_creator($slug, $user)) {
+        $c = cad_git_commit_paths([$slug . '/' . $orig, $slug . '/project.json'], $message, $user);
+    } else {
+        $c = cad_git_commit($slug . '/' . $orig, $message, $user);
+    }
     if ($c['code'] !== 0 && !str_contains($c['stdout'] . $c['stderr'], 'nothing to commit')) {
         cad_flash('Saved, but Git commit failed: ' . trim($c['stderr'] . ' ' . $c['stdout']), 'err');
     } else {
@@ -654,6 +690,20 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/meta$#', $path, $m) && $me
     $meta['description'] = $field('description', 4000);
     $meta['tags'] = cad_parse_tags($field('tags', 600));
     $meta['notes'] = $field('notes', 4000);
+    if (isset($_POST['created_by']) && is_string($_POST['created_by'])) {
+        $createdBy = $field('created_by', 120);
+        $savedBy = $meta['created_by'] ?? '';
+        $savedBy = is_scalar($savedBy) ? trim((string)$savedBy) : '';
+        if ($createdBy !== '') {
+            // Store the entered name. Leaving the pre-filled Git fallback unchanged
+            // records that fallback explicitly; an empty box keeps what was saved.
+            $meta['created_by'] = $createdBy;
+        } elseif ($savedBy !== '') {
+            $meta['created_by'] = $savedBy;
+        } else {
+            unset($meta['created_by']);
+        }
+    }
     if (!cad_project_meta_write($slug, $meta)) {
         cad_flash('Could not save project.json.', 'err');
         cad_redirect($back);

@@ -219,3 +219,5 @@ label.check input[type=checkbox] { width: auto; }
 .nav-menu-list a { display: block; padding: 7px 14px; border-bottom: 0; }
 .nav-menu-list a.current { color: #fff; background: rgba(200,16,46,.35); }
 #bit-svg svg { display: block; background: #fafafa; border: 1px solid #e2e4e8; border-radius: 6px; }
+
+.flash.warn { background: #fff6dd; }

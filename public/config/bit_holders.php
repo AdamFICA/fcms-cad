@@ -13,7 +13,7 @@
 
 function cad_bit_defaults(): array {
     return [
-        'grid_x' => 2, 'grid_y' => 1, 'angle' => 45.0, 'bit_preset' => '50', 'bit_length' => 50.0,
+        'grid_x' => 2, 'grid_y' => 2, 'angle' => 45.0, 'bit_preset' => '50', 'bit_length' => 50.0,
         'hex_af' => 6.35, 'fit_clearance' => 0.40, 'pocket_depth' => 12.0,
         'columns' => 0, 'rows' => 0, 'pitch_x' => 10.5, 'pitch_row' => 0.0, 'margin' => 3.0, 'staggered' => false,
         'wall' => 1.6, 'min_floor' => 1.6, 'end_wall' => 2.0,
@@ -211,22 +211,49 @@ function cad_bit_resolve(array $in): array {
     $s['s_max'] = $sMax;
     if ($s['rows'] <= 0) {
         $rows = min($rows, max($fitRows, 0));
+    } elseif ($fitRows >= 1 && $rows > $fitRows && $s['rows'] > 0) {
+        $warnings[] = 'Only ' . $fitRows . ' row' . ($fitRows === 1 ? '' : 's') . ' fit with the steel-strip slots inside the walls, so the row count was reduced from ' . $rows . '.';
+        $rows = $fitRows;
     }
     if ($rows < 1 || $cols < 1) {
         $errors[] = 'This grid is too small for even one bit socket at the current angle, pocket and strip sizes.';
         $rows = max(1, $rows);
         $cols = max(1, $cols);
     }
-    $span = ($rows - 1) * $pitchRow;
-    $s0 = $slopeLen / 2 - $span / 2;
-    if ($s0 < $sMin) {
-        $s0 = $sMin;
+    // Place the rows as far toward the front as the front wall and strip slot allow,
+    // so the tilted bit tips stay as far inside the back of the footprint as possible.
+    $s0 = $sMin;
+    $rbTip = $s['hex_af'] / sqrt(3);
+    $exposedTip = max(0.0, $s['bit_length'] - $pd);
+    $tipBack = function (float $sr) use ($s, $c, $sn, $exposedTip, $rbTip): float {
+        $my = $s['yf'] + $sr * $c;
+        return $my + $exposedTip * $sn + $rbTip * $c;
+    };
+    $tipLimit = $s['yb'] - 0.2;
+    $tipRows = 0;
+    for ($i = 0; $i < max(1, $rows); $i++) {
+        $sr = $s0 + $i * $pitchRow;
+        if ($sr > $sMax + 0.05) {
+            break;
+        }
+        if ($tipBack($sr) <= $tipLimit + 1e-6) {
+            $tipRows = $i + 1;
+        } else {
+            break;
+        }
     }
-    if ($s0 + $span > $sMax) {
-        $s0 = $sMax - $span;
+    $s['tip_rows'] = $tipRows;
+    if ($tipRows >= 1 && $rows > $tipRows) {
+        if ($s['rows'] > 0) {
+            $warnings[] = 'The row count was reduced from ' . $rows . ' to ' . $tipRows . ' so the tilted bit tips stay inside the back of the footprint.';
+        }
+        $rows = $tipRows;
     }
-    if ($s0 < $sMin - 0.05) {
-        $warnings[] = 'The requested rows do not all fit with the steel-strip slots inside the front wall. Reduce rows, depth or pocket depth.';
+    if ($tipRows < 1) {
+        // Keep only the front row so the overhang past the back is as small as possible.
+        $rows = 1;
+        $advice = cad_bit_fit_advice($s, $sMin, $exposedTip, $rbTip);
+        $warnings[] = 'Even the front row of bits extends past the back of the bin footprint.' . ($advice !== '' ? ' ' . $advice : '');
     }
     $rowS = [];
     for ($i = 0; $i < $rows; $i++) {
@@ -303,6 +330,33 @@ function cad_bit_resolve(array $in): array {
         }
         $prof = $out;
     }
+    // Dropping rear rows can leave the last seat sloping below the base.
+    // Stop that slope at the minimum floor and run flat to the back wall.
+    $floorZ = $foot + $s['min_floor'];
+    if ($prof && $prof[count($prof) - 1][1] < $floorZ - 1e-6) {
+        $clipped = [];
+        $hit = false;
+        for ($i = 0; $i < count($prof); $i++) {
+            [$y, $z] = $prof[$i];
+            if ($z >= $floorZ - 1e-6) {
+                $clipped[] = [$y, $z];
+                continue;
+            }
+            if ($i > 0) {
+                [$yp, $zp] = $prof[$i - 1];
+                if ($zp > $floorZ + 1e-6 && abs($z - $zp) > 1e-9) {
+                    $u = ($zp - $floorZ) / ($zp - $z);
+                    $clipped[] = [$yp + $u * ($y - $yp), $floorZ];
+                }
+            }
+            $hit = true;
+            break;
+        }
+        if ($hit) {
+            $clipped[] = [$s['yb'], $floorZ];
+            $prof = $clipped;
+        }
+    }
     $s['prof'] = $prof;
     $s['zf'] = $prof ? $prof[0][1] : $foot + 10;
     $s['zb'] = $prof ? $prof[count($prof) - 1][1] : $foot + 10;
@@ -364,7 +418,7 @@ function cad_bit_resolve(array $in): array {
     if (!$s['fits_drawer']) {
         $warnings[] = 'With the bits seated, the holder reaches ' . cad_bit_fmt($s['total_top']) . ' mm, which is ' . cad_bit_fmt(-$s['drawer_clear']) . ' mm above the 58.4 mm PACKOUT 4-drawer interior.';
     }
-    if ($s['tip_overhang'] > 0.5) {
+    if ($s['tip_overhang'] > 0.05 && (int)($s['tip_rows'] ?? 0) >= 1) {
         $warnings[] = 'Bit tips extend ' . cad_bit_fmt($s['tip_overhang']) . ' mm past the back of the bin footprint.';
     }
     if ($s['angle'] > 50) {
@@ -378,6 +432,64 @@ function cad_bit_resolve(array $in): array {
     $s['magnet_count'] = $mag ? $rows * $s['magnets_per_strip'] : 0;
     $s['exposed'] = $exposed;
     return ['ok' => !$errors, 'errors' => $errors, 'warnings' => array_values(array_unique($warnings)), 'spec' => $s];
+}
+
+
+/** Suggest the smallest change that keeps the front row of bit tips inside the footprint. */
+function cad_bit_fit_advice(array $s, float $sMin, float $exposed, float $rbTip): string {
+    $fits = function (int $gy, float $angle, float $length) use ($s): bool {
+        $th = deg2rad($angle);
+        $c = cos($th);
+        $sn = sin($th);
+        $D = $gy * 42 - 0.5;
+        $mag = $s['magnetic'];
+        $stack = $s['pocket_depth'] + ($mag ? $s['slot_t'] + $s['mag_pass_t'] : 0.0);
+        $slotHalf = $mag ? $s['slot_w'] / 2 : $s['R'];
+        $rowFeatureHalf = max($s['R'], $mag ? $s['slot_w'] / 2 : 0.0);
+        $front = (($stack * $sn + $s['wall']) / max($c, 1e-6)) + $slotHalf;
+        $front = max($front, $s['margin'] + $rowFeatureHalf);
+        $slopeLen = $D / max($c, 1e-6);
+        $back = $slopeLen - $s['margin'] - $rowFeatureHalf;
+        if ($back < $front - 0.05) {
+            return false;
+        }
+        $exposed = max(0.0, $length - $s['pocket_depth']);
+        $rb = $s['hex_af'] / sqrt(3);
+        $tip = -$D / 2 + $front * $c + $exposed * $sn + $rb * $c;
+        return $tip <= $D / 2 - 0.2;
+    };
+    $parts = [];
+    for ($gy = $s['grid_y'] + 1; $gy <= 6; $gy++) {
+        if ($fits($gy, $s['angle'], $s['bit_length'])) {
+            $parts[] = 'Increase depth to ' . $gy . ' units';
+            break;
+        }
+    }
+    $bestAngle = null;
+    for ($a = $s['angle'] - 1; $a >= 0; $a -= 1) {
+        if ($fits((int)$s['grid_y'], $a, $s['bit_length'])) {
+            $bestAngle = $a;
+            break;
+        }
+    }
+    if ($bestAngle !== null) {
+        $parts[] = 'reduce angle to ≤ ' . cad_bit_fmt($bestAngle, 0) . '°';
+    }
+    $bestLen = null;
+    for ($L = $s['bit_length'] - 1; $L >= 10; $L -= 1) {
+        if ($fits((int)$s['grid_y'], $s['angle'], $L)) {
+            $bestLen = $L;
+            break;
+        }
+    }
+    if ($bestLen !== null) {
+        $parts[] = 'use bits ≤ ' . cad_bit_fmt($bestLen, 0) . ' mm';
+    }
+    if (!$parts) {
+        return 'Increase the grid depth, reduce the tilt, or use shorter bits.';
+    }
+    $text = implode(', or ', $parts);
+    return ucfirst($text) . '.';
 }
 
 function cad_bit_script(array $s): array {
@@ -698,6 +810,9 @@ function cad_bit_handle_post(array $user): string {
         return $stage['error'];
     }
     $id = $stage['id'];
+    register_shutdown_function(static function () use ($id): void {
+        cad_bit_unstage($id);
+    });
     try {
         if ($action === 'sc') {
             $sc = $stage['dir'] . '/' . $base . '.sc';
@@ -836,7 +951,7 @@ function cad_bit_page(array $user): void {
         $h .= '<p class="flash err">' . cad_h($error) . '</p>';
     }
     foreach ($r['warnings'] as $w) {
-        $h .= '<p class="flash err">' . cad_h($w) . '</p>';
+        $h .= '<p class="flash warn">' . cad_h($w) . '</p>';
     }
     $h .= '<form method="post" action="' . cad_h(cad_url('/bit-holder')) . '" id="bit-form">';
     $h .= '<input type="hidden" name="csrf" value="' . cad_h(cad_csrf()) . '">';
@@ -844,7 +959,7 @@ function cad_bit_page(array $user): void {
 
     $h .= '<section class="panel"><h2>1. Grid and angle</h2><div class="bracket-fields">';
     $h .= '<label>Grid width (units)<input type="number" step="1" min="1" max="6" name="grid_x" data-field="grid_x" value="' . (int)$spec['grid_x'] . '"><span class="small muted">42 mm pitch. Default 2.</span></label>';
-    $h .= '<label>Grid depth (units)<input type="number" step="1" min="1" max="6" name="grid_y" data-field="grid_y" value="' . (int)$spec['grid_y'] . '"><span class="small muted">Front to back. Default 1.</span></label>';
+    $h .= '<label>Grid depth (units)<input type="number" step="1" min="1" max="6" name="grid_y" data-field="grid_y" value="' . (int)$spec['grid_y'] . '"><span class="small muted">Front to back. Default 2.</span></label>';
     $h .= '<label>Tilt away from user (deg)<input type="number" step="1" min="0" max="75" name="angle" data-field="angle" value="' . $f('angle', 1) . '"><span class="small muted">0° is vertical. Default 45°.</span></label>';
     $h .= '<label>Height units (optional)<input type="number" step="1" min="0" max="12" name="height_units" data-field="height_units" value="' . (int)$spec['height_units'] . '"><span class="small muted">0 = computed from the sockets. 1 unit = 7 mm.</span></label>';
     $h .= '</div></section>';
@@ -1076,7 +1191,7 @@ function cad_bit_page_js(): string {
     if (box) {
       var html2 = '';
       (out.errors || []).concat(out.warnings || []).forEach(function (w) {
-        html2 += '<p class="flash err">' + String(w).replace(/[&<>]/g, function (ch) { return ({'&':'&amp;','<':'&lt;','>':'&gt;'})[ch]; }) + '</p>';
+        html2 += '<p class="' + ((out.errors || []).indexOf(w) >= 0 ? 'flash err' : 'flash warn') + '">' + String(w).replace(/[&<>]/g, function (ch) { return ({'&':'&amp;','<':'&lt;','>':'&gt;'})[ch]; }) + '</p>';
       });
       box.innerHTML = html2;
     }

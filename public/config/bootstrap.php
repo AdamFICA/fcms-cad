@@ -298,7 +298,11 @@ function cad_design_files(string $slug): array {
 }
 
 function cad_log(string $pathspec = '', int $limit = 30): array {
-    $args = ['log', '-n', (string)$limit, '--date=iso-strict', '--pretty=format:%h%x09%an%x09%ad%x09%s'];
+    // One git invocation: each commit starts with RS (\x1e), header fields are split by US (\x1f),
+    // followed by the --name-only file list. Control separators cannot appear in subjects or paths
+    // unquoted, so empty commits and root-level files parse cleanly.
+    $args = ['-c', 'core.quotepath=false', 'log', '-n', (string)$limit, '--date=iso-strict', '--name-only',
+        '--pretty=format:%x1e%h%x1f%an%x1f%ad%x1f%s'];
     if ($pathspec !== '') {
         $args[] = '--';
         $args[] = $pathspec;
@@ -308,14 +312,78 @@ function cad_log(string $pathspec = '', int $limit = 30): array {
     if ($r['code'] !== 0 || trim($r['stdout']) === '') {
         return $rows;
     }
-    foreach (explode("\n", trim($r['stdout'])) as $line) {
-        $parts = explode("\t", $line, 4);
+    $existing = array_fill_keys(cad_projects(), true);
+    foreach (explode("\x1e", $r['stdout']) as $record) {
+        if (trim($record) === '') {
+            continue;
+        }
+        $lines = explode("\n", $record);
+        $parts = explode("\x1f", array_shift($lines), 4);
         if (count($parts) < 4) {
             continue;
         }
-        $rows[] = ['hash' => $parts[0], 'author' => $parts[1], 'date' => $parts[2], 'message' => $parts[3]];
+        $projects = [];
+        foreach ($lines as $file) {
+            $file = rtrim($file, "\r");
+            if ($file === '') {
+                continue;
+            }
+            $file = cad_git_unquote_path($file);
+            $slash = strpos($file, '/');
+            if ($slash === false || $slash === 0) {
+                continue; // Root-level file such as .gitkeep: no project.
+            }
+            $slug = substr($file, 0, $slash);
+            if (!cad_slug_ok($slug) || !isset($existing[$slug]) || in_array($slug, $projects, true)) {
+                continue; // Deleted or invalid folder: never link to a 404.
+            }
+            if (!is_dir(CAD_DESIGNS . '/' . $slug)) {
+                continue;
+            }
+            $projects[] = $slug;
+        }
+        $rows[] = [
+            'hash' => trim($parts[0]),
+            'author' => $parts[1],
+            'date' => $parts[2],
+            'message' => rtrim($parts[3], "\r"),
+            'projects' => $projects,
+        ];
     }
     return $rows;
+}
+
+/** Decode a C-style quoted path from git (e.g. "dir/with space\t.json"). Unquoted paths pass through. */
+function cad_git_unquote_path(string $path): string {
+    if (strlen($path) < 2 || $path[0] !== '"' || substr($path, -1) !== '"') {
+        return $path;
+    }
+    $inner = substr($path, 1, -1);
+    $out = '';
+    $len = strlen($inner);
+    for ($i = 0; $i < $len; $i++) {
+        $c = $inner[$i];
+        if ($c !== '\\' || $i + 1 >= $len) {
+            $out .= $c;
+            continue;
+        }
+        $n = $inner[++$i];
+        $map = ['a' => "\x07", 'b' => "\x08", 't' => "\t", 'n' => "\n", 'v' => "\x0b", 'f' => "\x0c", 'r' => "\r", '"' => '"', '\\' => '\\'];
+        if (isset($map[$n])) {
+            $out .= $map[$n];
+        } elseif ($n >= '0' && $n <= '7' && $i + 2 < $len) {
+            $oct = $n . $inner[$i + 1] . $inner[$i + 2];
+            if (preg_match('/^[0-7]{3}$/', $oct)) {
+                $out .= chr(octdec($oct));
+                $i += 2;
+            } else {
+                $out .= $n;
+            }
+        } else {
+            $out .= $n;
+        }
+    }
+    return $out;
 }
 
 function cad_nonce_consume(string $nonce, int $exp): bool {

@@ -299,7 +299,7 @@ if ($path === '/' || $path === '/projects') {
         $body .= '</ul>';
     }
     $log = cad_log('', 12);
-    $body .= '<h2>Recent commits</h2>' . cad_log_table($log);
+    $body .= '<h2>Recent commits</h2>' . cad_log_table($log, true);
     cad_layout('Projects', $body, $user, '/');
     exit;
 }
@@ -587,7 +587,7 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         $body .= cad_3mf_dialog($slug, $files, $prints, cad_csrf());
     }
     $body .= cad_bom_dialog($slug, $bom, cad_csrf());
-    $body .= '<h2>History</h2>' . cad_log_table(cad_log($slug, 40));
+    $body .= '<h2>History</h2>' . cad_log_table(cad_log($slug, 40), false, true);
     $editorFile = cad_project_editor_file($slug);
     $editorHref = $editorFile !== null ? cad_editor_open_url($slug, $editorFile) : null;
     cad_layout($title, $body, $user, '/', $editorHref);
@@ -1260,13 +1260,55 @@ http_response_code(404);
 cad_layout('Not found', '<h1>Not found</h1><p><a href="' . cad_h(cad_url('/')) . '">Back to projects</a></p>', $user);
 exit;
 
-function cad_log_table(array $log): string {
+function cad_log_table(array $log, bool $linkProjects = false, bool $anchorRows = false): string {
     if (!$log) {
         return '<p class="muted">No commits yet.</p>';
     }
-    $html = '<table><thead><tr><th>Commit</th><th>Author</th><th>Date</th><th>Message</th></tr></thead><tbody>';
+    $html = '<table class="commit-table' . ($linkProjects ? ' recent-commits' : '') . '"><thead><tr><th>Commit</th><th>Author</th><th>Date</th><th>Message</th>';
+    if ($linkProjects) {
+        $html .= '<th>Project</th>';
+    }
+    $html .= '</tr></thead><tbody>';
+    $titles = [];
     foreach ($log as $row) {
-        $html .= '<tr><td><code>' . cad_h($row['hash']) . '</code></td><td>' . cad_h(cad_repo_display_name($row['author'])) . '</td><td>' . cad_h($row['date']) . '</td><td>' . cad_h($row['message']) . '</td></tr>';
+        $hash = (string)$row['hash'];
+        $hashHtml = '<code>' . cad_h($hash) . '</code>';
+        $msgHtml = cad_h($row['message']);
+        $projectsHtml = '';
+        if ($linkProjects) {
+            $projects = [];
+            foreach ((array)($row['projects'] ?? []) as $slug) {
+                $slug = (string)$slug;
+                // Re-check on disk so a folder removed between listing and render never becomes a dead link.
+                if (cad_slug_ok($slug) && is_dir(CAD_DESIGNS . '/' . $slug)) {
+                    $projects[] = $slug;
+                }
+            }
+            if ($projects && preg_match('/^[0-9a-f]{4,64}$/', $hash)) {
+                $primary = cad_url('/project/' . rawurlencode($projects[0]) . '#commit-' . $hash);
+                $hashHtml = '<a class="commit-link" href="' . cad_h($primary) . '">' . $hashHtml . '</a>';
+                $msgHtml = '<a class="commit-link" href="' . cad_h($primary) . '">' . $msgHtml . '</a>';
+            }
+            foreach ($projects as $slug) {
+                if (!isset($titles[$slug])) {
+                    $titles[$slug] = cad_project_title($slug, cad_project_meta($slug));
+                }
+                $href = cad_url('/project/' . rawurlencode($slug) . '#commit-' . $hash);
+                $projectsHtml .= '<a class="link-pill commit-project" href="' . cad_h($href) . '" title="' . cad_h($slug) . '">' . cad_h($titles[$slug]) . '</a> ';
+            }
+            if ($projectsHtml === '') {
+                $projectsHtml = '<span class="muted">&mdash;</span>';
+            }
+        }
+        $idAttr = '';
+        if ($anchorRows && preg_match('/^[0-9a-f]{4,64}$/', $hash)) {
+            $idAttr = ' id="commit-' . cad_h($hash) . '"';
+        }
+        $html .= '<tr' . $idAttr . '><td>' . $hashHtml . '</td><td>' . cad_h(cad_repo_display_name($row['author'])) . '</td><td>' . cad_h($row['date']) . '</td><td>' . $msgHtml . '</td>';
+        if ($linkProjects) {
+            $html .= '<td class="commit-projects">' . $projectsHtml . '</td>';
+        }
+        $html .= '</tr>';
     }
     $html .= '</tbody></table>';
     return $html;

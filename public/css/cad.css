@@ -171,3 +171,13 @@ dialog.bom-modal { width: min(1040px, calc(100vw - 24px)); }
     .bom-f-pn, .bom-f-mc, .bom-f-amz, .bom-f-del { grid-column: auto; }
     .bom-f-del { justify-self: start; }
 }
+
+/* Commit history: recent commits link to the project they touched; the target row is highlighted. */
+.commit-table tr[id] { scroll-margin-top: 72px; }
+.commit-table tbody tr:target > td { background: #fff5f6; box-shadow: inset 0 2px 0 #c8102e, inset 0 -2px 0 #c8102e; }
+.commit-table tbody tr:target > td:first-child { box-shadow: inset 4px 0 0 #c8102e, inset 0 2px 0 #c8102e, inset 0 -2px 0 #c8102e; }
+.commit-table tbody tr:target > td:last-child { box-shadow: inset -2px 0 0 #c8102e, inset 0 2px 0 #c8102e, inset 0 -2px 0 #c8102e; }
+.commit-table a.commit-link { color: #1f2328; text-decoration: none; }
+.commit-table a.commit-link:hover, .commit-table a.commit-link:focus { color: #c8102e; text-decoration: underline; }
+.commit-projects { line-height: 2; min-width: 160px; }
+.link-pill.commit-project { max-width: 260px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }

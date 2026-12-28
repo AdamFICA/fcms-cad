@@ -143,7 +143,7 @@ function cad_file_ok(string $name): bool {
 }
 
 function cad_export_name_ok(string $name): bool {
-    return (bool)preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,160}\.(json|sc|step|stp|stl|png)$/', $name);
+    return (bool)preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,160}\.(json|sc|step|stp|stl|png|pdf)$/', $name);
 }
 
 /** Resolve a path under $root. Returns real path or null. */
@@ -281,6 +281,11 @@ function cad_design_files(string $slug): array {
             continue;
         }
         $rel = substr($f->getPathname(), strlen($dir) + 1);
+        // Only CAD sources at the project root. project.json is metadata, not a design,
+        // and photos/ and print-files/ hold other project assets.
+        if (str_contains($rel, '/') || strtolower($name) === 'project.json') {
+            continue;
+        }
         $files[] = [
             'rel' => $rel,
             'name' => $name,
@@ -434,6 +439,9 @@ function cad_mime(string $file): string {
         'webmanifest' => 'application/manifest+json',
         'svg' => 'image/svg+xml',
         'png' => 'image/png',
+        'pdf' => 'application/pdf',
+        '3mf' => 'model/3mf',
+        'webp' => 'image/webp',
         'jpg', 'jpeg' => 'image/jpeg',
         'ico' => 'image/x-icon',
         'otf' => 'font/otf',
@@ -539,3 +547,7 @@ function cad_find_design_by_base(string $slug, string $base): ?string {
     }
     return $sc ?? $json;
 }
+
+require_once __DIR__ . '/zip.php';
+require_once __DIR__ . '/threemf.php';
+require_once __DIR__ . '/project.php';

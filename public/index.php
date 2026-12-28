@@ -164,18 +164,94 @@ $user = cad_require_user();
 // ---- projects ----
 if ($path === '/' || $path === '/projects') {
     $projects = cad_projects();
+    $tagFilter = isset($_GET['tag']) && is_string($_GET['tag']) ? cad_tag_slug($_GET['tag']) : '';
+    $q = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
+    $cards = [];
+    $allTags = [];
+    foreach ($projects as $slug) {
+        $meta = cad_project_meta($slug);
+        foreach ($meta['tags'] as $t) {
+            $allTags[$t] = ($allTags[$t] ?? 0) + 1;
+        }
+        if ($tagFilter !== '' && !in_array($tagFilter, $meta['tags'], true)) {
+            continue;
+        }
+        if ($q !== '') {
+            $hay = strtolower(implode(' ', [$slug, $meta['title'], $meta['part_number'], implode(' ', $meta['tags']), $meta['description'], $meta['material'], $meta['printer']]));
+            if (!str_contains($hay, strtolower($q))) {
+                continue;
+            }
+        }
+        $cards[] = ['slug' => $slug, 'meta' => $meta];
+    }
+    ksort($allTags);
     $body = '<h1>Projects</h1>';
     $body .= '<p class="note">Desktop first: open a project and click <strong>Download .sc</strong> to edit in SolidCraft Desktop, save, then upload the file here to commit it. Or use <strong>Web Editor</strong> in the browser.</p>';
     $body .= '<p><a class="btn" href="' . cad_h(cad_url('/new')) . '">New design</a> ';
     $body .= '<a class="btn secondary" href="' . cad_h(cad_url('/editor/')) . '" target="_blank" rel="noopener">Open in Web Editor</a></p>';
+
+    $body .= '<form class="filters" method="get" action="' . cad_h(cad_url('/')) . '">';
+    $body .= '<input type="search" name="q" value="' . cad_h($q) . '" placeholder="Search title, part number, tags, description" aria-label="Search projects">';
+    if ($tagFilter !== '') {
+        $body .= '<input type="hidden" name="tag" value="' . cad_h($tagFilter) . '">';
+    }
+    $body .= '<button type="submit">Search</button>';
+    if ($q !== '' || $tagFilter !== '') {
+        $body .= ' <a class="quiet" href="' . cad_h(cad_url('/')) . '">Clear filters</a>';
+    }
+    $body .= '</form>';
+    if ($allTags) {
+        $body .= '<div class="tagbar"><span class="muted">Tags:</span> ';
+        $qs = $q !== '' ? '&q=' . rawurlencode($q) : '';
+        $body .= '<a class="tag' . ($tagFilter === '' ? ' active' : '') . '" href="' . cad_h(cad_url('/' . ($q !== '' ? '?q=' . rawurlencode($q) : ''))) . '">All</a> ';
+        foreach ($allTags as $t => $cnt) {
+            $body .= '<a class="tag' . ($tagFilter === $t ? ' active' : '') . '" href="' . cad_h(cad_url('/?tag=' . rawurlencode($t) . $qs)) . '">' . cad_h($t) . ' <span class="count">' . $cnt . '</span></a> ';
+        }
+        $body .= '</div>';
+    }
+
     if (!$projects) {
         $body .= '<p>No projects yet.</p>';
+    } elseif (!$cards) {
+        $body .= '<p>No projects match this filter.</p>';
     } else {
-        $body .= '<ul class="cards">';
-        foreach ($projects as $slug) {
+        $body .= '<ul class="cards project-cards">';
+        foreach ($cards as $c) {
+            $slug = $c['slug'];
+            $meta = $c['meta'];
+            $href = cad_url('/project/' . rawurlencode($slug));
             $n = count(cad_design_files($slug));
-            $body .= '<li><a href="' . cad_h(cad_url('/project/' . rawurlencode($slug))) . '"><strong>' . cad_h($slug) . '</strong></a>';
-            $body .= '<span class="muted">' . $n . ' design' . ($n === 1 ? '' : 's') . '</span></li>';
+            $np = count(cad_print_files($slug));
+            $photos = cad_project_photos($slug, $meta);
+            $body .= '<li class="project-card">';
+            if ($photos) {
+                $body .= '<a class="thumb" href="' . cad_h($href) . '"><img src="' . cad_h(cad_url('/photo/' . rawurlencode($slug) . '/' . rawurlencode($photos[0]['file']))) . '" alt="' . cad_h($photos[0]['caption'] !== '' ? $photos[0]['caption'] : cad_project_title($slug, $meta)) . '" loading="lazy"></a>';
+            }
+            $body .= '<div class="project-card-body">';
+            $body .= '<div class="project-card-head"><a href="' . cad_h($href) . '"><strong>' . cad_h(cad_project_title($slug, $meta)) . '</strong></a>';
+            if ($meta['part_number'] !== '') {
+                $body .= ' <span class="badge part">' . cad_h($meta['part_number']) . '</span>';
+            }
+            $body .= ' <span class="badge status ' . cad_h(cad_status_class($meta['status'])) . '">' . cad_h($meta['status']) . '</span></div>';
+            if (cad_project_title($slug, $meta) !== $slug) {
+                $body .= '<div class="muted slug">' . cad_h($slug) . '</div>';
+            }
+            $desc = trim($meta['description']);
+            if ($desc !== '') {
+                if (mb_strlen($desc) > 180) {
+                    $desc = rtrim(mb_substr($desc, 0, 177)) . '...';
+                }
+                $body .= '<p class="snippet">' . cad_h($desc) . '</p>';
+            }
+            if ($meta['tags']) {
+                $body .= '<div class="tags">';
+                foreach ($meta['tags'] as $t) {
+                    $body .= '<a class="tag' . ($tagFilter === $t ? ' active' : '') . '" href="' . cad_h(cad_url('/?tag=' . rawurlencode($t))) . '">' . cad_h($t) . '</a> ';
+                }
+                $body .= '</div>';
+            }
+            $body .= '<div class="muted counts">' . $n . ' design' . ($n === 1 ? '' : 's') . ' · ' . $np . ' .3mf print file' . ($np === 1 ? '' : 's') . ' · ' . count($photos) . ' photo' . (count($photos) === 1 ? '' : 's') . '</div>';
+            $body .= '</div></li>';
         }
         $body .= '</ul>';
     }
@@ -254,10 +330,95 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         cad_layout('Not found', '<h1>Project not found</h1>', $user, '/');
         exit;
     }
+    $meta = cad_project_meta($slug);
+    $title = cad_project_title($slug, $meta);
+    $csrf = cad_h(cad_csrf());
     $files = cad_design_files($slug);
     $body = '<p><a href="' . cad_h(cad_url('/')) . '">Projects</a></p>';
-    $body .= '<h1>' . cad_h($slug) . '</h1>';
-    $body .= '<p><a class="btn secondary" href="' . cad_h(cad_url('/editor/')) . '" target="_blank" rel="noopener">Open in Web Editor</a></p>';
+    $body .= '<h1>' . cad_h($title) . '</h1>';
+    if ($title !== $slug) {
+        $body .= '<p class="muted slug">Project folder: ' . cad_h($slug) . '</p>';
+    }
+
+    // ---- Project Info ----
+    $body .= '<section class="panel" id="project-info"><div class="panel-head"><h2>Project Info</h2>';
+    if ($meta['part_number'] !== '') {
+        $body .= '<span class="badge part">' . cad_h($meta['part_number']) . '</span>';
+    }
+    $body .= '<span class="badge status ' . cad_h(cad_status_class($meta['status'])) . '">' . cad_h($meta['status']) . '</span></div>';
+    $rows = [
+        'Part number' => $meta['part_number'],
+        'Printer' => $meta['printer'],
+        'Material' => $meta['material'],
+    ];
+    $body .= '<dl class="info">';
+    foreach ($rows as $k => $v) {
+        if (trim($v) !== '') {
+            $body .= '<dt>' . cad_h($k) . '</dt><dd>' . cad_h($v) . '</dd>';
+        }
+    }
+    if (trim($meta['description']) !== '') {
+        $body .= '<dt>Description</dt><dd>' . cad_nl($meta['description']) . '</dd>';
+    }
+    if ($meta['tags']) {
+        $body .= '<dt>Tags</dt><dd class="tags">';
+        foreach ($meta['tags'] as $t) {
+            $body .= '<a class="tag" href="' . cad_h(cad_url('/?tag=' . rawurlencode($t))) . '">' . cad_h($t) . '</a> ';
+        }
+        $body .= '</dd>';
+    }
+    if (trim($meta['notes']) !== '') {
+        $body .= '<dt>Notes</dt><dd>' . cad_nl($meta['notes']) . '</dd>';
+    }
+    $body .= '</dl>';
+    $open = isset($_GET['edit']) ? ' open' : '';
+    $body .= '<details class="edit-meta"' . $open . '><summary>Edit Project Info</summary>';
+    $body .= '<form class="card wide" method="post" action="' . cad_h(cad_url('/project/' . rawurlencode($slug) . '/meta')) . '">';
+    $body .= '<input type="hidden" name="csrf" value="' . $csrf . '">';
+    $body .= '<label>Title <input name="title" maxlength="160" value="' . cad_h($meta['title']) . '" placeholder="' . cad_h($slug) . '"></label>';
+    $body .= '<div class="grid2"><label>Part number <input name="part_number" maxlength="80" value="' . cad_h($meta['part_number']) . '"></label>';
+    $body .= '<label>Status <select name="status">';
+    $statuses = CAD_PROJECT_STATUSES;
+    if (!in_array($meta['status'], $statuses, true)) {
+        $statuses[] = $meta['status'];
+    }
+    foreach ($statuses as $st) {
+        $body .= '<option value="' . cad_h($st) . '"' . ($st === $meta['status'] ? ' selected' : '') . '>' . cad_h($st) . '</option>';
+    }
+    $body .= '</select></label>';
+    $body .= '<label>Printer <input name="printer" maxlength="80" value="' . cad_h($meta['printer']) . '"></label>';
+    $body .= '<label>Material <input name="material" maxlength="80" value="' . cad_h($meta['material']) . '"></label></div>';
+    $body .= '<label>Description <textarea name="description" rows="4" maxlength="4000">' . cad_h($meta['description']) . '</textarea></label>';
+    $body .= '<label>Tags <input name="tags" maxlength="600" value="' . cad_h(implode(', ', $meta['tags'])) . '" placeholder="comma separated, e.g. milwaukee, packout, gridfinity"></label>';
+    $body .= '<label>Notes <textarea name="notes" rows="4" maxlength="4000" placeholder="Print and fit notes">' . cad_h($meta['notes']) . '</textarea></label>';
+    $body .= '<div><button type="submit">Save Project Info</button></div></form></details></section>';
+
+    // ---- Photos ----
+    $photos = cad_project_photos($slug, $meta);
+    $body .= '<section class="panel" id="photos"><h2>Photos</h2>';
+    if (!$photos) {
+        $body .= '<p class="muted">No photos yet. Add pictures of the print or the installed part.</p>';
+    } else {
+        $body .= '<div class="gallery">';
+        foreach ($photos as $p) {
+            $src = cad_url('/photo/' . rawurlencode($slug) . '/' . rawurlencode($p['file']));
+            $body .= '<figure class="photo"><a href="' . cad_h($src) . '" target="_blank" rel="noopener"><img src="' . cad_h($src) . '" alt="' . cad_h($p['caption'] !== '' ? $p['caption'] : $p['file']) . '" loading="lazy"></a>';
+            $body .= '<figcaption>' . ($p['caption'] !== '' ? cad_h($p['caption']) : '<span class="muted">' . cad_h($p['file']) . '</span>') . '</figcaption>';
+            $body .= '<form method="post" action="' . cad_h(cad_url('/photo/delete')) . '" onsubmit="return confirm(\'Delete this photo?\');">';
+            $body .= '<input type="hidden" name="csrf" value="' . $csrf . '"><input type="hidden" name="project" value="' . cad_h($slug) . '"><input type="hidden" name="file" value="' . cad_h($p['file']) . '">';
+            $body .= '<button class="danger small" type="submit">Delete</button></form></figure>';
+        }
+        $body .= '</div>';
+    }
+    $body .= '<details class="edit-meta"><summary>Upload a photo</summary>';
+    $body .= '<form class="card wide" method="post" action="' . cad_h(cad_url('/photo/upload')) . '" enctype="multipart/form-data">';
+    $body .= '<input type="hidden" name="csrf" value="' . $csrf . '"><input type="hidden" name="project" value="' . cad_h($slug) . '">';
+    $body .= '<label>Photo (.jpg, .png or .webp, up to 15 MB) <input type="file" name="photo" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" required></label>';
+    $body .= '<label>Caption <input name="caption" maxlength="300"></label>';
+    $body .= '<div><button type="submit">Upload photo</button></div></form></details></section>';
+
+    // ---- 1. CAD Sources ----
+    $body .= '<section class="panel" id="cad-sources"><h2>CAD Sources <span class="muted">(.sc / .json)</span></h2>';
     $body .= '<p class="note">Desktop first: click <strong>Download .sc</strong> to edit in SolidCraft Desktop, save, then upload the file here to commit it. Or open <strong>Web Editor</strong> on that row to load the same design in the browser.</p>';
     if (!$files) {
         $body .= '<p>No design files in this project.</p>';
@@ -265,47 +426,92 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         $body .= '<table><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody>';
         foreach ($files as $f) {
             $rel = $slug . '/' . $f['rel'];
-            $q = rawurlencode($rel);
+            $qq = rawurlencode($rel);
             $baseName = pathinfo($f['name'], PATHINFO_FILENAME);
             $scPath = cad_url('/sc/' . rawurlencode($slug) . '/' . rawurlencode($baseName) . '.sc');
             $editorOpen = cad_url('/editor/?open=' . rawurlencode($scPath));
-            $body .= '<tr><td>' . cad_h($f['rel']) . '</td><td>' . cad_h((string)$f['size']) . ' B</td><td class="actions">';
-            $body .= '<a class="btn" href="' . cad_h(cad_url('/download?kind=sc&path=' . $q)) . '">Download .sc</a>';
+            $body .= '<tr><td>' . cad_h($f['rel']) . '</td><td>' . cad_h(cad_human_size((int)$f['size'])) . '</td><td class="actions">';
+            $body .= '<a class="btn" href="' . cad_h(cad_url('/download?kind=sc&path=' . $qq)) . '">Download .sc</a>';
             $body .= '<a class="btn secondary" href="' . cad_h($editorOpen) . '" target="_blank" rel="noopener">Web Editor</a>';
             if (str_ends_with(strtolower($f['name']), '.json')) {
-                $body .= '<a class="quiet" href="' . cad_h(cad_url('/download?kind=design&path=' . $q)) . '">Download source</a>';
+                $body .= '<a class="quiet" href="' . cad_h(cad_url('/download?kind=design&path=' . $qq)) . '">Download source</a>';
             }
             $body .= '<form class="inline" method="post" action="' . cad_h(cad_url('/build')) . '">';
-            $body .= '<input type="hidden" name="csrf" value="' . cad_h(cad_csrf()) . '">';
+            $body .= '<input type="hidden" name="csrf" value="' . $csrf . '">';
             $body .= '<input type="hidden" name="path" value="' . cad_h($rel) . '">';
             $body .= '<button class="secondary" type="submit">Build &amp; Export</button></form>';
             $body .= '</td></tr>';
         }
         $body .= '</tbody></table>';
     }
-
-    $body .= '<h2>Upload a design</h2>';
+    $body .= '<h3>Upload CAD design</h3>';
     $body .= '<form class="card" method="post" action="' . cad_h(cad_url('/upload')) . '" enctype="multipart/form-data">';
-    $body .= '<input type="hidden" name="csrf" value="' . cad_h(cad_csrf()) . '">';
+    $body .= '<input type="hidden" name="csrf" value="' . $csrf . '">';
     $body .= '<input type="hidden" name="project" value="' . cad_h($slug) . '">';
     $body .= '<label>File (.json or .sc) <input type="file" name="design" accept=".json,.sc" required></label>';
     $body .= '<label>Commit message <input name="message" placeholder="Update from SolidCraft"></label>';
-    $body .= '<button type="submit">Upload and commit</button></form>';
+    $body .= '<button type="submit">Upload and commit</button></form></section>';
 
+    // ---- 2. Bambu Studio Print Files ----
+    $prints = cad_print_files($slug);
+    $body .= '<section class="panel" id="print-files"><h2>Bambu Studio Print Files <span class="muted">(.3mf)</span></h2>';
+    if (!$prints) {
+        $body .= '<p class="muted">No .3mf print files yet. Generate a multi-plate project below or upload one saved from Bambu Studio.</p>';
+    } else {
+        $body .= '<table><thead><tr><th>File</th><th>Size</th><th>Modified</th><th></th></tr></thead><tbody>';
+        foreach ($prints as $pf) {
+            $rel = $slug . '/print-files/' . $pf['name'];
+            $body .= '<tr><td>' . cad_h($pf['name']) . '</td><td>' . cad_h(cad_human_size((int)$pf['size'])) . '</td><td>' . cad_h(date('Y-m-d H:i', (int)$pf['mtime'])) . '</td><td class="actions">';
+            $body .= '<a class="btn" href="' . cad_h(cad_url('/download?kind=print&path=' . rawurlencode($rel))) . '">Download .3mf</a>';
+            $body .= '<form class="inline" method="post" action="' . cad_h(cad_url('/print-file/delete')) . '" onsubmit="return confirm(\'Delete this .3mf file?\');">';
+            $body .= '<input type="hidden" name="csrf" value="' . $csrf . '"><input type="hidden" name="project" value="' . cad_h($slug) . '"><input type="hidden" name="file" value="' . cad_h($pf['name']) . '">';
+            $body .= '<button class="danger" type="submit">Delete</button></form></td></tr>';
+        }
+        $body .= '</tbody></table>';
+    }
+    $body .= '<div class="grid-forms">';
+    $body .= '<div><h3>Generate Multi-Plate .3mf</h3>';
+    if (!$files) {
+        $body .= '<p class="muted">Add a CAD design first.</p>';
+    } else {
+        $body .= '<form class="card wide" method="post" action="' . cad_h(cad_url('/print-file/generate')) . '">';
+        $body .= '<input type="hidden" name="csrf" value="' . $csrf . '"><input type="hidden" name="project" value="' . cad_h($slug) . '">';
+        $body .= '<p class="muted">Each checked design goes on its own plate, in the order listed. Uses the Bambu Lab X2D / Generic ASA template profile. Missing or outdated STL exports are rebuilt automatically.</p>';
+        $body .= '<fieldset class="checks"><legend>Designs (one plate each)</legend>';
+        foreach ($files as $f) {
+            $bn = pathinfo($f['name'], PATHINFO_FILENAME);
+            $isTile = str_contains($bn, '-tile-');
+            $body .= '<label class="check"><input type="checkbox" name="designs[]" value="' . cad_h($f['rel']) . '"' . ($isTile ? ' checked' : '') . '> ' . cad_h($f['rel']) . ' <span class="muted">→ ' . cad_h(cad_plate_label($bn, $slug)) . '</span></label>';
+        }
+        $body .= '</fieldset>';
+        $body .= '<label>Output file name <input name="output" value="' . cad_h($slug . '-x2d-asa.3mf') . '" required></label>';
+        $body .= '<div><button type="submit">Generate Multi-Plate .3mf</button></div></form>';
+    }
+    $body .= '</div><div><h3>Upload .3mf</h3>';
+    $body .= '<form class="card wide" method="post" action="' . cad_h(cad_url('/print-file/upload')) . '" enctype="multipart/form-data">';
+    $body .= '<input type="hidden" name="csrf" value="' . $csrf . '"><input type="hidden" name="project" value="' . cad_h($slug) . '">';
+    $body .= '<label>Bambu Studio project (.3mf) <input type="file" name="print_file" accept=".3mf" required></label>';
+    $body .= '<label>Commit message <input name="message" placeholder="Add Bambu Studio project"></label>';
+    $body .= '<div><button type="submit">Upload and commit</button></div></form></div></div></section>';
+
+    // ---- 3. Generated Exports ----
     $exports = cad_list_exports($slug);
-    $body .= '<h2>Exports</h2>';
+    $body .= '<section class="panel" id="exports"><h2>Generated Exports <span class="muted">(.step, .stl, .sc, .measure.json, .pdf)</span></h2>';
     if (!$exports) {
         $body .= '<p class="muted">No exports yet. Use Build &amp; Export on a design.</p>';
     } else {
         $body .= '<ul class="files">';
         foreach ($exports as $ex) {
-            $body .= '<li><a href="' . cad_h(cad_url('/download?kind=export&path=' . rawurlencode($slug . '/' . $ex))) . '">' . cad_h($ex) . '</a></li>';
+            $full = CAD_EXPORTS . '/' . $slug . '/' . $ex;
+            $sz = is_file($full) ? ' <span class="muted">' . cad_h(cad_human_size((int)filesize($full))) . '</span>' : '';
+            $body .= '<li><a href="' . cad_h(cad_url('/download?kind=export&path=' . rawurlencode($slug . '/' . $ex))) . '">' . cad_h($ex) . '</a>' . $sz . '</li>';
         }
         $body .= '</ul>';
     }
+    $body .= '</section>';
 
     $body .= '<h2>History</h2>' . cad_log_table(cad_log($slug, 40));
-    cad_layout($slug, $body, $user, '/');
+    cad_layout($title, $body, $user, '/');
     exit;
 }
 
@@ -429,6 +635,320 @@ if (preg_match('#^/sc/([a-z0-9][a-z0-9_-]{0,62})/([A-Za-z0-9][A-Za-z0-9._-]{0,12
     exit;
 }
 
+// ---- project metadata ----
+if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/meta$#', $path, $m) && $method === 'POST') {
+    $slug = $m[1];
+    $back = '/project/' . rawurlencode($slug);
+    if (!cad_csrf_ok()) {
+        cad_flash('The form expired. Try again.', 'err');
+        cad_redirect($back);
+    }
+    $dir = cad_under(CAD_DESIGNS, $slug);
+    if ($dir === null || !is_dir($dir)) {
+        cad_flash('Project not found.', 'err');
+        cad_redirect('/');
+    }
+    $meta = cad_project_meta($slug);
+    $field = fn(string $k, int $max) => mb_substr(trim(str_replace("\r\n", "\n", (string)(is_string($_POST[$k] ?? null) ? $_POST[$k] : ''))), 0, $max);
+    $meta['title'] = $field('title', 160);
+    $meta['part_number'] = $field('part_number', 80);
+    $status = $field('status', 40);
+    $meta['status'] = in_array($status, CAD_PROJECT_STATUSES, true) ? $status : 'Draft';
+    $meta['printer'] = $field('printer', 80);
+    $meta['material'] = $field('material', 80);
+    $meta['description'] = $field('description', 4000);
+    $meta['tags'] = cad_parse_tags($field('tags', 600));
+    $meta['notes'] = $field('notes', 4000);
+    if (!cad_project_meta_write($slug, $meta)) {
+        cad_flash('Could not save project.json.', 'err');
+        cad_redirect($back);
+    }
+    [$msg, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/project.json'], 'Update project info for ' . $slug, $user), 'Saved project info for ' . $slug . '.');
+    cad_flash($msg, $kind);
+    cad_redirect($back);
+}
+
+// ---- photos ----
+if (preg_match('#^/photo/([a-z0-9][a-z0-9_-]{0,62})/([^/]+)$#', $path, $m)) {
+    $slug = $m[1];
+    $name = $m[2];
+    if (!cad_photo_name_ok($name)) {
+        http_response_code(404);
+        echo 'Not found';
+        exit;
+    }
+    $file = cad_under(CAD_DESIGNS, $slug . '/photos/' . $name);
+    $photoDir = realpath(CAD_DESIGNS . '/' . $slug . '/photos');
+    if ($file === null || !is_file($file) || $photoDir === false || dirname($file) !== $photoDir) {
+        http_response_code(404);
+        echo 'Not found';
+        exit;
+    }
+    $info = @getimagesize($file);
+    $mime = is_array($info) ? (string)($info['mime'] ?? '') : '';
+    if (!in_array($mime, ['image/jpeg', 'image/png', 'image/webp'], true)) {
+        http_response_code(404);
+        echo 'Not found';
+        exit;
+    }
+    header('Content-Type: ' . $mime);
+    header('Content-Length: ' . (string)filesize($file));
+    header('X-Content-Type-Options: nosniff');
+    header('Content-Disposition: inline; filename="' . str_replace(['"', '\\'], '', $name) . '"');
+    header('Cache-Control: private, max-age=300');
+    if ($method !== 'HEAD') {
+        readfile($file);
+    }
+    exit;
+}
+
+if ($path === '/photo/upload' && $method === 'POST') {
+    $slug = strtolower(trim((string)($_POST['project'] ?? '')));
+    $back = cad_slug_ok($slug) ? '/project/' . rawurlencode($slug) : '/';
+    if (!cad_csrf_ok()) {
+        cad_flash('The form expired. Try again.', 'err');
+        cad_redirect($back);
+    }
+    $dir = cad_slug_ok($slug) ? cad_under(CAD_DESIGNS, $slug) : null;
+    if ($dir === null || !is_dir($dir)) {
+        cad_flash('Project not found.', 'err');
+        cad_redirect('/');
+    }
+    $up = $_FILES['photo'] ?? null;
+    if (!is_array($up)) {
+        cad_flash('Upload failed.', 'err');
+        cad_redirect($back);
+    }
+    $err = (int)($up['error'] ?? UPLOAD_ERR_NO_FILE);
+    if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE || (int)($up['size'] ?? 0) > 15 * 1024 * 1024) {
+        cad_flash('Photos must be 15 MB or smaller.', 'err');
+        cad_redirect($back);
+    }
+    if ($err !== UPLOAD_ERR_OK) {
+        cad_flash('Upload failed.', 'err');
+        cad_redirect($back);
+    }
+    $tmp = (string)($up['tmp_name'] ?? '');
+    if (!is_uploaded_file($tmp) || filesize($tmp) > 15 * 1024 * 1024) {
+        cad_flash('Photos must be 15 MB or smaller.', 'err');
+        cad_redirect($back);
+    }
+    $orig = basename(str_replace('\\', '/', (string)($up['name'] ?? '')));
+    $ext = strtolower(pathinfo($orig, PATHINFO_EXTENSION));
+    $info = @getimagesize($tmp);
+    $mime = is_array($info) ? (string)($info['mime'] ?? '') : '';
+    $magic = (string)file_get_contents($tmp, false, null, 0, 12);
+    $magicOk = match ($mime) {
+        'image/jpeg' => str_starts_with($magic, "\xFF\xD8\xFF"),
+        'image/png' => str_starts_with($magic, "\x89PNG\r\n\x1a\n"),
+        'image/webp' => str_starts_with($magic, 'RIFF') && substr($magic, 8, 4) === 'WEBP',
+        default => false,
+    };
+    $extOk = match ($mime) {
+        'image/jpeg' => in_array($ext, ['jpg', 'jpeg'], true),
+        'image/png' => $ext === 'png',
+        'image/webp' => $ext === 'webp',
+        default => false,
+    };
+    if (!$magicOk || !$extOk) {
+        cad_flash('Only real .jpg, .png or .webp images are accepted.', 'err');
+        cad_redirect($back);
+    }
+    $stem = pathinfo($orig, PATHINFO_FILENAME);
+    $stem = preg_replace('/[^A-Za-z0-9._-]+/', '-', $stem) ?? '';
+    $stem = trim($stem, '.-_');
+    if ($stem === '') {
+        $stem = 'photo';
+    }
+    $stem = substr($stem, 0, 100);
+    $photosDir = $dir . '/photos';
+    if (!is_dir($photosDir) && !mkdir($photosDir, 0775, true) && !is_dir($photosDir)) {
+        cad_flash('Could not create the photos folder.', 'err');
+        cad_redirect($back);
+    }
+    $name = $stem . '.' . $ext;
+    $i = 2;
+    while (file_exists($photosDir . '/' . $name)) {
+        $name = $stem . '-' . $i . '.' . $ext;
+        $i++;
+    }
+    if (!cad_photo_name_ok($name) || !move_uploaded_file($tmp, $photosDir . '/' . $name)) {
+        cad_flash('Could not save the photo.', 'err');
+        cad_redirect($back);
+    }
+    @chmod($photosDir . '/' . $name, 0664);
+    $caption = mb_substr(trim((string)(is_string($_POST['caption'] ?? null) ? $_POST['caption'] : '')), 0, 300);
+    $meta = cad_project_meta($slug);
+    $meta['photos'] = array_values(array_filter($meta['photos'], fn($p) => $p['file'] !== $name));
+    $meta['photos'][] = ['file' => $name, 'caption' => $caption];
+    cad_project_meta_write($slug, $meta);
+    [$msg, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/photos/' . $name, $slug . '/project.json'], 'Add photo ' . $name . ' to ' . $slug, $user), 'Uploaded photo ' . $name . '.');
+    cad_flash($msg, $kind);
+    cad_redirect($back . '#photos');
+}
+
+if ($path === '/photo/delete' && $method === 'POST') {
+    $slug = strtolower(trim((string)($_POST['project'] ?? '')));
+    $back = cad_slug_ok($slug) ? '/project/' . rawurlencode($slug) : '/';
+    if (!cad_csrf_ok()) {
+        cad_flash('The form expired. Try again.', 'err');
+        cad_redirect($back);
+    }
+    $name = (string)($_POST['file'] ?? '');
+    $file = (cad_slug_ok($slug) && cad_photo_name_ok($name)) ? cad_under(CAD_DESIGNS, $slug . '/photos/' . $name) : null;
+    if ($file === null || !is_file($file)) {
+        cad_flash('Photo not found.', 'err');
+        cad_redirect($back);
+    }
+    if (!@unlink($file)) {
+        cad_flash('Could not delete the photo.', 'err');
+        cad_redirect($back);
+    }
+    $meta = cad_project_meta($slug);
+    $meta['photos'] = array_values(array_filter($meta['photos'], fn($p) => $p['file'] !== $name));
+    cad_project_meta_write($slug, $meta);
+    [$msg, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/photos/' . $name, $slug . '/project.json'], 'Delete photo ' . $name . ' from ' . $slug, $user), 'Deleted photo ' . $name . '.');
+    cad_flash($msg, $kind);
+    cad_redirect($back . '#photos');
+}
+
+// ---- Bambu Studio print files (.3mf) ----
+if ($path === '/print-file/upload' && $method === 'POST') {
+    $slug = strtolower(trim((string)($_POST['project'] ?? '')));
+    $back = cad_slug_ok($slug) ? '/project/' . rawurlencode($slug) : '/';
+    if (!cad_csrf_ok()) {
+        cad_flash('The form expired. Try again.', 'err');
+        cad_redirect($back);
+    }
+    $dir = cad_slug_ok($slug) ? cad_under(CAD_DESIGNS, $slug) : null;
+    if ($dir === null || !is_dir($dir)) {
+        cad_flash('Project not found.', 'err');
+        cad_redirect('/');
+    }
+    $up = $_FILES['print_file'] ?? null;
+    if (!is_array($up) || (int)($up['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK || !is_uploaded_file((string)($up['tmp_name'] ?? ''))) {
+        cad_flash('Upload failed.', 'err');
+        cad_redirect($back);
+    }
+    $orig = basename(str_replace('\\', '/', (string)($up['name'] ?? '')));
+    $orig = preg_replace('/[^A-Za-z0-9._-]+/', '-', $orig) ?? '';
+    if (!cad_3mf_name_ok($orig)) {
+        cad_flash('Only simple .3mf file names are accepted.', 'err');
+        cad_redirect($back);
+    }
+    $tmp = (string)$up['tmp_name'];
+    if ((string)file_get_contents($tmp, false, null, 0, 2) !== 'PK') {
+        cad_flash('That file is not a .3mf archive.', 'err');
+        cad_redirect($back);
+    }
+    try {
+        $entries = cad_zip_read($tmp);
+        if (!isset($entries['3D/3dmodel.model'])) {
+            throw new RuntimeException('no 3D model');
+        }
+    } catch (Throwable $e) {
+        cad_flash('That .3mf file is not a valid 3MF package.', 'err');
+        cad_redirect($back);
+    }
+    $pdir = $dir . '/print-files';
+    if (!is_dir($pdir) && !mkdir($pdir, 0775, true) && !is_dir($pdir)) {
+        cad_flash('Could not create the print-files folder.', 'err');
+        cad_redirect($back);
+    }
+    if (!move_uploaded_file($tmp, $pdir . '/' . $orig)) {
+        cad_flash('Could not save the upload.', 'err');
+        cad_redirect($back);
+    }
+    @chmod($pdir . '/' . $orig, 0664);
+    $message = trim((string)($_POST['message'] ?? ''));
+    if ($message === '') {
+        $message = 'Upload print file ' . $slug . '/print-files/' . $orig;
+    }
+    [$msg, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/print-files/' . $orig], $message, $user), 'Uploaded and committed ' . $orig . '.');
+    cad_flash($msg, $kind);
+    cad_redirect($back . '#print-files');
+}
+
+if ($path === '/print-file/delete' && $method === 'POST') {
+    $slug = strtolower(trim((string)($_POST['project'] ?? '')));
+    $back = cad_slug_ok($slug) ? '/project/' . rawurlencode($slug) : '/';
+    if (!cad_csrf_ok()) {
+        cad_flash('The form expired. Try again.', 'err');
+        cad_redirect($back);
+    }
+    $name = (string)($_POST['file'] ?? '');
+    $file = (cad_slug_ok($slug) && cad_3mf_name_ok($name)) ? cad_under(CAD_DESIGNS, $slug . '/print-files/' . $name) : null;
+    if ($file === null || !is_file($file)) {
+        cad_flash('Print file not found.', 'err');
+        cad_redirect($back);
+    }
+    if (!@unlink($file)) {
+        cad_flash('Could not delete the print file.', 'err');
+        cad_redirect($back);
+    }
+    [$msg, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/print-files/' . $name], 'Delete print file ' . $name . ' from ' . $slug, $user), 'Deleted ' . $name . '.');
+    cad_flash($msg, $kind);
+    cad_redirect($back . '#print-files');
+}
+
+if ($path === '/print-file/generate' && $method === 'POST') {
+    $slug = strtolower(trim((string)($_POST['project'] ?? '')));
+    $back = cad_slug_ok($slug) ? '/project/' . rawurlencode($slug) : '/';
+    if (!cad_csrf_ok()) {
+        cad_flash('The form expired. Try again.', 'err');
+        cad_redirect($back);
+    }
+    $dir = cad_slug_ok($slug) ? cad_under(CAD_DESIGNS, $slug) : null;
+    if ($dir === null || !is_dir($dir)) {
+        cad_flash('Project not found.', 'err');
+        cad_redirect('/');
+    }
+    $known = [];
+    foreach (cad_design_files($slug) as $f) {
+        $known[$f['rel']] = true;
+    }
+    $picked = $_POST['designs'] ?? [];
+    $designs = [];
+    if (is_array($picked)) {
+        // Keep the project listing order so plates follow the table order.
+        foreach (array_keys($known) as $rel) {
+            if (in_array($rel, $picked, true)) {
+                $designs[] = ['rel' => $slug . '/' . $rel];
+            }
+        }
+    }
+    if (!$designs) {
+        cad_flash('Select at least one design to put on a plate.', 'err');
+        cad_redirect($back . '#print-files');
+    }
+    $output = trim((string)($_POST['output'] ?? ''));
+    if ($output === '') {
+        $output = $slug . '-x2d-asa.3mf';
+    }
+    if (!preg_match('/\.3mf$/i', $output)) {
+        $output .= '.3mf';
+    }
+    if (!cad_3mf_name_ok($output)) {
+        cad_flash('Output name must be a simple .3mf file name.', 'err');
+        cad_redirect($back . '#print-files');
+    }
+    @set_time_limit(0);
+    $dest = $dir . '/print-files/' . $output;
+    $res = cad_build_multiplate_3mf($slug, $designs, $dest);
+    if (!$res['ok']) {
+        cad_flash('Could not generate the .3mf: ' . ($res['error'] ?? 'unknown error'), 'err');
+        cad_redirect($back . '#print-files');
+    }
+    $n = count($res['parts']);
+    $ok = 'Generated ' . $output . ' with ' . $n . ' plate' . ($n === 1 ? '' : 's') . '.';
+    if (!empty($res['warnings'])) {
+        $ok .= ' Note: ' . implode(' ', $res['warnings']);
+    }
+    [$msg, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/print-files/' . $output], 'Generate multi-plate ' . $output . ' (' . $n . ' plates)', $user), $ok);
+    cad_flash($msg, $kind);
+    cad_redirect($back . '#print-files');
+}
+
 if ($path === '/download') {
     $kind = (string)($_GET['kind'] ?? '');
     $rel = (string)($_GET['path'] ?? '');
@@ -446,6 +966,17 @@ if ($path === '/download') {
     if ($kind === 'design') {
         $file = cad_under(CAD_DESIGNS, $rel);
         if ($file === null || !is_file($file) || !preg_match('/\.(json|sc)$/i', $file)) {
+            http_response_code(404);
+            echo 'Not found';
+            exit;
+        }
+        cad_send_file($file, basename($file), true);
+        exit;
+    }
+    if ($kind === 'print') {
+        $parts = explode('/', str_replace('\\', '/', $rel));
+        $file = cad_under(CAD_DESIGNS, $rel);
+        if (count($parts) !== 3 || $parts[1] !== 'print-files' || !cad_slug_ok($parts[0]) || !cad_3mf_name_ok($parts[2]) || $file === null || !is_file($file)) {
             http_response_code(404);
             echo 'Not found';
             exit;

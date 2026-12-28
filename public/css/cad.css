@@ -30,3 +30,16 @@ th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e2e4e8; verti
 .files { background: #fff; padding: 10px 28px; }
 .ver { position: fixed; right: 10px; bottom: 8px; color: #6b7280; font-size: 12px; }
 a { color: #c8102e; }
+
+button.secondary, .btn.secondary { background: #2b2f36; color: #fff; }
+nav a.btn.secondary { border-bottom: 0; padding: 7px 12px; }
+a.quiet { color: #4b5563; font-size: 0.95rem; }
+.actions .btn { white-space: nowrap; }
+@media (max-width: 720px) {
+    .top-inner { align-items: flex-start; flex-direction: column; }
+    .actions { align-items: flex-start; }
+    table, thead, tbody, th, td, tr { display: block; }
+    th { display: none; }
+    td { border-bottom: 0; }
+    tr { border-bottom: 1px solid #e2e4e8; padding: 6px 0; }
+}

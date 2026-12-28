@@ -40,7 +40,7 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
             echo '<a' . $cls . ' href="' . cad_h(cad_url($href)) . '">' . cad_h($label) . '</a>';
         }
         $ed = ($current === '/editor') ? ' class="current"' : '';
-        echo '<a' . $ed . ' href="' . cad_h(cad_url('/editor/')) . '" target="_blank" rel="noopener">Open in SolidCraft</a>';
+        echo '<a class="btn secondary"' . ($current === '/editor' ? ' aria-current="page"' : '') . ' href="' . cad_h(cad_url('/editor/')) . '" target="_blank" rel="noopener">Open in Web Editor</a>';
         if (($user['via'] ?? '') === 'fcms') {
             echo '<a class="btn-back" href="/dashboard.php">Back to FCMS</a>';
         } else {
@@ -165,9 +165,9 @@ $user = cad_require_user();
 if ($path === '/' || $path === '/projects') {
     $projects = cad_projects();
     $body = '<h1>Projects</h1>';
-    $body .= '<p class="muted">Designs are stored as Git revisions under the CAD workspace. Download a file, edit it in SolidCraft, then upload the result to commit it.</p>';
+    $body .= '<p class="note">Desktop first: open a project and click <strong>Download .sc</strong> to edit in SolidCraft Desktop, save, then upload the file here to commit it. Or use <strong>Web Editor</strong> in the browser.</p>';
     $body .= '<p><a class="btn" href="' . cad_h(cad_url('/new')) . '">New design</a> ';
-    $body .= '<a class="btn secondary" href="' . cad_h(cad_url('/editor/')) . '" target="_blank" rel="noopener">Open in SolidCraft</a></p>';
+    $body .= '<a class="btn secondary" href="' . cad_h(cad_url('/editor/')) . '" target="_blank" rel="noopener">Open in Web Editor</a></p>';
     if (!$projects) {
         $body .= '<p>No projects yet.</p>';
     } else {
@@ -257,8 +257,8 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     $files = cad_design_files($slug);
     $body = '<p><a href="' . cad_h(cad_url('/')) . '">Projects</a></p>';
     $body .= '<h1>' . cad_h($slug) . '</h1>';
-    $body .= '<p><a class="btn secondary" href="' . cad_h(cad_url('/editor/')) . '" target="_blank" rel="noopener">Open in SolidCraft</a></p>';
-    $body .= '<p class="note">Round trip: download the .json or .sc file, open it in SolidCraft (File), save or export it, then upload it here. The upload is committed under your name.</p>';
+    $body .= '<p><a class="btn secondary" href="' . cad_h(cad_url('/editor/')) . '" target="_blank" rel="noopener">Open in Web Editor</a></p>';
+    $body .= '<p class="note">Desktop first: click <strong>Download .sc</strong> to edit in SolidCraft Desktop, save, then upload the file here to commit it. Or open <strong>Web Editor</strong> on that row to load the same design in the browser.</p>';
     if (!$files) {
         $body .= '<p>No design files in this project.</p>';
     } else {
@@ -266,12 +266,19 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         foreach ($files as $f) {
             $rel = $slug . '/' . $f['rel'];
             $q = rawurlencode($rel);
+            $baseName = pathinfo($f['name'], PATHINFO_FILENAME);
+            $scPath = cad_url('/sc/' . rawurlencode($slug) . '/' . rawurlencode($baseName) . '.sc');
+            $editorOpen = cad_url('/editor/?open=' . rawurlencode($scPath));
             $body .= '<tr><td>' . cad_h($f['rel']) . '</td><td>' . cad_h((string)$f['size']) . ' B</td><td class="actions">';
-            $body .= '<a href="' . cad_h(cad_url('/download?kind=design&path=' . $q)) . '">Download</a>';
+            $body .= '<a class="btn" href="' . cad_h(cad_url('/download?kind=sc&path=' . $q)) . '">Download .sc</a>';
+            $body .= '<a class="btn secondary" href="' . cad_h($editorOpen) . '" target="_blank" rel="noopener">Web Editor</a>';
+            if (str_ends_with(strtolower($f['name']), '.json')) {
+                $body .= '<a class="quiet" href="' . cad_h(cad_url('/download?kind=design&path=' . $q)) . '">Download source</a>';
+            }
             $body .= '<form class="inline" method="post" action="' . cad_h(cad_url('/build')) . '">';
             $body .= '<input type="hidden" name="csrf" value="' . cad_h(cad_csrf()) . '">';
             $body .= '<input type="hidden" name="path" value="' . cad_h($rel) . '">';
-            $body .= '<button type="submit">Build &amp; Export</button></form>';
+            $body .= '<button class="secondary" type="submit">Build &amp; Export</button></form>';
             $body .= '</td></tr>';
         }
         $body .= '</tbody></table>';
@@ -403,9 +410,39 @@ if ($path === '/build' && $method === 'POST') {
     cad_redirect('/project/' . rawurlencode($slug));
 }
 
+
+// Inline .sc for the web editor ?open= path. Same-origin, signed-in only.
+if (preg_match('#^/sc/([a-z0-9][a-z0-9_-]{0,62})/([A-Za-z0-9][A-Za-z0-9._-]{0,120})\.sc$#', $path, $m)) {
+    $rel = cad_find_design_by_base($m[1], $m[2]);
+    if ($rel === null) {
+        http_response_code(404);
+        echo 'Not found';
+        exit;
+    }
+    $sc = cad_resolve_sc($rel);
+    if (!$sc['ok']) {
+        http_response_code(500);
+        echo cad_h($sc['error'] ?? 'Could not prepare the design.');
+        exit;
+    }
+    cad_send_sc($sc['path'], $sc['name'], false);
+    exit;
+}
+
 if ($path === '/download') {
     $kind = (string)($_GET['kind'] ?? '');
     $rel = (string)($_GET['path'] ?? '');
+    if ($kind === 'sc') {
+        $sc = cad_resolve_sc($rel);
+        if (!$sc['ok']) {
+            http_response_code(404);
+            echo cad_h($sc['error'] ?? 'Not found');
+            exit;
+        }
+        $inline = isset($_GET['inline']) && (string)$_GET['inline'] === '1';
+        cad_send_sc($sc['path'], $sc['name'], !$inline);
+        exit;
+    }
     if ($kind === 'design') {
         $file = cad_under(CAD_DESIGNS, $rel);
         if ($file === null || !is_file($file) || !preg_match('/\.(json|sc)$/i', $file)) {

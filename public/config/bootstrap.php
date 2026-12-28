@@ -462,3 +462,80 @@ function cad_send_file(string $path, string $downloadName, bool $attachment): vo
     }
     readfile($path);
 }
+
+/**
+ * Resolve a design path to a .sc file.
+ * A .sc source is served as-is. A .json source uses the cached export
+ * exports/<slug>/<base>/<base>.sc when it is at least as new as the source;
+ * otherwise solidcraft-cli run --save regenerates it.
+ *
+ * @return array{ok:bool, path?:string, name?:string, error?:string}
+ */
+function cad_resolve_sc(string $rel): array {
+    $src = cad_under(CAD_DESIGNS, $rel);
+    if ($src === null || !is_file($src) || !preg_match('/\.(json|sc)$/i', $src)) {
+        return ['ok' => false, 'error' => 'Design file was not found.'];
+    }
+    $baseName = pathinfo($src, PATHINFO_FILENAME);
+    if (str_ends_with(strtolower($src), '.sc')) {
+        return ['ok' => true, 'path' => $src, 'name' => $baseName . '.sc'];
+    }
+    $parts = explode('/', str_replace('\\', '/', $rel));
+    $slug = $parts[0] ?? '';
+    if (!cad_slug_ok($slug)) {
+        return ['ok' => false, 'error' => 'Project name is not valid.'];
+    }
+    $outDir = CAD_EXPORTS . '/' . $slug . '/' . $baseName;
+    $sc = $outDir . '/' . $baseName . '.sc';
+    $fresh = is_file($sc) && filemtime($sc) >= filemtime($src);
+    if (!$fresh) {
+        if (!is_dir($outDir) && !mkdir($outDir, 0775, true) && !is_dir($outDir)) {
+            return ['ok' => false, 'error' => 'Could not create the export folder.'];
+        }
+        $run = cad_proc([CAD_CLI, 'run', $src, '--save', $sc], $outDir, 180);
+        if ($run['code'] !== 0 || !is_file($sc)) {
+            $msg = trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']);
+            return ['ok' => false, 'error' => 'Could not build the .sc file.' . ($msg !== '' ? ' ' . $msg : '')];
+        }
+    }
+    return ['ok' => true, 'path' => $sc, 'name' => $baseName . '.sc'];
+}
+
+function cad_send_sc(string $path, string $downloadName, bool $attachment): void {
+    if (!is_file($path) || !is_readable($path)) {
+        http_response_code(404);
+        echo 'Not found';
+        return;
+    }
+    header('Content-Type: application/x-solidcraft');
+    header('Content-Length: ' . (string)filesize($path));
+    header('X-Content-Type-Options: nosniff');
+    $safe = str_replace(['"', '\\', "\r", "\n"], '', $downloadName);
+    $disp = $attachment ? 'attachment' : 'inline';
+    header('Content-Disposition: ' . $disp . '; filename="' . $safe . '"');
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'HEAD') {
+        readfile($path);
+    }
+}
+
+/** Find a design in a project whose basename matches <name>. Prefers a .sc source. */
+function cad_find_design_by_base(string $slug, string $base): ?string {
+    if (!cad_slug_ok($slug) || !preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/', $base)) {
+        return null;
+    }
+    $sc = null;
+    $json = null;
+    foreach (cad_design_files($slug) as $f) {
+        $bn = pathinfo($f['name'], PATHINFO_FILENAME);
+        if ($bn !== $base) {
+            continue;
+        }
+        $rel = $slug . '/' . $f['rel'];
+        if (str_ends_with(strtolower($f['name']), '.sc')) {
+            $sc = $rel;
+        } elseif (str_ends_with(strtolower($f['name']), '.json')) {
+            $json = $rel;
+        }
+    }
+    return $sc ?? $json;
+}

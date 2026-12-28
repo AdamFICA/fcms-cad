@@ -20,7 +20,7 @@ if ($path !== '/' && str_ends_with($path, '/') && $path !== '/editor/') {
     $path = rtrim($path, '/') ?: '/';
 }
 
-function cad_layout(string $title, string $body, ?array $user, string $current = ''): void {
+function cad_layout(string $title, string $body, ?array $user, string $current = '', ?string $editorHref = null): void {
     $ver = cad_version();
     $nav = [
         '/' => 'Projects',
@@ -39,8 +39,10 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
             $cls = ($current === $href) ? ' class="current"' : '';
             echo '<a' . $cls . ' href="' . cad_h(cad_url($href)) . '">' . cad_h($label) . '</a>';
         }
-        $ed = ($current === '/editor') ? ' class="current"' : '';
-        echo '<a class="btn secondary"' . ($current === '/editor' ? ' aria-current="page"' : '') . ' href="' . cad_h(cad_url('/editor/')) . '" target="_blank" rel="noopener">Open in Web Editor</a>';
+        // Only project pages pass an editor link (the project's assembly or primary design).
+        if ($editorHref !== null && $editorHref !== '') {
+            echo '<a class="btn secondary" href="' . cad_h($editorHref) . '" target="_blank" rel="noopener" title="Open this project in the SolidCraft Web Editor">Open in Web Editor</a>';
+        }
         if (($user['via'] ?? '') === 'fcms') {
             echo '<a class="btn-back" href="/dashboard.php">Back to FCMS</a>';
         } else {
@@ -60,6 +62,45 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
     echo '</main>';
     echo '<footer class="ver">SolidCraft CAD ' . cad_h($ver) . '</footer>';
     echo '</body></html>';
+}
+
+/**
+ * The design a project's "Open in Web Editor" nav button loads, from cad_design_files($slug).
+ * Priority: a file whose name contains "assembly" (preferring .sc over .json), then one whose
+ * name contains "base" or "master" (preferring .sc), then the first design file.
+ * Returns null when the project has no .sc/.json design files.
+ *
+ * @return array{rel:string, name:string, size:int, mtime:int}|null
+ */
+function cad_project_editor_file(string $slug): ?array {
+    $files = cad_design_files($slug);
+    if (!$files) {
+        return null;
+    }
+    $preferSc = static function (array $cands): ?array {
+        foreach ($cands as $f) {
+            if (str_ends_with(strtolower($f['name']), '.sc')) {
+                return $f;
+            }
+        }
+        return $cands[0] ?? null;
+    };
+    $assembly = array_values(array_filter($files, fn($f) => stripos($f['name'], 'assembly') !== false));
+    if ($assembly) {
+        return $preferSc($assembly);
+    }
+    $base = array_values(array_filter($files, fn($f) => stripos($f['name'], 'base') !== false || stripos($f['name'], 'master') !== false));
+    if ($base) {
+        return $preferSc($base);
+    }
+    return $files[0];
+}
+
+/** Web Editor URL that opens the given project design (same ?open= form as the per-file links). */
+function cad_editor_open_url(string $slug, array $file): string {
+    $baseName = pathinfo($file['name'], PATHINFO_FILENAME);
+    $scPath = cad_url('/sc/' . rawurlencode($slug) . '/' . rawurlencode($baseName) . '.sc');
+    return cad_url('/editor/?open=' . rawurlencode($scPath));
 }
 
 function cad_redirect(string $to): void {
@@ -186,9 +227,8 @@ if ($path === '/' || $path === '/projects') {
     }
     ksort($allTags);
     $body = '<h1>Projects</h1>';
-    $body .= '<p class="note">Desktop first: open a project and click <strong>Download .sc</strong> to edit in SolidCraft Desktop, save, then upload the file here to commit it. Or use <strong>Web Editor</strong> in the browser.</p>';
-    $body .= '<p><a class="btn" href="' . cad_h(cad_url('/new')) . '">New design</a> ';
-    $body .= '<a class="btn secondary" href="' . cad_h(cad_url('/editor/')) . '" target="_blank" rel="noopener">Open in Web Editor</a></p>';
+    $body .= '<p class="note">Desktop first: open a project and click <strong>Download .sc</strong> to edit in SolidCraft Desktop, save, then upload the file here to commit it. Or open a project and use <strong>Open in Web Editor</strong> to load its design in the browser.</p>';
+    $body .= '<p><a class="btn" href="' . cad_h(cad_url('/new')) . '">New design</a></p>';
 
     $body .= '<form class="filters" method="get" action="' . cad_h(cad_url('/')) . '">';
     $body .= '<input type="search" name="q" value="' . cad_h($q) . '" placeholder="Search title, part number, tags, description, creator" aria-label="Search projects">';
@@ -537,7 +577,9 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         $body .= cad_3mf_dialog($slug, $files, $prints, cad_csrf());
     }
     $body .= '<h2>History</h2>' . cad_log_table(cad_log($slug, 40));
-    cad_layout($title, $body, $user, '/');
+    $editorFile = cad_project_editor_file($slug);
+    $editorHref = $editorFile !== null ? cad_editor_open_url($slug, $editorFile) : null;
+    cad_layout($title, $body, $user, '/', $editorHref);
     exit;
 }
 

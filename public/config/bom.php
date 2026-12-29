@@ -367,7 +367,7 @@ JS;
 // ---------------------------------------------------------------------------
 // File-based Bill of Materials: designs/<slug>/bom.json (preferred) or BOM.md.
 // Generic for any project. bom.json: { "items": [ { qty, part|name, spec, used_for|usage,
-// group, part_number, links: [ {label, url} ] | [ "https://..." ], pack_price } ], notes: [] }
+// group, part_number, links: [ {vendor, url, pack, price, note} ] | [ {label, url} ] | [ "https://..." ], pack_price } ], notes: [] }
 // or a plain list of items. BOM.md: the first Markdown pipe table, columns matched by header.
 // ---------------------------------------------------------------------------
 
@@ -415,19 +415,26 @@ function cad_bom_file_item(array $row): ?array {
     $links = [];
     if (isset($row['links']) && is_array($row['links'])) {
         foreach ($row['links'] as $ln) {
+            $detail = [];
             if (is_string($ln)) {
                 $url = trim($ln);
                 $label = '';
             } elseif (is_array($ln) && isset($ln['url']) && is_scalar($ln['url'])) {
                 $url = trim((string)$ln['url']);
-                $label = isset($ln['label']) && is_scalar($ln['label']) ? trim((string)$ln['label']) : '';
+                $lf = fn(string $k) => isset($ln[$k]) && is_scalar($ln[$k]) ? trim((string)$ln[$k]) : '';
+                $label = $lf('label') !== '' ? $lf('label') : $lf('vendor');
+                foreach (['pack', 'price', 'note'] as $lk) {
+                    if ($lf($lk) !== '') {
+                        $detail[$lk] = $lf($lk);
+                    }
+                }
             } else {
                 continue;
             }
             if (!cad_bom_url_ok($url)) {
                 continue;
             }
-            $links[] = ['label' => $label !== '' ? mb_substr($label, 0, 40) : (string)parse_url($url, PHP_URL_HOST), 'url' => $url];
+            $links[] = ['label' => $label !== '' ? mb_substr($label, 0, 40) : (string)parse_url($url, PHP_URL_HOST), 'url' => $url] + $detail;
         }
     }
     foreach (['mcmaster' => CAD_BOM_MCMASTER, 'amazon' => CAD_BOM_AMAZON] as $k => $vendor) {
@@ -543,13 +550,16 @@ function cad_bom_parse_md(string $text): ?array {
                     [$t, $ls] = cad_bom_md_cell($cells[$j] ?? '');
                     if (preg_match('/qty|quantity/', $h)) {
                         $row['qty'] = $t;
-                    } elseif (preg_match('/link|buy|supplier/', $h) && !preg_match('/pack|price/', $h)) {
+                    } elseif (preg_match('/links?\s*(&|and|\/|\+)\s*(pack|price)/', $h)) {
+                        $row['links'] = array_merge($row['links'], $ls);
+                    } elseif (preg_match('/link|buy|supplier|^amazon|^mc-?master|^vendor/', $h) && !preg_match('/pack|price/', $h)) {
                         $row['links'] = array_merge($row['links'], $ls);
                         if (!$ls && $t !== '' && !preg_match('/^(—|-|n\/a)$/iu', $t)) {
                             $row['link_note'] = $t;
                         }
                     } elseif (preg_match('/pack|price/', $h)) {
-                        $row['pack_price'] = $t;
+                        $row['pack_price'] = trim((string)preg_replace('/\s*<br\s*\/?>\s*/i', '; ', $t));
+                        $row['_md_prices'] = $t;
                         $row['links'] = array_merge($row['links'], $ls);
                     } elseif (preg_match('/spec/', $h)) {
                         $row['spec'] = $t;
@@ -564,6 +574,27 @@ function cad_bom_parse_md(string $text): ?array {
                     }
                 }
                 if ($row['part'] !== '') {
+                    if (isset($row['_md_prices'])) {
+                        $segments = preg_split('/<br\s*\/?>/i', $row['_md_prices']) ?: [];
+                        unset($row['_md_prices']);
+                        foreach ($segments as $seg) {
+                            if (preg_match('/^\s*([^:]{1,40}):\s*(.+?)\s*$/', $seg, $sm)) {
+                                foreach ($row['links'] as $li => $link) {
+                                    if (strcasecmp($link['label'], trim($sm[1])) === 0 && !isset($link['pack'])) {
+                                        $val = $sm[2];
+                                        if (preg_match('/^(.*?),(?:\s*)(\$[0-9][0-9.,]*)(?:\s*\((.*)\))?$/', $val, $vm)) {
+                                            $row['links'][$li]['pack'] = trim($vm[1]);
+                                            $row['links'][$li]['price'] = $vm[2];
+                                            if (!empty($vm[3])) {
+                                                $row['links'][$li]['note'] = trim($vm[3]);
+                                            }
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if ($row['qty'] === '') {
                         $row['qty'] = '1';
                     }
@@ -702,7 +733,21 @@ function cad_bom_file_section(array $bom, string $downloadUrl = '', string $cont
             $h .= $item['link_note'] !== '' ? '<span class="muted">' . cad_h($item['link_note']) . '</span>' : ($item['part_number'] === '' ? '<span class="muted">&mdash;</span>' : '');
         }
         $h .= '</td>';
-        $h .= '<td data-label="Pack / Price">' . ($item['pack_price'] !== '' ? cad_h($item['pack_price']) : '<span class="muted">&mdash;</span>') . '</td></tr>';
+        $h .= '<td data-label="Pack / Price">';
+        $offers = array_filter($item['links'], fn($ln) => !empty($ln['pack']) || !empty($ln['price']) || !empty($ln['note']));
+        if ($offers) {
+            foreach ($offers as $ln) {
+                $vals = array_filter([$ln['pack'] ?? '', $ln['price'] ?? ''], fn($v) => $v !== '');
+                $h .= '<div><strong>' . cad_h($ln['label']) . ':</strong> ' . cad_h(implode(', ', $vals));
+                if (!empty($ln['note'])) {
+                    $h .= '<div class="muted small">' . cad_h($ln['note']) . '</div>';
+                }
+                $h .= '</div>';
+            }
+        } else {
+            $h .= $item['pack_price'] !== '' ? cad_h($item['pack_price']) : '<span class="muted">&mdash;</span>';
+        }
+        $h .= '</td></tr>';
     }
     $h .= '</tbody></table></div>';
     if (!empty($bom['notes'])) {

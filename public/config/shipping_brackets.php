@@ -14,7 +14,7 @@ function cad_bracket_measured(): array {
         'HSK-100A' => [
             'pocket_diameter' => 101.0, 'lip_diameter' => 87.0, 'outer_diameter' => 116.0,
             'pocket_height' => 29.0, 'lip_thickness' => 6.0, 'boss_offset' => 1.0,
-            'label' => 'HSK100', 'label_depth' => 0.6,
+            'label' => 'HSK-100A', 'label_depth' => 0.6,
         ],
         'HSK-63F' => [
             'pocket_diameter' => 64.0, 'lip_diameter' => 54.0, 'outer_diameter' => 79.0,
@@ -24,7 +24,7 @@ function cad_bracket_measured(): array {
         'CAT40' => [
             'pocket_diameter' => 64.0, 'lip_diameter' => 54.0, 'outer_diameter' => 79.0,
             'pocket_height' => 16.0, 'lip_thickness' => 4.0, 'boss_offset' => 0.0,
-            'label' => 'CAT40', 'label_depth' => 0.5,
+            'label' => 'CAT-40', 'label_depth' => 0.5,
         ],
     ];
 }
@@ -136,7 +136,13 @@ function cad_bracket_label_for(string $id): string {
     if ($s === 'Custom') {
         return 'CUSTOM';
     }
-    return strtoupper($s);
+    // Consistent family-hyphen-size labels, including each half of SK/ISO presets.
+    $parts = explode('/', strtoupper($s));
+    foreach ($parts as &$part) {
+        $part = preg_replace('/^(BT|CAT|HSK|ISO|SK)-?(\d)/', '$1-$2', $part) ?? $part;
+    }
+    unset($part);
+    return implode('/', $parts);
 }
 
 /** Pallet screw presets. The default reproduces the measured Ø6.0 mm hole and Ø12 mm 90° countersink. */
@@ -767,7 +773,7 @@ function cad_bracket_page(array $user): void {
         $sel = $p['id'] === $spec['preset'] ? ' selected' : '';
         $hide = $p['family'] === $spec['family'] ? '' : ' hidden';
         $h .= '<button type="button" class="preset-btn' . $sel . '" data-preset="' . cad_h($p['id']) . '" data-family="' . cad_h($p['family']) . '"' . $hide . '>'
-            . '<strong>' . cad_h($p['id']) . '</strong><span>Flange Ø' . cad_h(cad_bracket_fmt((float)$p['flange_od'])) . ' mm</span></button>';
+            . '<strong>' . cad_h($p['id'] === 'Custom' ? $p['id'] : cad_bracket_label_for($p['id'])) . '</strong><span>Flange Ø' . cad_h(cad_bracket_fmt((float)$p['flange_od'])) . ' mm</span></button>';
     }
     $h .= '</div></section>';
 
@@ -835,7 +841,7 @@ function cad_bracket_page(array $user): void {
     $h .= '<div class="bracket-side-col"><section class="panel"><h2>Preview</h2><div id="bracket-svg"></div><p class="small muted">Top view (left) and section through the ring (right). Updates as you change the taper or dimensions.</p></section>';
     $h .= '<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="spec-table"><tbody>';
     $rows = [
-        ['Tooling', cad_h($spec['preset'])],
+        ['Tooling', cad_h($spec['preset'] === 'Custom' ? $spec['preset'] : cad_bracket_label_for($spec['preset']))],
         ['Standard', cad_h($spec['standard'])],
         ['Nominal flange OD', $f('flange_od') . ' mm'],
         ['Nominal flange thickness', $spec['flange_thickness'] !== null ? cad_h(cad_bracket_fmt((float)$spec['flange_thickness'])) . ' mm' : '—'],
@@ -855,6 +861,7 @@ function cad_bracket_page(array $user): void {
     $data = ['presets' => [], 'screws' => []];
     foreach ($presets as $p) {
         $data['presets'][$p['id']] = [
+            'display_name' => $p['id'] === 'Custom' ? $p['id'] : cad_bracket_label_for($p['id']),
             'family' => $p['family'],
             'standard' => $p['standard'],
             'flange_thickness' => $p['flange_thickness'],
@@ -1029,7 +1036,7 @@ function cad_bracket_page_js(): string {
 
     var p = DATA.presets[presetInput.value] || {};
     var rows = [
-      ['Tooling', presetInput.value],
+      ['Tooling', p.display_name || presetInput.value],
       ['Standard', p.standard || ''],
       ['Nominal flange OD', fmt(flange) + ' mm'],
       ['Nominal flange thickness', p.flange_thickness == null ? '—' : fmt(p.flange_thickness) + ' mm'],

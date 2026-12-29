@@ -374,9 +374,22 @@ function cad_log(string $pathspec = '', int $limit = 30): array {
     // One git invocation: each commit starts with RS (\x1e), header fields are split by US (\x1f),
     // followed by the --name-only file list. Control separators cannot appear in subjects or paths
     // unquoted, so empty commits and root-level files parse cleanly.
-    $args = ['-c', 'core.quotepath=false', 'log', '-n', (string)$limit, '--date=iso-strict', '--name-only',
+    $viewer = cad_user();
+    $filter = $viewer === null || !cad_is_admin($viewer);
+    if ($filter && $pathspec !== '' && !cad_can_view_project($pathspec, $viewer)) {
+        return [];
+    }
+    $args = ['-c', 'core.quotepath=false', 'log', '--date=iso-strict', '--name-only',
         '--pretty=format:%x1e%h%x1f%an%x1f%ad%x1f%s'];
-    if ($pathspec !== '') {
+    if ($filter) {
+        // Inspect the full file list before limiting, including mixed commits.
+        $args[] = '--no-renames';
+        $args[] = '--diff-merges=separate';
+    } else {
+        $args[] = '-n';
+        $args[] = (string)$limit;
+    }
+    if ($pathspec !== '' && !$filter) {
         $args[] = '--';
         $args[] = $pathspec;
     }
@@ -386,6 +399,7 @@ function cad_log(string $pathspec = '', int $limit = 30): array {
         return $rows;
     }
     $existing = array_fill_keys(cad_projects(), true);
+    $visibilityCache = [];
     foreach (explode("\x1e", $r['stdout']) as $record) {
         if (trim($record) === '') {
             continue;
@@ -396,6 +410,8 @@ function cad_log(string $pathspec = '', int $limit = 30): array {
             continue;
         }
         $projects = [];
+        $hidden = false;
+        $matchesPath = $pathspec === '' || !$filter;
         foreach ($lines as $file) {
             $file = rtrim($file, "\r");
             if ($file === '') {
@@ -403,6 +419,18 @@ function cad_log(string $pathspec = '', int $limit = 30): array {
             }
             $file = cad_git_unquote_path($file);
             $slash = strpos($file, '/');
+            if ($filter) {
+                if ($file === $pathspec || ($pathspec !== '' && str_starts_with($file, $pathspec . '/'))) {
+                    $matchesPath = true;
+                }
+                if ($slash !== false) {
+                    $touched = substr($file, 0, $slash);
+                    $visibilityCache[$touched] ??= cad_can_view_project($touched, $viewer);
+                    if (!$visibilityCache[$touched]) {
+                        $hidden = true;
+                    }
+                }
+            }
             if ($slash === false || $slash === 0) {
                 continue; // Root-level file such as .gitkeep: no project.
             }
@@ -415,6 +443,9 @@ function cad_log(string $pathspec = '', int $limit = 30): array {
             }
             $projects[] = $slug;
         }
+        if ($filter && ($hidden || !$matchesPath)) {
+            continue;
+        }
         $rows[] = [
             'hash' => trim($parts[0]),
             'author' => $parts[1],
@@ -422,6 +453,9 @@ function cad_log(string $pathspec = '', int $limit = 30): array {
             'message' => rtrim($parts[3], "\r"),
             'projects' => $projects,
         ];
+        if ($filter && count($rows) >= $limit) {
+            break;
+        }
     }
     return $rows;
 }

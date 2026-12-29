@@ -120,6 +120,7 @@ if ($path === '/editor' || str_starts_with($path, '/editor/')) {
     if (cad_user() === null) {
         cad_redirect('/login');
     }
+    cad_guard_editor_open();
     $rel = $path === '/editor' ? '' : substr($path, strlen('/editor/'));
     if ($rel === '' || str_ends_with($path, '/')) {
         $rel = 'index.html';
@@ -208,10 +209,13 @@ if ($path === '/logout') {
 }
 
 $user = cad_require_user();
+header('Cache-Control: private, no-store');
+cad_guard_project_request($path, $method);
 
 // ---- projects ----
 if ($path === '/' || $path === '/projects') {
-    $projects = cad_projects();
+    $projects = cad_visible_projects($user);
+    $visibilityFilter = isset($_GET['visibility']) && in_array($_GET['visibility'], ['public', 'private'], true) ? $_GET['visibility'] : '';
     $tagFilter = isset($_GET['tag']) && is_string($_GET['tag']) ? cad_tag_slug($_GET['tag']) : '';
     $q = isset($_GET['q']) && is_string($_GET['q']) ? trim($_GET['q']) : '';
     $cards = [];
@@ -220,6 +224,9 @@ if ($path === '/' || $path === '/projects') {
         $meta = cad_project_meta($slug);
         foreach ($meta['tags'] as $t) {
             $allTags[$t] = ($allTags[$t] ?? 0) + 1;
+        }
+        if ($visibilityFilter !== '' && cad_project_visibility($slug) !== $visibilityFilter) {
+            continue;
         }
         if ($tagFilter !== '' && !in_array($tagFilter, $meta['tags'], true)) {
             continue;
@@ -242,8 +249,13 @@ if ($path === '/' || $path === '/projects') {
     if ($tagFilter !== '') {
         $body .= '<input type="hidden" name="tag" value="' . cad_h($tagFilter) . '">';
     }
+    $body .= '<select name="visibility" aria-label="Filter by visibility"><option value="">All visibility</option>';
+    foreach (['public' => 'Public', 'private' => 'Private'] as $vk => $vl) {
+        $body .= '<option value="' . $vk . '"' . ($visibilityFilter === $vk ? ' selected' : '') . '>' . $vl . '</option>';
+    }
+    $body .= '</select>';
     $body .= '<button type="submit">Search</button>';
-    if ($q !== '' || $tagFilter !== '') {
+    if ($q !== '' || $tagFilter !== '' || $visibilityFilter !== '') {
         $body .= ' <a class="quiet" href="' . cad_h(cad_url('/')) . '">Clear filters</a>';
     }
     $body .= '</form>';
@@ -279,7 +291,7 @@ if ($path === '/' || $path === '/projects') {
             if ($meta['part_number'] !== '') {
                 $body .= ' <span class="badge part">' . cad_h($meta['part_number']) . '</span>';
             }
-            $body .= ' <span class="badge status ' . cad_h(cad_status_class($meta['status'])) . '">' . cad_h($meta['status']) . '</span></div>';
+            $body .= ' <span class="badge status ' . cad_h(cad_status_class($meta['status'])) . '">' . cad_h($meta['status']) . '</span> ' . cad_visibility_badge($slug) . '</div>';
             if (cad_project_title($slug, $meta) !== $slug) {
                 $body .= '<div class="muted slug">' . cad_h($slug) . '</div>';
             }
@@ -320,18 +332,27 @@ if ($path === '/new') {
             $slug = strtolower(trim((string)($_POST['project'] ?? '')));
             $name = trim((string)($_POST['filename'] ?? ''));
             $message = trim((string)($_POST['message'] ?? ''));
+            $newVisibility = cad_requested_visibility($_POST);
             if (!str_ends_with(strtolower($name), '.json')) {
                 $name .= '.json';
             }
             if (!cad_slug_ok($slug)) {
                 $error = 'Project name must be lowercase letters, numbers, dash or underscore.';
-            } elseif (!cad_file_ok($name) || !str_ends_with(strtolower($name), '.json')) {
-                $error = 'File name must be a simple .json name.';
+            } elseif (!cad_file_ok($name) || !str_ends_with(strtolower($name), '.json') || strtolower($name) === 'project.json') {
+                $error = 'File name must be a simple .json name other than project.json.';
+            } elseif ($newVisibility === null) {
+                $error = 'Visibility must be public or private.';
             } else {
                 $dir = CAD_DESIGNS . '/' . $slug;
                 $isNewProject = !is_dir($dir);
-                if ($isNewProject && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+                $created = $isNewProject && mkdir($dir, 0775, true);
+                if ($isNewProject && !$created && !is_dir($dir)) {
                     $error = 'Could not create the project folder.';
+                } elseif ($isNewProject && !$created) {
+                    cad_access_not_found();
+                } elseif ($isNewProject && !cad_initialize_project_access($slug, $user, $newVisibility)) {
+                    cad_rmdir_tree($dir);
+                    $error = 'Could not write the project info.';
                 } else {
                     $dest = $dir . '/' . $name;
                     if (file_exists($dest)) {
@@ -359,7 +380,7 @@ if ($path === '/new') {
         }
     }
     $opts = '';
-    foreach (cad_projects() as $slug) {
+    foreach (cad_visible_projects($user) as $slug) {
         $opts .= '<option value="' . cad_h($slug) . '">';
     }
     $body = '<h1>New design</h1><p class="muted">Creates a starter parametric L-bracket JSON and commits it.</p>';
@@ -372,7 +393,17 @@ if ($path === '/new') {
     $body .= '<datalist id="projects">' . $opts . '</datalist>';
     $body .= '<label>File name <input name="filename" value="bracket.json" required></label>';
     $body .= '<label>Commit message <input name="message" placeholder="Add bracket"></label>';
+    $body .= cad_visibility_select((string)(is_string($_POST['visibility'] ?? null) ? $_POST['visibility'] : CAD_DEFAULT_VISIBILITY));
+    $body .= '<p class="small muted">Adding a design to an existing project keeps that project\'s visibility.</p>';
     $body .= '<button type="submit">Create and commit</button></form>';
+    $body .= '<form class="card visibility-upload" method="post" action="' . cad_h(cad_url('/upload')) . '" enctype="multipart/form-data">';
+    $body .= '<h2>Upload a design as a new project</h2>';
+    $body .= '<input type="hidden" name="csrf" value="' . cad_h(cad_csrf()) . '">';
+    $body .= '<input type="hidden" name="create_only" value="1">';
+    $body .= '<label>Project <input name="project" required pattern="[a-z0-9][a-z0-9_-]{0,62}"></label>';
+    $body .= '<label>File (.json or .sc) <input type="file" name="design" accept=".json,.sc" required></label>';
+    $body .= cad_visibility_select(CAD_DEFAULT_VISIBILITY);
+    $body .= '<div><button type="submit">Upload and create</button></div></form>';
     cad_layout('New design', $body, $user, '/new');
     exit;
 }
@@ -406,6 +437,8 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         }
         $body .= '<p class="muted created-by">' . implode(' · ', $bits) . '</p>';
     }
+
+    $body .= cad_visibility_panel($slug);
 
     // ---- Project Info ----
     $body .= '<section class="panel" id="project-info"><div class="panel-head"><h2>Project Info</h2>';
@@ -468,7 +501,10 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     $body .= '<label>Description <textarea name="description" rows="4" maxlength="4000">' . cad_h($meta['description']) . '</textarea></label>';
     $body .= '<label>Tags <input name="tags" maxlength="600" value="' . cad_h(implode(', ', $meta['tags'])) . '" placeholder="comma separated, e.g. milwaukee, packout, gridfinity"></label>';
     $body .= '<label>Notes <textarea name="notes" rows="4" maxlength="4000" placeholder="Print and fit notes">' . cad_h($meta['notes']) . '</textarea></label>';
-    $body .= '<label>Created by <input name="created_by" maxlength="120" value="' . cad_h($createdBy['name']) . '" placeholder="Who created this project"></label>';
+    if (cad_can_manage_visibility($slug, $user)) {
+        $body .= '<label>Created by <input name="created_by" maxlength="120" value="' . cad_h($createdBy['name']) . '" placeholder="Who created this project"></label>';
+        $body .= cad_visibility_select(cad_project_visibility($slug), true);
+    }
     $body .= '<div><button type="submit">Save Project Info</button></div></form></details>';
     $bom = cad_project_bom($meta);
     if (!$bom) {
@@ -611,10 +647,35 @@ if ($path === '/upload' && $method === 'POST') {
         cad_flash('Project name is not valid.', 'err');
         cad_redirect('/');
     }
+    $newVisibility = cad_requested_visibility($_POST);
+    if ($newVisibility === null) {
+        http_response_code(400);
+        cad_layout('Invalid visibility', '<h1>Visibility must be public or private.</h1>', $user);
+        exit;
+    }
+    $uploadName = isset($_FILES['design']['name']) && is_string($_FILES['design']['name']) ? basename($_FILES['design']['name']) : '';
+    if (strtolower($uploadName) === 'project.json') {
+        http_response_code(400);
+        cad_layout('Upload rejected', '<h1>project.json is managed through Edit Project Info.</h1><p><a href="' . cad_h(cad_url('/project/' . rawurlencode($slug))) . '">Back to project</a></p>', $user);
+        exit;
+    }
     $dir = CAD_DESIGNS . '/' . $slug;
     $isNewProject = !is_dir($dir);
-    if ($isNewProject && !mkdir($dir, 0775, true) && !is_dir($dir)) {
+    if (!$isNewProject && ($_POST['create_only'] ?? '') === '1') {
+        http_response_code(409);
+        cad_layout('Project name unavailable', '<h1>That project name is not available.</h1><p><a href="' . cad_h(cad_url('/new')) . '">Back to new design</a></p>', $user);
+        exit;
+    }
+    if ($isNewProject && !mkdir($dir, 0775, true)) {
+        if (is_dir($dir)) {
+            cad_access_not_found();
+        }
         cad_flash('Could not create the project folder.', 'err');
+        cad_redirect('/');
+    }
+    if ($isNewProject && !cad_initialize_project_access($slug, $user, $newVisibility)) {
+        cad_rmdir_tree($dir);
+        cad_flash('Could not write the project info.', 'err');
         cad_redirect('/');
     }
     $up = $_FILES['design'] ?? null;
@@ -743,6 +804,29 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/meta$#', $path, $m) && $me
         cad_redirect('/');
     }
     $meta = cad_project_meta($slug);
+    $manageVisibility = cad_can_manage_visibility($slug, $user);
+    $visibility = cad_project_visibility($slug);
+    $visibilityChanged = false;
+    if (array_key_exists('visibility', $_POST)) {
+        $wantVisibility = $_POST['visibility'];
+        $originalVisibility = $_POST['visibility_original'] ?? null;
+        if ($originalVisibility === null || $wantVisibility !== $originalVisibility) {
+            if ($wantVisibility !== $visibility) {
+                if ($wantVisibility !== 'public' && $wantVisibility !== 'private') {
+                    http_response_code(400);
+                    cad_layout('Invalid visibility', '<h1>Visibility must be public or private.</h1>', $user);
+                    exit;
+                }
+                if (!$manageVisibility) {
+                    http_response_code(403);
+                    cad_layout('Not allowed', '<h1>Only the project owner or an admin can change visibility.</h1>', $user);
+                    exit;
+                }
+                $meta['visibility'] = $wantVisibility;
+                $visibilityChanged = true;
+            }
+        }
+    }
     $field = fn(string $k, int $max) => mb_substr(trim(str_replace("\r\n", "\n", (string)(is_string($_POST[$k] ?? null) ? $_POST[$k] : ''))), 0, $max);
     $meta['title'] = $field('title', 160);
     $meta['part_number'] = $field('part_number', 80);
@@ -753,7 +837,16 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/meta$#', $path, $m) && $me
     $meta['description'] = $field('description', 4000);
     $meta['tags'] = cad_parse_tags($field('tags', 600));
     $meta['notes'] = $field('notes', 4000);
-    if (isset($_POST['created_by']) && is_string($_POST['created_by'])) {
+    if (!$manageVisibility && isset($_POST['created_by']) && is_string($_POST['created_by'])) {
+        $submittedCreator = $field('created_by', 120);
+        $storedCreator = is_scalar($meta['created_by'] ?? '') ? trim((string)($meta['created_by'] ?? '')) : '';
+        if ($submittedCreator !== '' && $submittedCreator !== $storedCreator && $submittedCreator !== cad_project_created_by($slug, $meta)['name']) {
+            http_response_code(403);
+            cad_layout('Not allowed', '<h1>Only the project owner or an admin can change the creator.</h1>', $user);
+            exit;
+        }
+    }
+    if ($manageVisibility && isset($_POST['created_by']) && is_string($_POST['created_by'])) {
         $createdBy = $field('created_by', 120);
         $savedBy = $meta['created_by'] ?? '';
         $savedBy = is_scalar($savedBy) ? trim((string)$savedBy) : '';
@@ -767,11 +860,69 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/meta$#', $path, $m) && $me
             unset($meta['created_by']);
         }
     }
+    $previousCreator = cad_access_meta($slug)['created_by'] ?? '';
+    $previousCreator = is_scalar($previousCreator) ? trim((string)$previousCreator) : '';
+    $currentCreator = is_scalar($meta['created_by'] ?? '') ? trim((string)($meta['created_by'] ?? '')) : '';
+    if ($manageVisibility && cad_is_admin($user) && $currentCreator !== $previousCreator) {
+        // An admin who reassigns the creator gives ownership to that account.
+        unset($meta['owner']);
+    } elseif ($manageVisibility && $currentCreator === '') {
+        unset($meta['owner']);
+    }
     if (!cad_project_meta_write($slug, $meta)) {
         cad_flash('Could not save project.json.', 'err');
         cad_redirect($back);
     }
-    [$msg, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/project.json'], 'Update project info for ' . $slug, $user), 'Saved project info for ' . $slug . '.');
+    $commitMessage = 'Update project info for ' . $slug;
+    if ($visibilityChanged) {
+        $commitMessage .= ' (make ' . $meta['visibility'] . ')';
+    }
+    [$msg, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/project.json'], $commitMessage, $user), 'Saved project info for ' . $slug . '.');
+    cad_flash($msg, $kind);
+    cad_redirect($back);
+}
+
+// ---- project visibility ----
+if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/visibility$#', $path, $m)) {
+    $slug = $m[1];
+    $back = '/project/' . rawurlencode($slug);
+    if ($method !== 'POST') {
+        header('Allow: POST');
+        http_response_code(405);
+        echo 'Method not allowed';
+        exit;
+    }
+    if (!cad_csrf_ok()) {
+        http_response_code(403);
+        cad_layout('Not allowed', '<h1>The form expired. Try again.</h1>', $user);
+        exit;
+    }
+    if (!cad_can_manage_visibility($slug, $user)) {
+        http_response_code(403);
+        cad_layout('Not allowed', '<h1>Only the project owner or an admin can change visibility.</h1>', $user);
+        exit;
+    }
+    $want = $_POST['visibility'] ?? '';
+    if ($want !== 'public' && $want !== 'private') {
+        http_response_code(400);
+        cad_layout('Invalid visibility', '<h1>Visibility must be public or private.</h1>', $user);
+        exit;
+    }
+    $doc = cad_access_meta($slug);
+    if ($doc === null) {
+        cad_flash('Could not read project.json. Visibility was not changed.', 'err');
+        cad_redirect($back);
+    }
+    if (($doc['visibility'] ?? null) !== $want) {
+        $doc['visibility'] = $want;
+        if (!cad_project_meta_write($slug, $doc)) {
+            cad_flash('Could not save project.json.', 'err');
+            cad_redirect($back);
+        }
+    }
+    $c = cad_git_commit_paths([$slug . '/project.json'], 'Make ' . $slug . ' ' . $want, $user);
+    $text = $want === 'private' ? 'Project is now private. Only the owner and admins can open it.' : 'Project is now public. Anyone signed in can open it.';
+    [$msg, $kind] = cad_commit_note($c, $text);
     cad_flash($msg, $kind);
     cad_redirect($back);
 }
@@ -835,7 +986,7 @@ if (preg_match('#^/photo/([a-z0-9][a-z0-9_-]{0,62})/([^/]+)$#', $path, $m)) {
     header('Content-Length: ' . (string)filesize($file));
     header('X-Content-Type-Options: nosniff');
     header('Content-Disposition: inline; filename="' . str_replace(['"', '\\'], '', $name) . '"');
-    header('Cache-Control: private, max-age=300');
+    header('Cache-Control: private, no-cache, must-revalidate');
     if ($method !== 'HEAD') {
         readfile($file);
     }
@@ -1285,7 +1436,7 @@ if ($path === '/bit-holder') {
 
 if ($path === '/api/projects') {
     header('Content-Type: application/json');
-    echo json_encode(['projects' => cad_projects()], JSON_UNESCAPED_SLASHES);
+    echo json_encode(['projects' => cad_visible_projects($user)], JSON_UNESCAPED_SLASHES);
     exit;
 }
 

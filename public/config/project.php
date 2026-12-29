@@ -302,3 +302,4 @@ function cad_nl(string $s): string {
 }
 
 require_once __DIR__ . '/bom.php';
+require_once __DIR__ . '/visibility.php';

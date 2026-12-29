@@ -332,6 +332,9 @@ function cad_job_handle_generator_post(string $generator, array $user): ?string 
     if (!in_array($action, ['3mf', 'sc', 'stl', 'save'], true)) {
         return 'Unknown action.';
     }
+    if ($action === 'save' && cad_requested_visibility($_POST) === null) {
+        return 'Visibility must be public or private.';
+    }
     $resolve = $generator === 'bit-holder' ? cad_bit_resolve($_POST) : cad_bracket_resolve($_POST);
     if (!$resolve['ok']) {
         return implode(' ', $resolve['errors']);

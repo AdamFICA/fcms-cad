@@ -794,6 +794,9 @@ function cad_rev_files_table(string $slug, array $rev, array $tree): string {
             $size = isset($f['size']) ? ' <span class="muted">' . cad_h(cad_human_size((int)$f['size'])) . '</span>' : '';
             $extra = !empty($f['generated']) ? ' <span class="muted small">(exported from ' . cad_h($f['source']) . ' at this revision)</span>' : '';
             $h .= '<li><a href="' . cad_h(cad_rev_file_url($slug, $label, $f['rel'])) . '">' . cad_h($f['name']) . '</a>' . $size . $extra;
+            if ($k === 'source' && ($editorLink = cad_rev_editor_link($slug, $label, $f['name'])) !== '') {
+                $h .= ' ' . $editorLink;
+            }
             if (($k === 'photo' || $k === 'image') && preg_match('/\.(png|jpe?g|webp)$/i', $f['rel'])) {
                 $h .= ' <a class="muted small" href="' . cad_h(cad_rev_file_url($slug, $label, $f['rel'], true)) . '">view</a>';
             }
@@ -837,8 +840,11 @@ function cad_revision_page(array $user, string $slug, string $label): void {
     }
     $same = $commit !== '' && cad_rev_is_current_tree($slug, $commit);
     $body .= '<p class="muted small">' . ($same ? 'These files are the same as the current project files.' : 'These files are the saved snapshot of this revision and may differ from the current project files.') . '</p>';
+    if (cad_rev_editor_href($slug, $rev['label'], $tree) !== null) {
+        $body .= '<p class="note">Open in Web Editor loads the design exactly as it was saved at Rev ' . cad_h($rev['label']) . ', not the current project files. The Web Editor cannot save back into CAD Repo, so nothing you do there changes this revision or the project.</p>';
+    }
     $body .= '<section class="panel" id="revision-files"><h2>Files at Rev ' . cad_h($rev['label']) . '</h2>' . cad_rev_files_table($slug, $rev, $tree) . '</section>';
-    cad_layout('Rev ' . $rev['label'] . ' · ' . cad_project_title($slug, $meta), $body, $user, '/');
+    cad_layout('Rev ' . $rev['label'] . ' · ' . cad_project_title($slug, $meta), $body, $user, '/', cad_rev_editor_href($slug, $rev['label'], $tree));
     exit;
 }
 
@@ -1012,4 +1018,148 @@ function cad_revision_post(array $user, string $slug, string $action): void {
     }
     cad_flash($msg, $ok ? 'ok' : 'err');
     cad_redirect($back);
+}
+
+// ---------------------------------------------------------------- web editor
+
+/** Design sources of a revision in the cad_design_files() shape, for cad_pick_editor_file(). */
+function cad_rev_design_files(array $tree): array {
+    $out = [];
+    foreach (cad_rev_sources('', $tree) as $rel) {
+        $out[] = ['rel' => $rel, 'name' => $rel, 'size' => (int)$tree[$rel], 'mtime' => 0];
+    }
+    return $out;
+}
+
+/** Web Editor URL that opens one design source as saved at a revision, or '' when the name cannot be served. */
+function cad_rev_editor_open_url(string $slug, string $label, string $name): string {
+    $baseName = pathinfo($name, PATHINFO_FILENAME);
+    if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/', $baseName) || !preg_match('/^[A-Za-z]{1,12}$/', $label)) {
+        return '';
+    }
+    $scPath = cad_url('/sc/' . rawurlencode($slug) . '/revision/' . rawurlencode($label) . '/' . rawurlencode($baseName) . '.sc');
+    return cad_url('/editor/?open=' . rawurlencode($scPath));
+}
+
+/** "Web Editor" button for one design source row of a revision page. */
+function cad_rev_editor_link(string $slug, string $label, string $name): string {
+    $url = cad_rev_editor_open_url($slug, $label, $name);
+    if ($url === '') {
+        return '';
+    }
+    return '<a class="btn secondary small" href="' . cad_h($url) . '" target="_blank" rel="noopener" title="Open this design as saved at Rev ' . cad_h($label) . ' in the SolidCraft Web Editor">Web Editor</a>';
+}
+
+/** Nav "Open in Web Editor" target for a revision page: same pick as the project page, from the revision snapshot. */
+function cad_rev_editor_href(string $slug, string $label, array $tree): ?string {
+    $file = cad_pick_editor_file(cad_rev_design_files($tree));
+    if ($file === null) {
+        return null;
+    }
+    $url = cad_rev_editor_open_url($slug, $label, $file['name']);
+    return $url !== '' ? $url : null;
+}
+
+/**
+ * GET /sc/<slug>/revision/<label>/<base>.sc
+ * Serves the design <base> as it was committed at that revision (the revision's recorded commit,
+ * which the <slug>/rev-<label> tag points at), never the working copy.
+ * A .sc source at the revision is served as stored. Otherwise the .json source is built with
+ * solidcraft-cli into the revision cache, with the revision's other root files beside it.
+ */
+function cad_revision_send_sc(string $slug, string $label, string $base): void {
+    if (!is_dir(CAD_DESIGNS . '/' . $slug) || !cad_can_view_project($slug)) {
+        cad_access_not_found();
+    }
+    $rev = cad_revision_find($slug, $label);
+    if ($rev === null) {
+        cad_rev_not_found();
+    }
+    $commit = cad_rev_full_commit($rev['commit']);
+    if ($commit === '') {
+        cad_rev_not_found();
+    }
+    $tree = cad_rev_tree($slug, $commit);
+    $scName = null;
+    $jsonName = null;
+    foreach (cad_rev_sources($slug, $tree) as $rel) {
+        if (pathinfo($rel, PATHINFO_FILENAME) !== $base || !cad_rev_path_ok($rel)) {
+            continue;
+        }
+        if (str_ends_with(strtolower($rel), '.sc')) {
+            $scName = $rel;
+        } else {
+            $jsonName = $rel;
+        }
+    }
+    if ($scName === null && $jsonName === null) {
+        cad_rev_not_found();
+    }
+    cad_session_release();
+    if ($scName !== null) {
+        $data = cad_rev_read($slug, $commit, $scName);
+        if ($data === null) {
+            cad_rev_not_found();
+        }
+        cad_send_sc_bytes($data, $base . '.sc');
+        exit;
+    }
+    $built = cad_rev_build_sc($slug, $commit, $tree, $jsonName);
+    if ($built === null) {
+        http_response_code(500);
+        echo 'Could not build the .sc file for this revision.';
+        exit;
+    }
+    cad_send_sc($built, $base . '.sc', false);
+    exit;
+}
+
+/** Send .sc bytes inline (same headers as cad_send_sc). */
+function cad_send_sc_bytes(string $data, string $downloadName): void {
+    header('Content-Type: application/x-solidcraft');
+    header('Content-Length: ' . (string)strlen($data));
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: private, no-store');
+    header('Content-Disposition: inline; filename="' . str_replace(['"', '\\', "\r", "\n"], '', $downloadName) . '"');
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'HEAD') {
+        echo $data;
+    }
+}
+
+/** Build (or reuse) the .sc of a .json design source at a revision. Returns the cached path or null. */
+function cad_rev_build_sc(string $slug, string $commit, array $tree, string $source): ?string {
+    $base = pathinfo($source, PATHINFO_FILENAME);
+    $dir = cad_rev_cache_dir($slug, $commit);
+    $sc = $dir . '/sc/' . $base . '.sc';
+    if (is_file($sc) && filesize($sc) > 0) {
+        return $sc;
+    }
+    $srcDir = $dir . '/src';
+    if (!is_dir($srcDir) && !@mkdir($srcDir, 0775, true) && !is_dir($srcDir)) {
+        return null;
+    }
+    if (!is_dir(dirname($sc)) && !@mkdir(dirname($sc), 0775, true) && !is_dir(dirname($sc))) {
+        return null;
+    }
+    foreach ($tree as $rel => $size) {
+        if (str_contains($rel, '/') || $size > 50 * 1048576) {
+            continue;
+        }
+        $data = cad_rev_read($slug, $commit, $rel);
+        if ($data !== null) {
+            file_put_contents($srcDir . '/' . $rel, $data);
+        }
+    }
+    $src = $srcDir . '/' . $source;
+    if (!is_file($src)) {
+        return null;
+    }
+    $tmp = dirname($sc) . '/.' . $base . '.' . bin2hex(random_bytes(4)) . '.sc';
+    $run = cad_proc([CAD_CLI, 'run', $src, '--save', $tmp], $srcDir, CAD_BUILD_TIMEOUT);
+    if ($run['code'] !== 0 || !is_file($tmp) || filesize($tmp) === 0) {
+        @unlink($tmp);
+        return null;
+    }
+    rename($tmp, $sc);
+    return $sc;
 }

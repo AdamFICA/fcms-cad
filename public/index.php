@@ -87,7 +87,17 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
  * @return array{rel:string, name:string, size:int, mtime:int}|null
  */
 function cad_project_editor_file(string $slug): ?array {
-    $files = cad_design_files($slug);
+    return cad_pick_editor_file(cad_design_files($slug));
+}
+
+/**
+ * Pick the design an "Open in Web Editor" button loads from a list of design files
+ * (cad_design_files shape). Also used for the design sources of a past revision.
+ *
+ * @param list<array{rel:string, name:string, size:int, mtime:int}> $files
+ * @return array{rel:string, name:string, size:int, mtime:int}|null
+ */
+function cad_pick_editor_file(array $files): ?array {
     if (!$files) {
         return null;
     }
@@ -821,6 +831,11 @@ if ($path === '/build' && $method === 'POST') {
     cad_redirect('/project/' . rawurlencode($slug));
 }
 
+
+// Inline .sc of one design as it was saved at a revision (git snapshot), for the web editor ?open= path.
+if (preg_match('#^/sc/([a-z0-9][a-z0-9_-]{0,62})/revision/([A-Za-z]{1,12})/([A-Za-z0-9][A-Za-z0-9._-]{0,120})\.sc$#', $path, $m)) {
+    cad_revision_send_sc($m[1], $m[2], $m[3]);
+}
 
 // Inline .sc for the web editor ?open= path. Same-origin, signed-in only.
 if (preg_match('#^/sc/([a-z0-9][a-z0-9_-]{0,62})/([A-Za-z0-9][A-Za-z0-9._-]{0,120})\.sc$#', $path, $m)) {

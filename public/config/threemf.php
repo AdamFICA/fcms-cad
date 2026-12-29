@@ -341,6 +341,53 @@ function cad_3mf_apply_filament_profile(string $json, string $presetId): array {
     return ['ok' => true, 'config' => $out . (str_ends_with($json, "\n") ? $nl : '')];
 }
 
+/**
+ * Declare Howie's Bambu Lab X2D nozzles: left (main) 0.8 mm High Flow, right (aux)
+ * 0.8 mm Standard. Bambu Studio stores the flow type per extruder, main first, in
+ * nozzle_volume_type and extruder_nozzle_volume_type, plus matching
+ * extruder_nozzle_stats / extruder_nozzle_stats_new entries ("High Flow#1").
+ * The templates were saved with both nozzles Standard. Only these four arrays
+ * change; default_nozzle_volume_type and every other setting stay as they were.
+ */
+function cad_3mf_apply_nozzle_flow(string $json): array {
+    $want = [
+        'nozzle_volume_type' => ['High Flow', 'Standard'],
+        'extruder_nozzle_volume_type' => ['High Flow', 'Standard'],
+        'extruder_nozzle_stats' => ['High Flow#1', 'Standard#1'],
+        'extruder_nozzle_stats_new' => ['High Flow#1', 'Standard#1'],
+    ];
+    foreach ($want as $key => $values) {
+        $pattern = '/("' . preg_quote($key, '/') . '"\s*:\s*\[)(.*?)(\])/s';
+        $count = 0;
+        $out = preg_replace_callback($pattern, function ($m) use ($values) {
+            $i = 0;
+            $inner = preg_replace_callback('/"(?:[^"\\\\]|\\\\.)*"/', function ($s) use (&$i, $values) {
+                $v = $values[$i] ?? null;
+                $i++;
+                return $v === null ? $s[0] : json_encode($v, JSON_UNESCAPED_SLASHES);
+            }, $m[2]);
+            if (!is_string($inner) || $i < count($values)) {
+                return $m[0];
+            }
+            return $m[1] . $inner . $m[3];
+        }, $json, 1, $count);
+        if ($count === 0 || !is_string($out)) {
+            return ['ok' => false, 'error' => 'The Bambu Studio template has no ' . $key . ' setting.'];
+        }
+        $json = $out;
+    }
+    $doc = json_decode($json, true);
+    if (!is_array($doc)) {
+        return ['ok' => false, 'error' => 'Writing the nozzle flow settings produced invalid JSON.'];
+    }
+    foreach ($want as $key => $values) {
+        if (($doc[$key] ?? null) !== $values) {
+            return ['ok' => false, 'error' => 'Could not set the nozzle flow in ' . $key . '.'];
+        }
+    }
+    return ['ok' => true, 'config' => $json];
+}
+
 const CAD_3MF_TEMPLATE = __DIR__ . '/templates/bambu-x2d-asa.3mf';
 const CAD_3MF_BED = 256.0;
 const CAD_3MF_DUAL_X = 235.5;
@@ -901,6 +948,11 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
             }
             $entries['Metadata/project_settings.config'] = $sup['config'];
         }
+        $nozzles = cad_3mf_apply_nozzle_flow($entries['Metadata/project_settings.config']);
+        if (!$nozzles['ok']) {
+            throw new RuntimeException($nozzles['error']);
+        }
+        $entries['Metadata/project_settings.config'] = $nozzles['config'];
         if ($surfaces) {
             $surf = cad_3mf_apply_generator_surfaces($entries['Metadata/project_settings.config'], $surfaces);
             if (!$surf['ok']) {

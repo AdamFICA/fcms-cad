@@ -114,12 +114,15 @@ function cad_job_release_user_lock(array $user, string $id): void {
 
 /** Remove generator staging folders older than one hour, and expired jobs. */
 function cad_gen_sweep(int $maxAge = 3600): void {
+    if (function_exists('cad_bin_cache_sweep')) {
+        cad_bin_cache_sweep($maxAge);
+    }
     $now = time();
     foreach ([CAD_DESIGNS, CAD_EXPORTS] as $root) {
-        foreach (['.bit-gen-*', '.bracket-gen-*'] as $pat) {
+        foreach (['.bit-gen-*', '.bracket-gen-*', '.bin-gen-*'] as $pat) {
             foreach (glob($root . '/' . $pat, GLOB_ONLYDIR) ?: [] as $d) {
                 $name = basename($d);
-                if (!preg_match('/^\.(bit|bracket)-gen-[a-f0-9]{10}$/', $name)) {
+                if (!preg_match('/^\.(bit|bracket|bin)-gen-[a-f0-9]{10}$/', $name)) {
                     continue;
                 }
                 $m = @filemtime($d);
@@ -251,6 +254,8 @@ function cad_job_public(array $job): array {
         if (!empty($job['redirect'])) {
             $out['redirect'] = (string)$job['redirect'];
             $out['message'] = (string)($job['message'] ?? '');
+        } elseif (!empty($job['preview'])) {
+            $out['preview'] = cad_url('/generator-job/preview?id=' . $job['id']);
         } else {
             $out['download'] = cad_url('/generator-job/download?id=' . $job['id']);
             $out['filename'] = (string)($job['download_name'] ?? 'download');
@@ -284,6 +289,30 @@ function cad_job_status_endpoint(array $user): void {
         }
     }
     echo json_encode(cad_job_public($job), JSON_UNESCAPED_SLASHES);
+}
+
+/** GET /generator-job/preview?id= : inline PNG from a finished bin preview job. */
+function cad_job_preview_endpoint(array $user): void {
+    cad_session_release();
+    $id = is_string($_GET['id'] ?? null) ? $_GET['id'] : '';
+    $job = cad_job_read($id);
+    if ($job === null || !cad_job_owned($job, $user) || ($job['state'] ?? '') !== 'done' || empty($job['preview'])) {
+        http_response_code(404);
+        echo 'Not found';
+        return;
+    }
+    $path = cad_job_dir($id) . '/preview.png';
+    if (!is_file($path)) {
+        http_response_code(410);
+        echo 'This preview has expired. Preview it again.';
+        return;
+    }
+    header('Content-Type: image/png');
+    header('Content-Length: ' . (string)filesize($path));
+    header('Content-Disposition: inline; filename="preview.png"');
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: private, no-store');
+    readfile($path);
 }
 
 /** GET /generator-job/download?id= : one-time download of a finished job. */
@@ -330,13 +359,14 @@ function cad_job_handle_generator_post(string $generator, array $user): ?string 
         return 'The form expired. Reload the page and try again.';
     }
     $action = (string)($_POST['action'] ?? '');
-    if (!in_array($action, ['3mf', 'sc', 'stl', 'save'], true)) {
+    $allowed = $generator === 'bin' ? ['3mf', 'sc', 'stl', 'save', 'render'] : ['3mf', 'sc', 'stl', 'save'];
+    if (!in_array($action, $allowed, true)) {
         return 'Unknown action.';
     }
     if ($action === 'save' && cad_requested_visibility($_POST) === null) {
         return 'Visibility must be public or private.';
     }
-    $resolve = $generator === 'bit-holder' ? cad_bit_resolve($_POST) : cad_bracket_resolve($_POST);
+    $resolve = $generator === 'bin' ? cad_bin_resolve($_POST) : ($generator === 'bit-holder' ? cad_bit_resolve($_POST) : cad_bracket_resolve($_POST));
     if (!$resolve['ok']) {
         return implode(' ', $resolve['errors']);
     }
@@ -374,7 +404,7 @@ function cad_job_page(array $user): void {
         return;
     }
     $isThumb = ($job['generator'] ?? '') === 'thumbnail';
-    $back = ($job['generator'] ?? '') === 'brackets' ? '/brackets' : '/bit-holder';
+    $back = ($job['generator'] ?? '') === 'brackets' ? '/brackets' : ((($job['generator'] ?? '') === 'bin') ? '/bin' : '/bit-holder');
     if ($isThumb) {
         $req = json_decode((string)@file_get_contents(cad_job_dir($id) . '/request.json'), true);
         $tslug = is_array($req) ? strtolower(trim((string)($req['post']['project'] ?? ''))) : '';
@@ -401,7 +431,7 @@ function cad_job_progress_js(?string $jobId = null, bool $standalone = false): s
 <script>
 (function () {
   var cfg = window.CAD_JOB_CFG || {};
-  var forms = [document.getElementById('bit-form'), document.getElementById('bracket-form')].filter(Boolean);
+  var forms = [document.getElementById('bit-form'), document.getElementById('bracket-form'), document.getElementById('bin-form')].filter(Boolean);
   var form = forms[0] || null;
   var busy = false;
   var box = null;
@@ -471,6 +501,13 @@ function cad_job_progress_js(?string $jobId = null, bool $standalone = false): s
       window.location.href = st.redirect;
       return;
     }
+    if (st.preview) {
+      b.querySelector('.cad-progress-stage').textContent = 'Preview ready.';
+      window.dispatchEvent(new CustomEvent('cad-bin-preview', { detail: st }));
+      busy = false;
+      lock(false);
+      return;
+    }
     b.querySelector('.cad-progress-stage').textContent = 'Done. Your download is starting.';
     var f = b.querySelector('iframe.cad-job-dl');
     f.src = st.download;
@@ -502,7 +539,7 @@ function cad_job_progress_js(?string $jobId = null, bool $standalone = false): s
   form.addEventListener('submit', function (e) {
     var submitter = e.submitter || clicked;
     var action = submitter && submitter.name === 'action' ? submitter.value : '';
-    if (['3mf', 'sc', 'stl', 'save'].indexOf(action) < 0) return;
+    if (['3mf', 'sc', 'stl', 'save', 'render'].indexOf(action) < 0) return;
     e.preventDefault();
     if (busy) return;
     busy = true;
@@ -551,6 +588,9 @@ function cad_job_timeout_message(string $gen): string {
     $limit = CAD_BUILD_TIMEOUT;
     if ($gen === 'bit-holder') {
         return 'The build took longer than ' . $limit . ' seconds and was stopped. Try a smaller grid, fewer columns or rows, or turn off the Gridfinity foot magnet holes.';
+    }
+    if ($gen === 'bin') {
+        return 'The build took longer than ' . $limit . ' seconds and was stopped. Try a smaller grid, fewer compartments, or turn off magnet holes.';
     }
     if ($gen === 'brackets') {
         return 'The build took longer than ' . $limit . ' seconds and was stopped. Try fewer brackets per plate.';
@@ -655,6 +695,8 @@ function cad_job_cleanup_staging(): void {
         }
         if ($kind === 'bit') {
             cad_bit_unstage($id);
+        } elseif ($kind === 'bin') {
+            cad_bin_unstage($id);
         } else {
             cad_bracket_unstage($id);
         }

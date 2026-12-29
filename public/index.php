@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/config/bootstrap.php';
 require_once __DIR__ . '/config/shipping_brackets.php';
 require_once __DIR__ . '/config/bit_holders.php';
+require_once __DIR__ . '/config/bins.php';
 
 session_start();
 
@@ -40,10 +41,11 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
             $cls = ($current === $href) ? ' class="current"' : '';
             echo '<a' . $cls . ' href="' . cad_h(cad_url($href)) . '">' . cad_h($label) . '</a>';
         }
-        $genCurrent = in_array($current, ['/brackets', '/bit-holder'], true);
+        $genCurrent = in_array($current, ['/brackets', '/bit-holder', '/bin'], true);
         echo '<details class="nav-menu"><summary' . ($genCurrent ? ' class="current"' : '') . '>Generators</summary><div class="nav-menu-list">';
         echo '<a' . ($current === '/brackets' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/brackets')) . '">Shipping Brackets Generator</a>';
         echo '<a' . ($current === '/bit-holder' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/bit-holder')) . '">Bit Holder</a>';
+        echo '<a' . ($current === '/bin' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/bin')) . '">Gridfinity Bin Generator</a>';
         echo '</div></details>';
         // Only project pages pass an editor link (the project's assembly or primary design).
         if ($editorHref !== null && $editorHref !== '') {
@@ -1491,6 +1493,11 @@ if ($path === '/generator-job/status' && $method === 'GET') {
     exit;
 }
 
+if ($path === '/generator-job/preview' && $method === 'GET') {
+    cad_job_preview_endpoint($user);
+    exit;
+}
+
 if ($path === '/generator-job/download' && $method === 'GET') {
     cad_job_download_endpoint($user);
     exit;
@@ -1508,6 +1515,11 @@ if ($path === '/brackets') {
 
 if ($path === '/bit-holder') {
     cad_bit_page($user);
+    exit;
+}
+
+if ($path === '/bin') {
+    cad_bin_page($user);
     exit;
 }
 

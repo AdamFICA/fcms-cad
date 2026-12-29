@@ -165,6 +165,42 @@ function cad_3mf_apply_supports(string $json): array {
 }
 
 /**
+ * Apply generator-specific surface patterns and mark changed values in
+ * different_settings_to_system[0]. The chosen process name and inheritance stay intact.
+ * @param array<string,string> $settings
+ * @return array{ok:bool, config?:string, error?:string}
+ */
+function cad_3mf_apply_generator_surfaces(string $json, array $settings): array {
+    $doc = json_decode($json, true);
+    if (!is_array($doc)) {
+        return ['ok' => false, 'error' => 'The Bambu Studio project settings are not valid JSON.'];
+    }
+    $keys = [];
+    foreach ($settings as $key => $value) {
+        if (!isset($doc[$key]) || !is_string($doc[$key])) {
+            return ['ok' => false, 'error' => 'The Bambu Studio template has no ' . $key . ' setting.'];
+        }
+        // The bottom face normally already matches the Bambu default; leave it untouched then.
+        if ($key === 'bottom_surface_pattern' && $doc[$key] === $value) {
+            continue;
+        }
+        $found = false;
+        $json = cad_3mf_patch_scalar($json, $key, (string)$value, $found);
+        if (!$found) {
+            return ['ok' => false, 'error' => 'The Bambu Studio template has no ' . $key . ' setting.'];
+        }
+        $keys[] = $key;
+    }
+    if ($keys) {
+        $json = cad_3mf_patch_different($json, $keys, []);
+    }
+    if (!is_array(json_decode($json, true))) {
+        return ['ok' => false, 'error' => 'Writing the surface pattern settings produced invalid JSON.'];
+    }
+    return ['ok' => true, 'config' => $json];
+}
+
+/**
  * Point the project at the Bambu system process the preset is based on.
  *
  * The X2D 0.8 mm template was saved by Bambu Studio with the process preset
@@ -640,6 +676,7 @@ function cad_plate_label(string $base, string $slug): string {
  *     marked gridfinity_base (in the design entry or in project.json file_settings). Other objects keep the preset brim.
  *   - template: explicit template path (overrides the preset's template)
  *   - supports: true/false forces support generation on/off; omitted uses project.json "print_supports": true
+ *   - generator: generator name for staged designs (e.g. bracket-generator); omitted reads project.json generator.name
  *   A template path string is also accepted for backwards compatibility.
  *   With no preset and no overrides, the default preset's settings are applied.
  * @return array{ok:bool, error?:string, parts?:list<array>, warnings?:list<string>, preset?:string, settings?:array<string,string>, template?:string}
@@ -655,6 +692,7 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
     $fileSettings = cad_3mf_project_file_settings($slug);
     $flipZ = isset($options['flip_z']) && is_bool($options['flip_z']) ? $options['flip_z'] : cad_3mf_project_flip_z($slug);
     $supports = isset($options['supports']) && is_bool($options['supports']) ? $options['supports'] : cad_3mf_project_supports($slug);
+    $surfaces = cad_3mf_generator_surface_settings($slug, isset($options['generator']) && is_string($options['generator']) ? $options['generator'] : null);
     $resolved = cad_3mf_resolve_settings($presetId, $overrides);
     if (!$resolved['ok']) {
         return ['ok' => false, 'error' => $resolved['error']];
@@ -862,6 +900,13 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
                 throw new RuntimeException($sup['error']);
             }
             $entries['Metadata/project_settings.config'] = $sup['config'];
+        }
+        if ($surfaces) {
+            $surf = cad_3mf_apply_generator_surfaces($entries['Metadata/project_settings.config'], $surfaces);
+            if (!$surf['ok']) {
+                throw new RuntimeException($surf['error']);
+            }
+            $entries['Metadata/project_settings.config'] = $surf['config'];
         }
         // Root relationships: keep the model relationship, drop thumbnail links to removed plate PNGs.
         $rootRels = $tpl['_rels/.rels'] ?? "<?xml version=\"1.0\" encoding=\"UTF-8\"?>

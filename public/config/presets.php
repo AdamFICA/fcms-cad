@@ -437,6 +437,34 @@ function cad_3mf_project_supports(string $slug): bool {
 }
 
 /**
+ * Generator-specific process overrides, applied on top of whichever preset is chosen.
+ * Shipping brackets print with the lettering face down: the exposed top surface is
+ * concentric, while the bottom (lettering) face keeps the monotonic pattern for adhesion.
+ * These are written as modified process settings without changing the base presets.
+ */
+function cad_3mf_generator_surface_settings(string $slug, ?string $generator = null): array {
+    if ($generator === null) {
+        $generator = '';
+        if (defined('CAD_DESIGNS') && preg_match('/^[a-z0-9][a-z0-9_-]{0,62}$/', $slug)) {
+            $path = CAD_DESIGNS . '/' . $slug . '/project.json';
+            if (is_file($path)) {
+                $doc = json_decode((string)file_get_contents($path), true);
+                if (is_array($doc) && is_array($doc['generator'] ?? null)) {
+                    $generator = (string)($doc['generator']['name'] ?? '');
+                }
+            }
+        }
+    }
+    if ($generator === 'bracket-generator') {
+        return [
+            'top_surface_pattern' => 'concentric',
+            'bottom_surface_pattern' => 'monotonic',
+        ];
+    }
+    return [];
+}
+
+/**
  * Print orientation default for a saved project.
  * project.json "print_flip_z": true rotates the 3MF mesh 180 deg around X so
  * the design's top face (z = H) sits flat on the build plate (z = 0).

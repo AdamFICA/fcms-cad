@@ -108,15 +108,50 @@ function cad_thumb_source(string $slug): ?array {
     return null;
 }
 
+/** Remove a temporary thumbnail folder and its files. */
+function cad_thumb_rmdir(string $dir): void {
+    foreach (glob($dir . '/*') ?: [] as $f) {
+        if (is_file($f)) {
+            @unlink($f);
+        }
+    }
+    @rmdir($dir);
+}
+
 /**
  * Render an isometric snapshot of $src to $out (PNG, 800x600).
+ * Design sources (.json/.sc) are first exported to STL so only the solid bodies are drawn.
  * @return array{ok:bool, error:string, seconds:float}
  */
 function cad_thumb_render(string $src, string $out): array {
     $start = microtime(true);
     @unlink($out);
-    $r = cad_proc([CAD_CLI, 'snapshot', $src, '--out', $out, '--width', '800', '--height', '600',
-        '--view', 'iso', '--no-grid', '--no-axes'], dirname($src), 180);
+    // Snapshot the exported solid (STL) rather than the design itself: snapshot draws the design's
+    // sketches, and a sketch that stays visible (for example a loft section sketch) shows up as
+    // orange sketch lines and sketch-plane shading over and beside the model. The STL holds only
+    // the solid bodies.
+    $shot = $src;
+    $tmpDir = null;
+    if (preg_match('/\.(json|sc)$/i', $src)) {
+        $tmpDir = sys_get_temp_dir() . '/cad-thumb-' . bin2hex(random_bytes(6));
+        if (!@mkdir($tmpDir, 0700, true) && !is_dir($tmpDir)) {
+            return ['ok' => false, 'error' => 'Could not create a temporary folder for the render.', 'seconds' => 0.0];
+        }
+        $stl = $tmpDir . '/model.stl';
+        $ex = cad_proc([CAD_CLI, 'run', $src, '--out', $stl], $tmpDir, 180);
+        if ($ex['code'] !== 0 || !is_file($stl) || filesize($stl) < 84) {
+            cad_thumb_rmdir($tmpDir);
+            $err = trim($ex['stderr'] !== '' ? $ex['stderr'] : $ex['stdout']);
+            $lines = array_values(array_filter(array_map('trim', explode("\n", $err)), fn($l) => $l !== '' && !str_starts_with($l, 'warning:')));
+            return ['ok' => false, 'error' => $ex['timed_out'] ? 'The render timed out.' : ('The design could not be exported for the thumbnail' . ($lines ? ': ' . mb_substr(end($lines), 0, 300) : '.')), 'seconds' => round(microtime(true) - $start, 2)];
+        }
+        $shot = $stl;
+    }
+    $r = cad_proc([CAD_CLI, 'snapshot', '--in', $shot, '--out', $out, '--width', '800', '--height', '600',
+        '--view', 'iso', '--no-grid', '--no-axes'], dirname($shot), 180);
+    if ($tmpDir !== null) {
+        cad_thumb_rmdir($tmpDir);
+    }
     $seconds = round(microtime(true) - $start, 2);
     if ($r['code'] !== 0 || !is_file($out) || filesize($out) < 100) {
         $err = trim($r['stderr'] !== '' ? $r['stderr'] : $r['stdout']);

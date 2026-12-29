@@ -363,6 +363,84 @@ function cad_projects(): array {
     return $out;
 }
 
+/**
+ * True when JSON text is a SolidCraft design document: a non-empty list of commands
+ * ([{"command": ...}, ...]) or an object with a "commands" list.
+ * Generator settings (generator-params.json, *-params.json), project.json and other
+ * metadata are plain objects without commands, so they are not designs.
+ */
+function cad_json_is_design(string $text): bool {
+    if (str_starts_with($text, "\xEF\xBB\xBF")) {
+        $text = substr($text, 3);
+    }
+    try {
+        $data = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
+    } catch (JsonException $e) {
+        return false;
+    }
+    if (!is_array($data)) {
+        return false;
+    }
+    if (array_is_list($data)) {
+        if ($data === []) {
+            return false;
+        }
+        foreach ($data as $item) {
+            if (!is_array($item) || !isset($item['command']) || !is_string($item['command'])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return isset($data['commands']) && is_array($data['commands']) && array_is_list($data['commands']);
+}
+
+/**
+ * True when a project file is a SolidCraft design that can be built, downloaded as .sc
+ * and opened in the Web Editor. Every .sc file counts; a .json file counts only when its
+ * content is a SolidCraft design document (see cad_json_is_design).
+ */
+function cad_path_is_design(string $path): bool {
+    $name = strtolower(basename($path));
+    if (str_ends_with($name, '.sc')) {
+        return is_file($path);
+    }
+    if (!str_ends_with($name, '.json') || $name === 'project.json' || !is_file($path)) {
+        return false;
+    }
+    $text = @file_get_contents($path);
+    return is_string($text) && cad_json_is_design($text);
+}
+
+/**
+ * 422 reply for a file that exists in a project but is not a SolidCraft design
+ * (for example generator-params.json). Plain text, so the Web Editor and curl show the reason.
+ */
+function cad_not_a_design(string $name): void {
+    http_response_code(422);
+    header('Content-Type: text/plain; charset=UTF-8');
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: no-store');
+    echo $name . " is not a SolidCraft design, so it cannot be opened in the Web Editor. Open the project's design file instead.\n";
+    exit;
+}
+
+/** Name of a root .json/.sc file of the project whose basename is $base but which is not a design, or null. */
+function cad_non_design_by_base(string $slug, string $base): ?string {
+    $dir = cad_slug_ok($slug) ? cad_under(CAD_DESIGNS, $slug) : null;
+    if ($dir === null || !is_dir($dir)) {
+        return null;
+    }
+    foreach (['json', 'sc'] as $ext) {
+        foreach (glob($dir . '/*.' . $ext) ?: [] as $path) {
+            if (strcasecmp(pathinfo($path, PATHINFO_FILENAME), $base) === 0 && !cad_path_is_design($path)) {
+                return basename($path);
+            }
+        }
+    }
+    return null;
+}
+
 function cad_design_files(string $slug): array {
     $dir = cad_under(CAD_DESIGNS, $slug);
     $files = [];
@@ -382,6 +460,10 @@ function cad_design_files(string $slug): array {
         // Only CAD sources at the project root. project.json is metadata, not a design,
         // and photos/ and print-files/ hold other project assets.
         if (str_contains($rel, '/') || strtolower($name) === 'project.json') {
+            continue;
+        }
+        // Settings and other non-design JSON (generator-params.json, ...) are not CAD sources.
+        if (!cad_path_is_design($f->getPathname())) {
             continue;
         }
         $files[] = [
@@ -683,6 +765,9 @@ function cad_resolve_sc(string $rel): array {
     $src = cad_under(CAD_DESIGNS, $rel);
     if ($src === null || !is_file($src) || !preg_match('/\.(json|sc)$/i', $src)) {
         return ['ok' => false, 'error' => 'Design file was not found.'];
+    }
+    if (!cad_path_is_design($src)) {
+        return ['ok' => false, 'error' => basename($src) . ' is not a SolidCraft design.'];
     }
     $baseName = pathinfo($src, PATHINFO_FILENAME);
     if (str_ends_with(strtolower($src), '.sc')) {

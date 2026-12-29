@@ -841,6 +841,9 @@ if (preg_match('#^/sc/([a-z0-9][a-z0-9_-]{0,62})/revision/([A-Za-z]{1,12})/([A-Z
 if (preg_match('#^/sc/([a-z0-9][a-z0-9_-]{0,62})/([A-Za-z0-9][A-Za-z0-9._-]{0,120})\.sc$#', $path, $m)) {
     $rel = cad_find_design_by_base($m[1], $m[2]);
     if ($rel === null) {
+        if (is_dir(CAD_DESIGNS . '/' . $m[1]) && cad_can_view_project($m[1]) && ($nd = cad_non_design_by_base($m[1], $m[2])) !== null) {
+            cad_not_a_design($nd);
+        }
         http_response_code(404);
         echo 'Not found';
         exit;

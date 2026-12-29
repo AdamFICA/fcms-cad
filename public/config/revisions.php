@@ -455,11 +455,42 @@ function cad_rev_kind(string $rel): string {
     };
 }
 
-/** Design sources (root .json/.sc other than project.json) at a revision. */
-function cad_rev_sources(string $slug, array $tree): array {
+/**
+ * True when a root file of a revision snapshot is a SolidCraft design. Every .sc counts;
+ * a .json counts only when its content at that commit is a design document (cad_json_is_design),
+ * so generator-params.json and similar settings files are left out.
+ * $commit '' means the current working copy (used when only the file names matter).
+ */
+function cad_rev_source_is_design(string $slug, string $commit, string $rel): bool {
+    $ext = strtolower(pathinfo($rel, PATHINFO_EXTENSION));
+    if ($ext === 'sc') {
+        return true;
+    }
+    if ($ext !== 'json' || strtolower($rel) === 'project.json') {
+        return false;
+    }
+    if ($commit === '' || $slug === '') {
+        // No snapshot given: fall back to the working copy when the file is still there.
+        $path = $slug !== '' ? CAD_DESIGNS . '/' . $slug . '/' . $rel : '';
+        if ($path !== '' && is_file($path)) {
+            return cad_path_is_design($path);
+        }
+        return !preg_match('/(^|[-_])params\.json$/', strtolower($rel));
+    }
+    $full = cad_rev_full_commit($commit);
+    if ($full === '') {
+        return false;
+    }
+    $r = cad_git(['show', $full . ':' . $slug . '/' . $rel]);
+    return $r['code'] === 0 && cad_json_is_design($r['stdout']);
+}
+
+/** Design sources (root .json/.sc that are real SolidCraft designs) at a revision. */
+function cad_rev_sources(string $slug, array $tree, string $commit = ''): array {
     $out = [];
     foreach ($tree as $rel => $size) {
-        if (!str_contains($rel, '/') && preg_match('/\.(json|sc)$/i', $rel) && strtolower($rel) !== 'project.json') {
+        if (!str_contains($rel, '/') && preg_match('/\.(json|sc)$/i', $rel) && strtolower($rel) !== 'project.json'
+            && cad_rev_source_is_design($slug, $commit, $rel)) {
             $out[] = $rel;
         }
     }
@@ -474,7 +505,7 @@ function cad_rev_cache_dir(string $slug, string $commit): string {
  * STL files available for a revision: stored ones plus one generated per design source.
  * @return list<array{name:string, rel:string, generated:bool, source:string}>
  */
-function cad_rev_stls(string $slug, array $tree): array {
+function cad_rev_stls(string $slug, array $tree, string $commit = ''): array {
     $out = [];
     $have = [];
     foreach ($tree as $rel => $size) {
@@ -484,7 +515,7 @@ function cad_rev_stls(string $slug, array $tree): array {
         }
     }
     $bases = [];
-    foreach (cad_rev_sources($slug, $tree) as $src) {
+    foreach (cad_rev_sources($slug, $tree, $commit) as $src) {
         $base = pathinfo($src, PATHINFO_FILENAME);
         $ext = strtolower(pathinfo($src, PATHINFO_EXTENSION));
         // Prefer the .json source when both .json and .sc exist.
@@ -510,7 +541,7 @@ function cad_rev_build_stl(string $slug, string $commit, string $stlName): ?stri
     }
     $tree = cad_rev_tree($slug, $full);
     $source = '';
-    foreach (cad_rev_stls($slug, $tree) as $s) {
+    foreach (cad_rev_stls($slug, $tree, $full) as $s) {
         if ($s['generated'] && $s['rel'] === $stlName) {
             $source = $s['source'];
         }
@@ -758,7 +789,7 @@ function cad_revisions_panel(string $slug): string {
     return $h . '</section>';
 }
 
-function cad_rev_files_table(string $slug, array $rev, array $tree): string {
+function cad_rev_files_table(string $slug, array $rev, array $tree, string $commit = ''): string {
     $label = $rev['label'];
     $h = '';
     $groups = [
@@ -775,11 +806,15 @@ function cad_rev_files_table(string $slug, array $rev, array $tree): string {
         'other' => 'Other files',
     ];
     $by = [];
-    foreach (cad_rev_stls($slug, $tree) as $s) {
+    foreach (cad_rev_stls($slug, $tree, $commit) as $s) {
         $by['stl'][] = $s;
     }
     foreach ($tree as $rel => $size) {
         $k = cad_rev_kind($rel);
+        // A root .json that is not a SolidCraft design (generator settings, ...) is listed as another file, without a Web Editor link.
+        if ($k === 'source' && !str_contains($rel, '/') && !cad_rev_source_is_design($slug, $commit, $rel)) {
+            $k = 'other';
+        }
         if ($k === 'stl' || !cad_rev_path_ok($rel)) {
             continue;
         }
@@ -840,11 +875,11 @@ function cad_revision_page(array $user, string $slug, string $label): void {
     }
     $same = $commit !== '' && cad_rev_is_current_tree($slug, $commit);
     $body .= '<p class="muted small">' . ($same ? 'These files are the same as the current project files.' : 'These files are the saved snapshot of this revision and may differ from the current project files.') . '</p>';
-    if (cad_rev_editor_href($slug, $rev['label'], $tree) !== null) {
+    if (cad_rev_editor_href($slug, $rev['label'], $tree, $commit) !== null) {
         $body .= '<p class="note">Open in Web Editor loads the design exactly as it was saved at Rev ' . cad_h($rev['label']) . ', not the current project files. The Web Editor cannot save back into CAD Repo, so nothing you do there changes this revision or the project.</p>';
     }
-    $body .= '<section class="panel" id="revision-files"><h2>Files at Rev ' . cad_h($rev['label']) . '</h2>' . cad_rev_files_table($slug, $rev, $tree) . '</section>';
-    cad_layout('Rev ' . $rev['label'] . ' · ' . cad_project_title($slug, $meta), $body, $user, '/', cad_rev_editor_href($slug, $rev['label'], $tree));
+    $body .= '<section class="panel" id="revision-files"><h2>Files at Rev ' . cad_h($rev['label']) . '</h2>' . cad_rev_files_table($slug, $rev, $tree, $commit) . '</section>';
+    cad_layout('Rev ' . $rev['label'] . ' · ' . cad_project_title($slug, $meta), $body, $user, '/', cad_rev_editor_href($slug, $rev['label'], $tree, $commit));
     exit;
 }
 
@@ -1023,9 +1058,9 @@ function cad_revision_post(array $user, string $slug, string $action): void {
 // ---------------------------------------------------------------- web editor
 
 /** Design sources of a revision in the cad_design_files() shape, for cad_pick_editor_file(). */
-function cad_rev_design_files(array $tree): array {
+function cad_rev_design_files(array $tree, string $slug = '', string $commit = ''): array {
     $out = [];
-    foreach (cad_rev_sources('', $tree) as $rel) {
+    foreach (cad_rev_sources($slug, $tree, $commit) as $rel) {
         $out[] = ['rel' => $rel, 'name' => $rel, 'size' => (int)$tree[$rel], 'mtime' => 0];
     }
     return $out;
@@ -1051,8 +1086,8 @@ function cad_rev_editor_link(string $slug, string $label, string $name): string 
 }
 
 /** Nav "Open in Web Editor" target for a revision page: same pick as the project page, from the revision snapshot. */
-function cad_rev_editor_href(string $slug, string $label, array $tree): ?string {
-    $file = cad_pick_editor_file(cad_rev_design_files($tree));
+function cad_rev_editor_href(string $slug, string $label, array $tree, string $commit = ''): ?string {
+    $file = cad_pick_editor_file(cad_rev_design_files($tree, $slug, $commit));
     if ($file === null) {
         return null;
     }
@@ -1082,7 +1117,7 @@ function cad_revision_send_sc(string $slug, string $label, string $base): void {
     $tree = cad_rev_tree($slug, $commit);
     $scName = null;
     $jsonName = null;
-    foreach (cad_rev_sources($slug, $tree) as $rel) {
+    foreach (cad_rev_sources($slug, $tree, $commit) as $rel) {
         if (pathinfo($rel, PATHINFO_FILENAME) !== $base || !cad_rev_path_ok($rel)) {
             continue;
         }
@@ -1093,6 +1128,12 @@ function cad_revision_send_sc(string $slug, string $label, string $base): void {
         }
     }
     if ($scName === null && $jsonName === null) {
+        foreach (array_keys($tree) as $rel) {
+            if (!str_contains($rel, '/') && strtolower(pathinfo($rel, PATHINFO_FILENAME)) === strtolower($base)
+                && preg_match('/\.json$/i', $rel) && cad_rev_path_ok($rel)) {
+                cad_not_a_design($rel);
+            }
+        }
         cad_rev_not_found();
     }
     cad_session_release();

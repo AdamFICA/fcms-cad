@@ -308,3 +308,29 @@ function cad_3mf_gridfinity_brim_field(array $in): string {
         . (cad_3mf_gridfinity_brim_enabled($in) ? ' checked' : '')
         . '> Add the print preset\'s brim to the .3MF (off by default for Gridfinity)</label>';
 }
+
+/**
+ * Print orientation default for a saved project.
+ * project.json "print_flip_z": true rotates the 3MF mesh 180 deg around X so
+ * the design's top face (z = H) sits flat on the build plate (z = 0).
+ * Shipping brackets default to true so their debossed label face prints down
+ * against the build plate; STL and source designs stay in design orientation.
+ */
+function cad_3mf_project_flip_z(string $slug): bool {
+    if (!defined('CAD_DESIGNS') || !preg_match('/^[a-z0-9][a-z0-9_-]{0,62}$/', $slug)) {
+        return false;
+    }
+    $path = CAD_DESIGNS . '/' . $slug . '/project.json';
+    if (!is_file($path)) {
+        return false;
+    }
+    $doc = json_decode((string)file_get_contents($path), true);
+    if (!is_array($doc)) {
+        return false;
+    }
+    if (isset($doc['print_flip_z']) && is_bool($doc['print_flip_z'])) {
+        return $doc['print_flip_z'];
+    }
+    $generator = is_array($doc['generator'] ?? null) ? (string)($doc['generator']['name'] ?? '') : '';
+    return $generator === 'bracket-generator';
+}

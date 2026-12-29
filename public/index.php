@@ -1716,8 +1716,30 @@ function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf)
     $h .= '<input type="hidden" name="commit_present" value="1">';
 
     // Models / plates
+    $jsonStems = [];
+    foreach ($files as $f) {
+        if (strtolower((string)pathinfo($f['rel'], PATHINFO_EXTENSION)) === 'json') {
+            $dir = pathinfo($f['rel'], PATHINFO_DIRNAME);
+            $stem = strtolower(($dir === '.' ? '' : $dir . '/') . pathinfo($f['rel'], PATHINFO_FILENAME));
+            $jsonStems[$stem] = true;
+        }
+    }
+    $hasDuplicateSc = false;
+    foreach ($files as $f) {
+        if (strtolower((string)pathinfo($f['rel'], PATHINFO_EXTENSION)) === 'sc') {
+            $dir = pathinfo($f['rel'], PATHINFO_DIRNAME);
+            $stem = strtolower(($dir === '.' ? '' : $dir . '/') . pathinfo($f['rel'], PATHINFO_FILENAME));
+            if (isset($jsonStems[$stem])) {
+                $hasDuplicateSc = true;
+                break;
+            }
+        }
+    }
     $h .= '<fieldset class="checks plates"><legend>Models / Plates</legend>';
-    $h .= '<p class="muted small">Each checked design becomes one plate, in the order listed.' . ($hasTiles ? ' Tile files are pre-selected; the master is left out.' : '') . '</p>';
+    $h .= '<p class="muted small">Each checked design becomes one plate, in the order listed.'
+        . ($hasTiles ? ' Tile files are pre-selected; the master is left out.' : '')
+        . ($hasDuplicateSc ? ' Matching .sc copies of a .json design are left unchecked.' : '')
+        . '</p>';
     foreach ($files as $f) {
         $bn = pathinfo($f['name'], PATHINFO_FILENAME);
         $isTile = str_contains($bn, '-tile-');
@@ -1725,6 +1747,15 @@ function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf)
         // Assemblies combine other designs; leave them out by default but allow manual selection.
         if (count($files) > 1 && stripos($f['name'], 'assembly') !== false) {
             $checked = false;
+        }
+        // When both foo.json and foo.sc exist in the same folder, they are two copies of the same
+        // design; pre-select only the .json so clicking Generate doesn't create duplicate plates.
+        if (strtolower((string)pathinfo($f['rel'], PATHINFO_EXTENSION)) === 'sc') {
+            $dir = pathinfo($f['rel'], PATHINFO_DIRNAME);
+            $stem = strtolower(($dir === '.' ? '' : $dir . '/') . pathinfo($f['rel'], PATHINFO_FILENAME));
+            if (isset($jsonStems[$stem])) {
+                $checked = false;
+            }
         }
         $id = 'plate-' . preg_replace('/[^A-Za-z0-9_-]/', '_', $f['rel']);
         $h .= '<div class="plate-row"><label class="check" for="' . cad_h($id) . '"><input type="checkbox" id="' . cad_h($id) . '" name="designs[]" value="' . cad_h($f['rel']) . '"' . ($checked ? ' checked' : '') . '> <span>' . cad_h($f['rel']) . '</span></label>';

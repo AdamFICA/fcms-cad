@@ -626,7 +626,7 @@ function cad_bracket_handle_post(array $user): string {
         // 3mf download or save: pack with the preset engine.
         cad_job_stage_safe('Building with solidcraft-cli', 10, ($action === '3mf' ? ['build', 'pack'] : ['build', 'pack', 'save']));
         $dest = $stage['dir'] . '/' . $base . '.3mf';
-        $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => $spec['preset'] . ' shipping bracket']], $dest, ['preset' => $presetId]);
+        $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => $spec['preset'] . ' shipping bracket']], $dest, ['preset' => $presetId, 'flip_z' => true]);
         if (!$built['ok'] || !is_file($dest)) {
             return 'Could not build the .3mf: ' . (string)($built['error'] ?? 'unknown error');
         }

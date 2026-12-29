@@ -211,11 +211,13 @@ function cad_ensure_stl(string $slug, string $designRel): array {
 /**
  * Stream an STL (binary or ASCII) and write a deduplicated 3MF object model file.
  * Vertices are moved so the XY bounding-box centre is at the origin and z_min is 0.
- * If rotate, the mesh is turned 90 degrees about Z first.
+ * If flipZ, the mesh is rotated 180 degrees about X (rigid rotation, no mirroring)
+ * so the design's top face (z = H) sits flat at z = 0 on the build plate.
+ * If rotate, the mesh is turned 90 degrees about Z as well.
  *
- * @return array{vertices:int, triangles:int, stl_triangles:int, width:float, depth:float, height:float, rotated:bool}
+ * @return array{vertices:int, triangles:int, stl_triangles:int, width:float, depth:float, height:float, rotated:bool, flipped_z:bool}
  */
-function cad_stl_to_object_model(string $stl, string $outFile, int $meshId, bool $rotate): array {
+function cad_stl_to_object_model(string $stl, string $outFile, int $meshId, bool $rotate, bool $flipZ = false): array {
     $fh = fopen($stl, 'rb');
     if ($fh === false) {
         throw new RuntimeException('Could not read ' . basename($stl));
@@ -234,11 +236,15 @@ function cad_stl_to_object_model(string $stl, string $outFile, int $meshId, bool
     $min = [INF, INF, INF];
     $max = [-INF, -INF, -INF];
     $count = 0;
-    $visit = function (array $tri) use (&$min, &$max, &$count, $rotate): void {
+    $visit = function (array $tri) use (&$min, &$max, &$count, $rotate, $flipZ): void {
         for ($k = 0; $k < 3; $k++) {
             $x = $tri[3 * $k];
             $y = $tri[3 * $k + 1];
             $z = $tri[3 * $k + 2];
+            if ($flipZ) {
+                $y = -$y;
+                $z = -$z;
+            }
             if ($rotate) {
                 [$x, $y] = [-$y, $x];
             }
@@ -322,12 +328,16 @@ function cad_stl_to_object_model(string $stl, string $outFile, int $meshId, bool
     $vbuf = '';
     $tbuf = '';
     $written = 0;
-    $scan(function (array $tri) use (&$map, &$verts, &$vbuf, &$tbuf, &$written, $out, $tf, $rotate, $cx, $cy, $z0): void {
+    $scan(function (array $tri) use (&$map, &$verts, &$vbuf, &$tbuf, &$written, $out, $tf, $rotate, $flipZ, $cx, $cy, $z0): void {
         $ids = [];
         for ($k = 0; $k < 3; $k++) {
             $x = $tri[3 * $k];
             $y = $tri[3 * $k + 1];
             $z = $tri[3 * $k + 2];
+            if ($flipZ) {
+                $y = -$y;
+                $z = -$z;
+            }
             if ($rotate) {
                 [$x, $y] = [-$y, $x];
             }
@@ -385,6 +395,7 @@ function cad_stl_to_object_model(string $stl, string $outFile, int $meshId, bool
         'depth' => $max[1] - $min[1],
         'height' => $max[2] - $min[2],
         'rotated' => $rotate,
+        'flipped_z' => $flipZ,
     ];
 }
 
@@ -475,6 +486,7 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
     $presetId = isset($options['preset']) && is_string($options['preset']) ? $options['preset'] : '';
     $overrides = isset($options['overrides']) && is_array($options['overrides']) ? $options['overrides'] : [];
     $brim = isset($options['brim']) && is_bool($options['brim']) ? $options['brim'] : cad_3mf_project_brim($slug);
+    $flipZ = isset($options['flip_z']) && is_bool($options['flip_z']) ? $options['flip_z'] : cad_3mf_project_flip_z($slug);
     $overrides = cad_3mf_brim_overrides($brim, $overrides);
     $resolved = cad_3mf_resolve_settings($presetId, $overrides);
     if (!$resolved['ok']) {
@@ -518,7 +530,7 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
             $rotate = ($bb['width'] > CAD_3MF_BED && $bb['depth'] <= CAD_3MF_BED);
             $meshId = 2 * $i + 1;
             $objFile = $tmpDir . '/object_' . ($i + 1) . '.model';
-            $info = cad_stl_to_object_model($stl['path'], $objFile, $meshId, $rotate);
+            $info = cad_stl_to_object_model($stl['path'], $objFile, $meshId, $rotate, $flipZ);
             $w = $info['width'];
             $dp = $info['depth'];
             if ($w > CAD_3MF_BED + 0.001 || $dp > CAD_3MF_BED + 0.001) {

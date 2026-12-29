@@ -1,0 +1,5 @@
+# CAD Repo: keep SolidCraft on the newest stable release (daily 03:15 America/New_York = 08:15 UTC;
+# the server clock is UTC). Does nothing when already current. Log: exports/.solidcraft-upgrade/upgrade.log
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+15 8 * * * /home/howie/dev/fcms-cad/scripts/upgrade-solidcraft.sh latest >/dev/null 2>&1

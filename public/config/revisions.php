@@ -211,8 +211,50 @@ function cad_rev_tag_commit(string $slug, string $label): string {
 function cad_rev_write(string $slug, array $revs): bool {
     $meta = cad_project_meta($slug);
     usort($revs, fn($a, $b) => cad_rev_label_index($a['label']) <=> cad_rev_label_index($b['label']));
-    $meta['revisions'] = array_values($revs);
+    // cad_revisions() normalizes entries; keep extra per-revision keys (e.g. solidcraft_version)
+    // from the stored document so rewriting revisions does not drop them.
+    $stored = [];
+    $rawDoc = cad_sc_raw_meta($slug);
+    foreach ((array)($rawDoc['revisions'] ?? []) as $r) {
+        if (is_array($r)) {
+            $stored[cad_rev_norm_label($r['label'] ?? '')] = $r;
+        }
+    }
+    $out = [];
+    foreach (array_values($revs) as $r) {
+        $extra = $stored[$r['label'] ?? ''] ?? [];
+        foreach ($extra as $k => $v) {
+            if (!array_key_exists($k, $r)) {
+                $r[$k] = $v;
+            }
+        }
+        $out[] = $r;
+    }
+    $meta['revisions'] = $out;
     return cad_project_meta_write($slug, $meta);
+}
+
+/** Record the running SolidCraft version on one revision entry (raw document write). */
+function cad_rev_stamp_solidcraft(string $slug, string $label): void {
+    try {
+        $v = cad_solidcraft_version();
+        $doc = cad_sc_raw_meta($slug);
+        if ($v === '' || $doc === null || !is_array($doc['revisions'] ?? null)) {
+            return;
+        }
+        $changed = false;
+        foreach ($doc['revisions'] as &$r) {
+            if (is_array($r) && cad_rev_norm_label($r['label'] ?? '') === $label && !isset($r['solidcraft_version'])) {
+                $r['solidcraft_version'] = $v;
+                $changed = true;
+            }
+        }
+        unset($r);
+        if ($changed) {
+            cad_sc_raw_meta_write($slug, $doc);
+        }
+    } catch (Throwable $e) {
+    }
 }
 
 function cad_rev_clean_text(mixed $v, int $max): string {
@@ -279,6 +321,7 @@ function cad_revision_create(string $slug, array $user, string $label, string $s
     if (!cad_rev_write($slug, $revs)) {
         return [false, 'Could not write project.json.'];
     }
+    cad_rev_stamp_solidcraft($slug, $label);
     $c = cad_rev_commit_paths([$slug . '/project.json'], 'Record Rev ' . $label . ' of ' . $slug . ': ' . $summary, $user);
     if ($c['code'] !== 0 && !str_contains($c['stdout'] . $c['stderr'], 'nothing to commit')) {
         return [false, 'Rev ' . $label . ' was written, but the Git commit failed: ' . trim($c['stderr'] . ' ' . $c['stdout'])];

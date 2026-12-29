@@ -1418,6 +1418,7 @@ function cad_bit_handle_post(array $user): string {
         $meta['owner'] = cad_owner_identity($user);
         cad_project_meta_write($slug, $meta);
         cad_project_stamp_creator($slug, $user);
+        cad_stamp_solidcraft_version($slug);
         $message = $naming['message'];
         cad_job_stage_safe('Rendering thumbnail', 92);
         $thumb = cad_thumb_auto($slug);

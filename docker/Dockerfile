@@ -8,7 +8,7 @@ ARG SOLIDCRAFT_CLI_SHA256=a08192e8cc7cf81939b4c66b193b2ed805a3ddeda1e28fc08987d3
 ARG SOLIDCRAFT_WEB_SHA256=bfdeb292588865a5a891cd47f78f671348bb898adc7dd85f29d7921e8f43ab4e
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git unzip curl ca-certificates \
+    git unzip curl ca-certificates python3 \
     && a2enmod rewrite headers remoteip \
     && rm -rf /var/lib/apt/lists/*
 

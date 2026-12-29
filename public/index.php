@@ -73,7 +73,7 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
     }
     echo $body;
     echo '</main>';
-    echo '<footer class="ver">' . cad_footer_version() . '</footer>';
+    echo '<footer class="ver">' . cad_footer_version() . cad_sc_footer_status() . '</footer>';
     echo cad_time_js();
     echo '</body></html>';
 }
@@ -384,7 +384,11 @@ if ($path === '/new') {
                         if ($message === '') {
                             $message = 'Add ' . $slug . '/' . $name;
                         }
-                        if ($isNewProject && cad_project_stamp_creator($slug, $user)) {
+                        if ($isNewProject) {
+                            cad_project_stamp_creator($slug, $user);
+                            cad_stamp_solidcraft_version($slug);
+                        }
+                        if ($isNewProject) {
                             $c = cad_git_commit_paths([$slug . '/' . $name, $slug . '/project.json'], $message, $user);
                         } else {
                             $c = cad_git_commit($slug . '/' . $name, $message, $user);
@@ -466,6 +470,9 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     }
 
     $body .= cad_visibility_panel($slug);
+
+    // ---- SolidCraft version record and "Update files" ----
+    $body .= cad_sc_version_panel($slug, $user);
 
     // ---- Project Info ----
     $body .= '<section class="panel" id="project-info"><div class="panel-head"><h2>Project Info</h2>';
@@ -778,7 +785,11 @@ if ($path === '/upload' && $method === 'POST') {
     if ($message === '') {
         $message = 'Upload ' . $slug . '/' . $orig;
     }
-    if ($isNewProject && cad_project_stamp_creator($slug, $user)) {
+    if ($isNewProject) {
+        cad_project_stamp_creator($slug, $user);
+        cad_stamp_solidcraft_version($slug);
+    }
+    if ($isNewProject) {
         $c = cad_git_commit_paths([$slug . '/' . $orig, $slug . '/project.json'], $message, $user);
     } else {
         $c = cad_git_commit($slug . '/' . $orig, $message, $user);
@@ -833,6 +844,9 @@ if ($path === '/build' && $method === 'POST') {
         cad_flash('Exported, but measurement failed: ' . trim($eval['stderr'] !== '' ? $eval['stderr'] : $eval['stdout']), 'err');
     } else {
         cad_flash('Built ' . $rel . '. STEP, STL, SC and measurements are ready to download.');
+        if (cad_stamp_solidcraft_version($slug)) {
+            cad_git_commit_paths([$slug . '/project.json'], 'Record SolidCraft ' . cad_solidcraft_version() . ' build of ' . $rel, $user);
+        }
     }
     cad_redirect('/project/' . rawurlencode($slug));
 }
@@ -1482,9 +1496,10 @@ if ($path === '/print-file/generate' && $method === 'POST') {
     }
     $kind = 'ok';
     $committed = false;
+    cad_stamp_solidcraft_version($slug);
     if ($commit) {
         $msgText = 'Generate multi-plate ' . $output . ' (' . $plates . ', ' . $resolved['preset'] . ')';
-        [$ok, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/print-files/' . $output], $msgText, $user), $ok);
+        [$ok, $kind] = cad_commit_note(cad_git_commit_paths([$slug . '/print-files/' . $output, $slug . '/project.json'], $msgText, $user), $ok);
         $committed = $kind === 'ok';
     } else {
         $ok .= ' Not committed to Git.';
@@ -1511,6 +1526,15 @@ if ($path === '/print-file/generate' && $method === 'POST') {
     cad_redirect($back . '#print-files');
 }
 
+
+if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/update-files$#', $path, $m) && $method === 'POST') {
+    cad_sc_update_post($user, $m[1]);
+    exit;
+}
+if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/update-files/status$#', $path, $m) && $method === 'GET') {
+    cad_sc_update_status($user, $m[1]);
+    exit;
+}
 
 if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/revision/([A-Za-z]{1,12})$#', $path, $m) && $method === 'GET') {
     cad_revision_page($user, $m[1], $m[2]);

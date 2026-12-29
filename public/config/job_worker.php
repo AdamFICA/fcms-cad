@@ -28,6 +28,11 @@ $post = is_array($req['post'] ?? null) ? $req['post'] : [];
 $GLOBALS['cad_current_job'] = $id;
 $GLOBALS['cad_staged_ids'] = [];
 
+if ($generator === 'sc-update') {
+    cad_sc_update_worker($id, $req);
+    exit(0);
+}
+
 if ($generator === 'thumbnail') {
     cad_job_update($id, ['state' => 'running', 'stage' => 'Rendering thumbnail', 'percent' => 10, 'pid' => getmypid(), 'started' => microtime(true)]);
     register_shutdown_function(static function () use ($id, $user): void {

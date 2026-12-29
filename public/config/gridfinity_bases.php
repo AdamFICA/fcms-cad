@@ -711,6 +711,7 @@ function cad_gbase_handle_post(array $user): string {
         $meta['owner'] = cad_owner_identity($user);
         cad_project_meta_write($slug, $meta);
         cad_project_stamp_creator($slug, $user);
+        cad_stamp_solidcraft_version($slug);
         if (function_exists('cad_thumb_auto')) {
             cad_job_stage_safe('Rendering thumbnail', 92);
             cad_thumb_auto($slug);

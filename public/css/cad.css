@@ -260,3 +260,12 @@ form.is-building button[type=submit] { opacity: .55; cursor: not-allowed; }
 .rev-compare-col img { width: 100%; max-width: 520px; border: 1px solid #e2e4e8; border-radius: 6px; }
 .rev-params td { vertical-align: top; }
 @media (max-width: 720px) { .rev-item { flex-direction: column; } .rev-compare { grid-template-columns: 1fr; } }
+
+/* Generator Save area: auto project name and commit message. */
+button.linklike.autoname-reset { background: none; color: #1d4ed8; padding: 0; border: 0; font: inherit; text-decoration: underline; cursor: pointer; display: inline; }
+.autoname-hint { display: block; margin-top: 3px; }
+.autoname-collision { display: block; margin-top: 3px; color: #92400e; }
+.autoname-collision[hidden] { display: none; }
+button.linklike.autoname-reset[hidden] { display: none !important; }
+.autoname-row input[type=text] { width: 100%; box-sizing: border-box; }
+.autoname-row { grid-template-columns: minmax(0, 1fr); }

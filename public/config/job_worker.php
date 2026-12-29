@@ -25,6 +25,50 @@ $post = is_array($req['post'] ?? null) ? $req['post'] : [];
 $GLOBALS['cad_current_job'] = $id;
 $GLOBALS['cad_staged_ids'] = [];
 
+if ($generator === 'thumbnail') {
+    cad_job_update($id, ['state' => 'running', 'stage' => 'Rendering thumbnail', 'percent' => 10, 'pid' => getmypid(), 'started' => microtime(true)]);
+    register_shutdown_function(static function () use ($id, $user): void {
+        $job = cad_job_read($id);
+        if ($job !== null && in_array($job['state'] ?? '', ['queued', 'running'], true)) {
+            cad_job_update($id, ['state' => 'failed', 'stage' => 'Failed', 'error' => 'The thumbnail render stopped unexpectedly. Please try again.']);
+        }
+        cad_job_release_user_lock($user, $id);
+    });
+    $slug = strtolower(trim((string)($post['project'] ?? '')));
+    $mode = (string)($post['mode'] ?? 'auto');
+    if (!in_array($mode, ['auto', 'additional', 'main'], true)) {
+        $mode = 'auto';
+    }
+    $back = '/project/' . rawurlencode($slug);
+    try {
+        if (!cad_slug_ok($slug) || !is_dir(CAD_DESIGNS . '/' . $slug) || !cad_can_view_project($slug, $user)) {
+            cad_job_finish_redirect($back, '');
+            exit(0);
+        }
+        if ($mode !== 'auto' && !cad_can_manage_visibility($slug, $user)) {
+            cad_job_finish_redirect($back, '');
+            exit(0);
+        }
+        $t = cad_thumb_update($slug, $mode);
+        if (!$t['ok']) {
+            cad_job_update($id, ['state' => 'failed', 'stage' => 'Failed', 'error' => 'Thumbnail not generated. ' . $t['message'], 'back' => $back]);
+            exit(0);
+        }
+        $msg = $t['message'];
+        if ($t['changed']) {
+            cad_job_stage_safe('Committing thumbnail', 96);
+            $verb = $mode === 'auto' ? 'Add' : 'Generate';
+            $c = cad_git_commit_paths([$slug . '/photos', $slug . '/project.json'], $verb . ' CAD thumbnail for ' . $slug . ' (from ' . $t['source'] . ')', $user);
+            [$msg, $kind] = cad_commit_note($c, 'Generated thumbnail ' . $t['file'] . ' from ' . $t['source'] . ' in ' . $t['seconds'] . ' s and committed it.');
+            cad_flash($msg, $kind);
+        }
+        cad_job_finish_redirect($back . '#photos', $t['changed'] ? 'Thumbnail ready.' : 'Thumbnail unchanged.');
+    } catch (Throwable $e) {
+        cad_job_update($id, ['state' => 'failed', 'stage' => 'Failed', 'error' => 'The thumbnail render failed: ' . $e->getMessage()]);
+    }
+    exit(0);
+}
+
 cad_job_update($id, ['state' => 'running', 'stage' => 'Generating design', 'percent' => 3, 'pid' => getmypid(), 'started' => microtime(true)]);
 
 register_shutdown_function(static function () use ($id, $user): void {

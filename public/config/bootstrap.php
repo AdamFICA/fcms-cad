@@ -753,3 +753,4 @@ require_once __DIR__ . '/zip.php';
 require_once __DIR__ . '/threemf.php';
 require_once __DIR__ . '/project.php';
 require_once __DIR__ . '/jobs.php';
+require_once __DIR__ . '/thumbnails.php';

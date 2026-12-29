@@ -377,7 +377,8 @@ if ($path === '/new') {
                         } else {
                             cad_flash('Created ' . $slug . '/' . $name . ' and committed it.');
                         }
-                        cad_redirect('/project/' . rawurlencode($slug));
+                        $thumbJob = cad_thumb_after_design_saved($slug, $user);
+                        cad_redirect($thumbJob !== null ? '/generator-job?id=' . $thumbJob : '/project/' . rawurlencode($slug));
                     }
                 }
             }
@@ -547,6 +548,24 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
             $body .= '<button class="danger small" type="submit">Delete</button></form></figure>';
         }
         $body .= '</div>';
+    }
+    if (cad_can_manage_visibility($slug, $user) && cad_thumb_source($slug) !== null) {
+        $thumbSrc = cad_thumb_source($slug);
+        $thumbGen = cad_thumb_generated($slug, $meta);
+        $thumbHand = cad_thumb_handmade($slug, $meta);
+        $body .= '<form class="thumb-generate" method="post" action="' . cad_h(cad_url('/project/' . rawurlencode($slug) . '/thumbnail')) . '">';
+        $body .= '<input type="hidden" name="csrf" value="' . $csrf . '">';
+        if ($thumbHand && !$thumbGen) {
+            $body .= '<label class="small">This project already has pictures. <select name="placement">';
+            $body .= '<option value="additional" selected>Add the render as an additional picture</option>';
+            $body .= '<option value="main">Make the render the main picture (keeps the others)</option>';
+            $body .= '</select></label> ';
+        } elseif ($thumbHand && $thumbGen && ($photos[0]['file'] ?? '') !== $thumbGen[0]) {
+            $body .= '<label class="small"><input type="checkbox" name="placement" value="main"> Make the thumbnail the main picture</label> ';
+        }
+        $label = $thumbGen ? 'Regenerate thumbnail' : 'Generate thumbnail';
+        $body .= '<button type="submit" class="secondary">' . $label . '</button>';
+        $body .= ' <span class="muted small">Renders an isometric picture of ' . cad_h($thumbSrc['label']) . '.</span></form>';
     }
     $body .= '<details class="edit-meta"><summary>Upload a photo</summary>';
     $body .= '<form class="card wide" method="post" action="' . cad_h(cad_url('/photo/upload')) . '" enctype="multipart/form-data">';
@@ -739,7 +758,8 @@ if ($path === '/upload' && $method === 'POST') {
     } else {
         cad_flash('Uploaded and committed ' . $slug . '/' . $orig . '.');
     }
-    cad_redirect('/project/' . rawurlencode($slug));
+    $thumbJob = cad_thumb_after_design_saved($slug, $user);
+    cad_redirect($thumbJob !== null ? '/generator-job?id=' . $thumbJob : '/project/' . rawurlencode($slug));
 }
 
 if ($path === '/build' && $method === 'POST') {
@@ -897,6 +917,49 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/meta$#', $path, $m) && $me
 }
 
 // ---- project visibility ----
+if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/thumbnail$#', $path, $m)) {
+    $slug = $m[1];
+    $back = '/project/' . rawurlencode($slug);
+    if ($method !== 'POST') {
+        cad_redirect($back);
+    }
+    // The central guard already hides private projects from anyone who cannot view them.
+    if (!is_dir(CAD_DESIGNS . '/' . $slug)) {
+        cad_access_not_found();
+    }
+    if (!cad_can_manage_visibility($slug, $user)) {
+        http_response_code(403);
+        cad_layout('Not allowed', '<h1>Not allowed</h1><p>Only the project owner or an admin can generate its thumbnail.</p><p><a href="' . cad_h(cad_url($back)) . '">Back to project</a></p>', $user);
+        exit;
+    }
+    if (!cad_csrf_ok()) {
+        cad_flash('The form expired. Try again.', 'err');
+        cad_redirect($back . '#photos');
+    }
+    if (cad_thumb_source($slug) === null) {
+        cad_flash('No design, STL or .3mf file to render.', 'err');
+        cad_redirect($back . '#photos');
+    }
+    $placement = (string)($_POST['placement'] ?? 'additional');
+    if (!in_array($placement, ['additional', 'main'], true)) {
+        $placement = 'additional';
+    }
+    if (!cad_thumb_handmade($slug) && !cad_thumb_generated($slug)) {
+        $placement = 'main';
+    }
+    cad_session_release();
+    $start = cad_job_start('thumbnail', $user, ['project' => $slug, 'mode' => $placement, 'action' => 'thumbnail']);
+    if (!$start['ok']) {
+        cad_flash((string)$start['error'], 'err');
+        cad_redirect($back . '#photos');
+    }
+    if (!empty($start['attached'])) {
+        cad_flash('Another build is already running for you. Wait for it to finish, then generate the thumbnail.', 'err');
+        cad_redirect($back . '#photos');
+    }
+    cad_redirect('/generator-job?id=' . $start['id']);
+}
+
 if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/visibility$#', $path, $m)) {
     $slug = $m[1];
     $back = '/project/' . rawurlencode($slug);

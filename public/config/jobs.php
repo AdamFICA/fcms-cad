@@ -373,13 +373,19 @@ function cad_job_page(array $user): void {
         cad_layout('Build not found', '<h1>Build not found</h1><p><a href="' . cad_h(cad_url('/')) . '">Back to CAD Repo</a></p>', $user);
         return;
     }
+    $isThumb = ($job['generator'] ?? '') === 'thumbnail';
     $back = ($job['generator'] ?? '') === 'brackets' ? '/brackets' : '/bit-holder';
-    $h = '<h1>Building your model</h1>';
+    if ($isThumb) {
+        $req = json_decode((string)@file_get_contents(cad_job_dir($id) . '/request.json'), true);
+        $tslug = is_array($req) ? strtolower(trim((string)($req['post']['project'] ?? ''))) : '';
+        $back = cad_slug_ok($tslug) && cad_can_view_project($tslug, $user) ? '/project/' . rawurlencode($tslug) : '/';
+    }
+    $h = $isThumb ? '<h1>Rendering thumbnail</h1>' : '<h1>Building your model</h1>';
     if (!empty($job['created'])) {
         $h .= '<p class="muted">Started ' . cad_time((float)$job['created']) . '</p>';
     }
     $h .= '<div id="cad-job-progress" class="panel cad-progress"></div>';
-    $h .= '<p><a href="' . cad_h(cad_url($back)) . '">Back to the generator</a></p>';
+    $h .= '<p><a href="' . cad_h(cad_url($back)) . '">' . ($isThumb ? 'Back to the project' : 'Back to the generator') . '</a></p>';
     $h .= cad_job_progress_js($id, true);
     cad_layout('Building', $h, $user, $back);
 }

@@ -656,6 +656,7 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
             $rel = $slug . '/print-files/' . $pf['name'];
             $body .= '<tr><td>' . cad_h($pf['name']) . '</td><td>' . cad_h(cad_human_size((int)$pf['size'])) . '</td><td>' . cad_time((int)$pf['mtime']) . '</td><td class="actions">';
             $body .= '<a class="btn" href="' . cad_h(cad_url('/download?kind=print&path=' . rawurlencode($rel))) . '">Download .3mf</a>';
+            $body .= cad_nozzle_selector(['kind' => 'print', 'path' => $rel], 'nozzle-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $pf['name']));
             $body .= '<form class="inline" method="post" action="' . cad_h(cad_url('/print-file/delete')) . '" onsubmit="return confirm(\'Delete this .3mf file?\');">';
             $body .= '<input type="hidden" name="csrf" value="' . $csrf . '"><input type="hidden" name="project" value="' . cad_h($slug) . '"><input type="hidden" name="file" value="' . cad_h($pf['name']) . '">';
             $body .= '<button class="danger" type="submit">Delete</button></form></td></tr>';
@@ -1468,6 +1469,7 @@ if ($path === '/print-file/generate' && $method === 'POST') {
     $plates = $n . ' plate' . ($n === 1 ? '' : 's');
 
     if ($mode === 'download') {
+        $output = cad_nozzle_apply_generated($dest, $output);
         while (ob_get_level() > 0) {
             ob_end_clean();
         }
@@ -1584,7 +1586,7 @@ if ($path === '/download') {
             echo 'Not found';
             exit;
         }
-        cad_send_file($file, basename($file), true);
+        cad_nozzle_send($file, basename($file), cad_nozzle_request($_GET['nozzle'] ?? null));
         exit;
     }
     if ($kind === 'export') {
@@ -1918,6 +1920,7 @@ function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf)
     $h .= '<p class="modal-status" id="status-3mf" role="status" aria-live="polite"></p>';
     $h .= '<div class="modal-actions">';
     $h .= '<button type="submit" name="mode" value="save" id="save-3mf">Save to Project</button>';
+    $h .= cad_nozzle_generator_field();
     $h .= '<button type="submit" name="mode" value="download" id="download-3mf" class="secondary">Download Only</button>';
     $h .= '<button type="button" class="quiet-btn" data-close-3mf>Cancel</button>';
     $h .= '<span class="busy" id="busy-3mf" hidden><span class="spinner" aria-hidden="true"></span> Generating… exporting meshes with solidcraft-cli and packing the .3mf.</span>';

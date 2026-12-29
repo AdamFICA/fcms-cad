@@ -648,6 +648,9 @@ function cad_job_stage_safe(string $stage, int $percent, array $phases = []): vo
 
 /** Deliver a built file: send it (legacy direct request) or store it for the job download. */
 function cad_job_deliver(string $path, string $name, string $type): void {
+    if ($type === 'model/3mf' && str_ends_with(strtolower($name), '.3mf')) {
+        $name = cad_nozzle_apply_generated($path, $name);
+    }
     $id = cad_job_current();
     if ($id === null) {
         header('Content-Type: ' . $type);

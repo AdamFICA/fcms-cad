@@ -981,7 +981,7 @@ main.wrap:has(.tool-holder-page){max-width:1400px}
     $h.='<section class="panel"><h2>4. Generate</h2>';
     $h.='<div class="actions preview-actions"><button class="btn secondary" type="submit" name="action" value="render">Preview</button></div>';
     $h.='<p class="small muted">Preview builds the holder from the options above and shows an isometric picture. Nothing is downloaded.</p>';
-    $h.='<div class="actions"><button class="btn" type="submit" name="action" value="3mf">Download .3MF</button><button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button></div>';
+    $h.='<div class="actions">' . cad_nozzle_generator_field() . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button><button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button></div>';
     if(function_exists('cad_autoname_fields')){
         $h.=cad_autoname_fields(cad_autoname_payload(cad_th_names($s)),$in);
     }else{

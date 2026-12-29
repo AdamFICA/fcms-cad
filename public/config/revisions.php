@@ -707,6 +707,19 @@ function cad_revision_download(): void {
         if ($data === null) {
             cad_rev_not_found();
         }
+        $nozzle = cad_nozzle_request($_GET['nozzle'] ?? null);
+        $nozzleName = null;
+        if (!cad_nozzle_is_default($nozzle) && cad_rev_kind($rel) === 'print' && preg_match('/\.3mf$/i', $rel)) {
+            $conv = cad_nozzle_cached_bytes($data, $nozzle);
+            if (!$conv['ok']) {
+                http_response_code(422);
+                header('Content-Type: text/plain; charset=utf-8');
+                echo 'Could not prepare this print file for that nozzle setup: ' . ($conv['error'] ?? 'unknown error');
+                exit;
+            }
+            $data = (string)file_get_contents($conv['path']);
+            $nozzleName = cad_nozzle_download_name($name, $nozzle);
+        }
         $mime = cad_mime($name);
         if ($inline && !in_array($mime, ['image/png', 'image/jpeg', 'image/webp'], true)) {
             $inline = false;
@@ -715,7 +728,7 @@ function cad_revision_download(): void {
         header('Content-Length: ' . (string)strlen($data));
         header('X-Content-Type-Options: nosniff');
         header('Cache-Control: private, no-store');
-        header('Content-Disposition: ' . ($inline ? 'inline' : 'attachment') . '; filename="' . str_replace(['"', '\\'], '', $inline ? $name : $prefix . $name) . '"');
+        header('Content-Disposition: ' . ($inline ? 'inline' : 'attachment') . '; filename="' . str_replace(['"', '\\'], '', $inline ? $name : $prefix . ($nozzleName ?? $name)) . '"');
         echo $data;
         exit;
     }
@@ -872,6 +885,9 @@ function cad_rev_files_table(string $slug, array $rev, array $tree, string $comm
             $size = isset($f['size']) ? ' <span class="muted">' . cad_h(cad_human_size((int)$f['size'])) . '</span>' : '';
             $extra = !empty($f['generated']) ? ' <span class="muted small">(exported from ' . cad_h($f['source']) . ' at this revision)</span>' : '';
             $h .= '<li><a href="' . cad_h(cad_rev_file_url($slug, $label, $f['rel'])) . '">' . cad_h($f['name']) . '</a>' . $size . $extra;
+            if ($k === 'print' && preg_match('/\.3mf$/i', $f['rel'])) {
+                $h .= ' ' . cad_nozzle_selector(['kind' => 'revision', 'project' => $slug, 'rev' => $label, 'path' => $f['rel']], 'nozzle-rev-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $f['rel']));
+            }
             if ($k === 'source' && ($editorLink = cad_rev_editor_link($slug, $label, $f['name'])) !== '') {
                 $h .= ' ' . $editorLink;
             }

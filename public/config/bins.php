@@ -1340,7 +1340,7 @@ function cad_bin_page(array $user): void {
     $h .= '<div class="actions preview-actions"><button class="btn secondary" type="submit" name="action" value="render">Preview</button></div>';
     $h .= '<p class="small muted">Preview builds the bin from the options above and shows an isometric picture in the preview panel. Nothing is downloaded.</p>';
     $h .= '<div class="actions">';
-    $h .= '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
+    $h .= '' . cad_nozzle_generator_field() . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button>';
     $h .= '</div>';
     $h .= cad_autoname_fields(cad_autoname_payload(cad_bin_autoname($spec)), is_array($in) ? $in : []);

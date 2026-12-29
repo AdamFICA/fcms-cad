@@ -840,5 +840,6 @@ require_once __DIR__ . '/project.php';
 require_once __DIR__ . '/jobs.php';
 require_once __DIR__ . '/thumbnails.php';
 require_once __DIR__ . '/revisions.php';
+require_once __DIR__ . '/nozzle.php';
 require_once __DIR__ . '/solidcraft_updates.php';
 require_once __DIR__ . '/autoname.php';

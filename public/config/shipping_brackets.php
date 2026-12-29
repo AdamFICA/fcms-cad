@@ -1105,7 +1105,7 @@ function cad_bracket_page(array $user): void {
     $h .= '</div></section>';
 
     $h .= '<section class="panel"><h2>4. Generate</h2><div class="actions">';
-    $h .= '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
+    $h .= '' . cad_nozzle_generator_field() . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="sc">Download .SC (SolidCraft)</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button>';
     $h .= '</div>';

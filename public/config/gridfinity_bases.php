@@ -832,7 +832,7 @@ function cad_gbase_page(array $user): void {
     $h .= '<button class="btn" type="submit" name="action" value="step">Download STEP (SolidWorks)</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="zip">Download ZIP (STEP, STL, JSON, README)</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="stl">Download STL</button>';
-    $h .= '<button class="btn secondary" type="submit" name="action" value="3mf">Download .3MF</button>';
+    $h .= '' . cad_nozzle_generator_field() . '<button class="btn secondary" type="submit" name="action" value="3mf">Download .3MF</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="json">Download .json</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="sc">Download .sc</button>';
     $h .= '</div>';

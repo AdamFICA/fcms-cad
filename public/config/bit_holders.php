@@ -461,30 +461,7 @@ function cad_bit_resolve(array $in): array {
                 if ($override === 1) {
                     $mxs = [round(($xL + $xR) / 2, 4)];
                 } else {
-                    $want = $override > 1
-                        ? $override
-                        : max(2, (int)ceil($span / max($s['magnet_spacing'], 1.0) - 1e-6) + 1);
-                    if ($want >= 2 && $span < $minPitch) {
-                        $mid = ($xL + $xR) / 2;
-                        $half = $minPitch / 2;
-                        $xL = max($minX, $mid - $half);
-                        $xR = min($maxX, $mid + $half);
-                        if ($xR - $xL < $minPitch) {
-                            $xL = $minX;
-                            $xR = $maxX;
-                        }
-                        $span = max(0.0, $xR - $xL);
-                    }
-                    $maxFit = $span >= $minPitch - 1e-6 ? 1 + (int)floor($span / $minPitch + 1e-6) : 1;
-                    $n = min($want, $maxFit);
-                    if ($n <= 1) {
-                        $mxs = [round(($xL + $xR) / 2, 4)];
-                    } else {
-                        $mxs = [];
-                        for ($mi = 0; $mi < $n; $mi++) {
-                            $mxs[] = round($xL + ($xR - $xL) * $mi / ($n - 1), 4);
-                        }
-                    }
+                    $mxs = cad_bit_inset_magnets($rxs, (float)$pitchX, (float)$s['magnet_spacing'], $override, (float)$minX, (float)$maxX, (float)$minPitch);
                 }
             }
             $magnetRows[$rj] = $mxs;
@@ -501,6 +478,87 @@ function cad_bit_resolve(array $in): array {
     return ['ok' => !$errors, 'errors' => $errors, 'warnings' => array_values(array_unique($warnings)), 'spec' => $s];
 }
 
+
+/** Center magnets in equal segments of a bit row, then snap them to interior bits. */
+function cad_bit_inset_magnets(array $bits, float $pitch, float $spacing, int $override, float $minX, float $maxX, float $minPitch): array {
+    $bits = array_values(array_map('floatval', $bits));
+    sort($bits, SORT_NUMERIC);
+    $nb = count($bits);
+    $left = $bits[0] - $pitch / 2;
+    $length = $nb * $pitch;
+
+    // Keep magnets at least one bit in from either end whenever the row allows it.
+    $allowed = $nb >= 3 ? array_slice($bits, 1, $nb - 2) : $bits;
+    $candidates = [];
+    foreach ($allowed as $x) {
+        $cx = round(max($minX, min($maxX, $x)), 4);
+        if (!$candidates || $cx > $candidates[count($candidates) - 1]) {
+            $candidates[] = $cx;
+        }
+    }
+    $m = count($candidates);
+
+    // Largest set that keeps the minimum separation between magnet pockets.
+    $capacity = 1;
+    $last = $candidates[0];
+    for ($i = 1; $i < $m; $i++) {
+        if ($candidates[$i] - $last >= $minPitch - 1e-6) {
+            $capacity++;
+            $last = $candidates[$i];
+        }
+    }
+
+    $ratio = ceil($length / max($spacing, 1.0) - 1e-6);
+    $want = $override > 1 ? $override : max(1, (int)min($capacity, $ratio));
+    // Drop magnets that cannot fit, and redistribute the remaining ones over the row.
+    $n = max(1, min($want, $capacity));
+    $ideal = [];
+    for ($i = 0; $i < $n; $i++) {
+        $ideal[] = $left + ($i + 0.5) * $length / $n;
+    }
+
+    // Choose distinct, ordered bits closest to the ideal positions. When two magnets
+    // would land on the same bit (or too close together), this nudges them apart.
+    $cost = [];
+    $prev = [];
+    for ($k = 0; $k < $n; $k++) {
+        $cost[$k] = array_fill(0, $m, INF);
+        $prev[$k] = array_fill(0, $m, -1);
+        $scan = 0;
+        $best = INF;
+        $bestIndex = -1;
+        for ($i = 0; $i < $m; $i++) {
+            $delta = $candidates[$i] - $ideal[$k];
+            if ($k === 0) {
+                $cost[$k][$i] = $delta * $delta;
+                continue;
+            }
+            while ($scan < $i && $candidates[$i] - $candidates[$scan] >= $minPitch - 1e-6) {
+                if ($cost[$k - 1][$scan] < $best - 1e-9) {
+                    $best = $cost[$k - 1][$scan];
+                    $bestIndex = $scan;
+                }
+                $scan++;
+            }
+            if ($bestIndex >= 0) {
+                $cost[$k][$i] = $best + $delta * $delta;
+                $prev[$k][$i] = $bestIndex;
+            }
+        }
+    }
+    $end = 0;
+    for ($i = 1; $i < $m; $i++) {
+        if ($cost[$n - 1][$i] < $cost[$n - 1][$end] - 1e-9) {
+            $end = $i;
+        }
+    }
+    $out = [];
+    for ($k = $n - 1; $k >= 0; $k--) {
+        array_unshift($out, $candidates[$end]);
+        $end = $prev[$k][$end];
+    }
+    return $out;
+}
 
 /** Suggest the smallest change that keeps the front row of bit tips inside the footprint. */
 function cad_bit_fit_advice(array $s, float $sMin, float $exposed, float $rbTip): string {
@@ -659,10 +717,12 @@ function cad_bit_script(array $s): array {
     $sn = sin($th);
     if ($s['label'] && $s['label_text'] !== '') {
         $zcLab = $foot + ($s['zf'] - $foot) * 0.42;
-        $add('sketch.create', ['plane' => ['origin' => ['0 mm', $mm($yf), '0 mm'], 'x_dir' => [-1, 0, 0], 'y_dir' => [0, 0, 1]], 'name' => 'FrontLabel']);
+        // Viewed from outside the front face, +X is to the right and +Z is up.
+        // The plane normal points outward (-Y), so cut into the face in the negative direction.
+        $add('sketch.create', ['plane' => ['origin' => ['0 mm', $mm($yf), '0 mm'], 'x_dir' => [1, 0, 0], 'y_dir' => [0, 0, 1]], 'name' => 'FrontLabel']);
         $add('sketch.text', ['text' => $s['label_text'], 'at' => [0, round($zcLab, 3)], 'height' => $mm(min(8.0, ($s['zf'] - $foot) * 0.28)), 'align' => 'center', 'vertical_align' => 'middle']);
         $add('sketch.finish', new stdClass());
-        $add('solid.extrude', ['distance' => $mm($s['label_depth']), 'direction' => 'positive', 'operation' => 'cut', 'targets' => [$body], 'name' => 'FrontLabelCut']);
+        $add('solid.extrude', ['distance' => $mm($s['label_depth']), 'direction' => 'negative', 'operation' => 'cut', 'targets' => [$body], 'name' => 'FrontLabelCut']);
     }
 
     $pd = $s['pocket_depth'];
@@ -877,7 +937,7 @@ function cad_bit_bom(array $s): array {
         'spec' => 'Magnetized through thickness. McMaster-Carr 5862K103 is the 1/4 in × 1/8 in N52 disc (max pull 2.8 lbf).',
         'usage' => ($s['magnets_per_row_max'] ?? 0) <= 1
             ? 'One magnet per strip, centered behind the strip'
-            : ((($s['magnets_per_row_min'] ?? 0) === ($s['magnets_per_row_max'] ?? 0) ? (int)$s['magnets_per_row_max'] : ((int)$s['magnets_per_row_min'] . '–' . (int)$s['magnets_per_row_max'])) . ' magnets per strip, near each end and evenly spaced behind the strip'),
+            : ((($s['magnets_per_row_min'] ?? 0) === ($s['magnets_per_row_max'] ?? 0) ? (int)$s['magnets_per_row_max'] : ((int)$s['magnets_per_row_min'] . '–' . (int)$s['magnets_per_row_max'])) . ' magnets per strip, centered in equal segments and snapped to interior bits behind the strip'),
         'links' => [
             ['label' => 'McMaster-Carr', 'url' => $mc],
             ['label' => 'Amazon', 'url' => 'https://www.amazon.com/s?k=1%2F4+x+1%2F8+N52+neodymium+disc+magnets'],
@@ -1101,8 +1161,8 @@ function cad_bit_page(array $user): void {
     $h .= '<label>Magnet diameter (mm)<input type="number" step="0.01" name="magnet_d" data-field="magnet_d" value="' . $f('magnet_d') . '"><span class="small muted">Default 6.35 mm (1/4 in) N52 disc.</span></label>';
     $h .= '<label>Magnet thickness (mm)<input type="number" step="0.01" name="magnet_t" data-field="magnet_t" value="' . $f('magnet_t', 3) . '"><span class="small muted">Default 3.175 mm (1/8 in).</span></label>';
     $h .= '<label>Magnet clearance (mm)<input type="number" step="0.05" name="magnet_clear" data-field="magnet_clear" value="' . $f('magnet_clear') . '"></label>';
-    $h .= '<label>Magnet spacing (mm)<input type="number" step="1" min="20" max="100" name="magnet_spacing" data-field="magnet_spacing" value="' . $f('magnet_spacing', 1) . '"><span class="small muted">Default 42 mm (1 Gridfinity unit); typical 25–84 mm. Places one near each end and fills evenly.</span></label>';
-    $h .= '<label>Magnets per strip override (0 = auto)<input type="number" step="1" min="0" max="20" name="magnets_per_strip" data-field="magnets_per_strip" value="' . (int)$spec['magnets_per_strip'] . '"><span class="small muted">0 = auto from spacing; 1 = single centered magnet; 2+ = fixed count per strip.</span></label>';
+    $h .= '<label>Magnet spacing (mm)<input type="number" step="1" min="20" max="100" name="magnet_spacing" data-field="magnet_spacing" value="' . $f('magnet_spacing', 1) . '"><span class="small muted">Default 42 mm (1 Gridfinity unit); typical 25–84 mm. Splits each row into equal segments and centers a magnet in each, snapped to a bit at least one in from either end (for example, bits 2 and 6 on a 2-wide holder).</span></label>';
+    $h .= '<label>Magnets per strip override (0 = auto)<input type="number" step="1" min="0" max="20" name="magnets_per_strip" data-field="magnets_per_strip" value="' . (int)$spec['magnets_per_strip'] . '"><span class="small muted">0 = auto from spacing; 1 = single centered magnet; 2+ = fixed count per strip, inset from the end bits in the same way.</span></label>';
     $h .= '<p class="small muted">Use low-carbon steel, not 300-series stainless. The strip slides in from the left side and traps the magnet behind it, so no glue is needed. Bit tips seat directly on the steel.</p>';
     $h .= '</div></section>';
 

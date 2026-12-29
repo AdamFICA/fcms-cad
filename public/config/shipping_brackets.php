@@ -417,11 +417,15 @@ function cad_bracket_script(array $s): array {
         $rm = ($rl + $ro) / 2;
         $textH = $s['label_height'] > 0 ? $s['label_height'] : max(4.0, min(9.0, ($ro - $rl) * 0.55));
         $add('sketch.create', ['plane' => 'XY', 'name' => 'SizeLabel', 'offset' => $mm($H)]);
-        // Arc across the back, clockwise from the lower side to the upper side so letters stand upright facing outward? tested.
+        // Mirror the same rounded endpoint about the X axis. Independently rounded
+        // endpoints differ by 0.0001 mm for some sizes, which can flip the text.
+        $arcX = round($rm * cos(deg2rad(120)), 4);
+        $arcY = round($rm * sin(deg2rad(120)), 4);
+        // Arc across the back: the tops of the letters face the outer edge on every bracket.
         $add('sketch.arc.center_point', [
             'center' => [0, 0],
-            'start' => [round($rm * cos(deg2rad(240)), 4), round($rm * sin(deg2rad(240)), 4)],
-            'end' => [round($rm * cos(deg2rad(120)), 4), round($rm * sin(deg2rad(120)), 4)],
+            'start' => [$arcX, -$arcY],
+            'end' => [$arcX, $arcY],
             'clockwise' => true,
             'construction' => true,
         ]);

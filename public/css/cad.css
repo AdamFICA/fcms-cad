@@ -279,3 +279,9 @@ button.linklike.autoname-reset[hidden] { display: none !important; }
 #danger-zone [hidden] { display: none !important; }
 #delete-project-form label { display: block; }
 #delete-project-form label > input { display: block; width: 100%; }
+
+/* Bill of Materials from bom.json / BOM.md */
+tr.bom-group td { background: #f1f3f6; font-weight: 700; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.03em; color: #374151; }
+.bom-notes { margin-top: 10px; }
+.bom-notes summary { cursor: pointer; font-weight: 600; }
+.bom-notes li { margin: 4px 0; }

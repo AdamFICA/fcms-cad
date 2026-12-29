@@ -878,6 +878,11 @@ function cad_revision_page(array $user, string $slug, string $label): void {
     if (cad_rev_editor_href($slug, $rev['label'], $tree, $commit) !== null) {
         $body .= '<p class="note">Open in Web Editor loads the design exactly as it was saved at Rev ' . cad_h($rev['label']) . ', not the current project files. The Web Editor cannot save back into CAD Repo, so nothing you do there changes this revision or the project.</p>';
     }
+    // Bill of Materials, only when this revision's snapshot had a bom.json or BOM.md.
+    $revBom = cad_revision_bom_file($slug, $commit, $tree);
+    if ($revBom !== null) {
+        $body .= cad_bom_file_section($revBom, cad_rev_file_url($slug, $rev['label'], $revBom['file']), 'As saved at Rev ' . $rev['label']);
+    }
     $body .= '<section class="panel" id="revision-files"><h2>Files at Rev ' . cad_h($rev['label']) . '</h2>' . cad_rev_files_table($slug, $rev, $tree, $commit) . '</section>';
     cad_layout('Rev ' . $rev['label'] . ' · ' . cad_project_title($slug, $meta), $body, $user, '/', cad_rev_editor_href($slug, $rev['label'], $tree, $commit));
     exit;

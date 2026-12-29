@@ -363,3 +363,355 @@ function cad_bom_dialog_js(): string {
 })();
 JS;
 }
+
+// ---------------------------------------------------------------------------
+// File-based Bill of Materials: designs/<slug>/bom.json (preferred) or BOM.md.
+// Generic for any project. bom.json: { "items": [ { qty, part|name, spec, used_for|usage,
+// group, part_number, links: [ {label, url} ] | [ "https://..." ], pack_price } ], notes: [] }
+// or a plain list of items. BOM.md: the first Markdown pipe table, columns matched by header.
+// ---------------------------------------------------------------------------
+
+const CAD_BOM_FILE_JSON = 'bom.json';
+const CAD_BOM_FILE_MD = 'BOM.md';
+const CAD_BOM_FILE_MAX_BYTES = 512000;
+
+/** Find the BOM file name in a list of project-relative paths (case-insensitive). Returns [name, kind] or null. */
+function cad_bom_file_pick(array $names): ?array {
+    $json = null;
+    $md = null;
+    foreach ($names as $n) {
+        if (!is_string($n) || str_contains($n, '/')) {
+            continue;
+        }
+        if (strcasecmp($n, CAD_BOM_FILE_JSON) === 0 && $json === null) {
+            $json = $n;
+        } elseif (strcasecmp($n, CAD_BOM_FILE_MD) === 0 && $md === null) {
+            $md = $n;
+        }
+    }
+    if ($json !== null) {
+        return [$json, 'json'];
+    }
+    if ($md !== null) {
+        return [$md, 'md'];
+    }
+    return null;
+}
+
+/** Normalize one BOM item from bom.json. */
+function cad_bom_file_item(array $row): ?array {
+    $str = function (array $keys) use ($row): string {
+        foreach ($keys as $k) {
+            if (isset($row[$k]) && is_scalar($row[$k]) && trim((string)$row[$k]) !== '') {
+                return trim((string)$row[$k]);
+            }
+        }
+        return '';
+    };
+    $part = $str(['part', 'name', 'item']);
+    if ($part === '') {
+        return null;
+    }
+    $links = [];
+    if (isset($row['links']) && is_array($row['links'])) {
+        foreach ($row['links'] as $ln) {
+            if (is_string($ln)) {
+                $url = trim($ln);
+                $label = '';
+            } elseif (is_array($ln) && isset($ln['url']) && is_scalar($ln['url'])) {
+                $url = trim((string)$ln['url']);
+                $label = isset($ln['label']) && is_scalar($ln['label']) ? trim((string)$ln['label']) : '';
+            } else {
+                continue;
+            }
+            if (!cad_bom_url_ok($url)) {
+                continue;
+            }
+            $links[] = ['label' => $label !== '' ? mb_substr($label, 0, 40) : (string)parse_url($url, PHP_URL_HOST), 'url' => $url];
+        }
+    }
+    foreach (['mcmaster' => CAD_BOM_MCMASTER, 'amazon' => CAD_BOM_AMAZON] as $k => $vendor) {
+        if (isset($row[$k]) && is_string($row[$k]) && cad_bom_url_ok(trim($row[$k]))) {
+            $links[] = ['label' => $vendor, 'url' => trim($row[$k])];
+        }
+    }
+    $qty = $str(['qty', 'quantity']);
+    return [
+        'qty' => $qty !== '' ? $qty : '1',
+        'part' => $part,
+        'spec' => $str(['spec', 'specification']),
+        'used_for' => $str(['used_for', 'usage', 'use', 'where_used']),
+        'group' => $str(['group', 'category']),
+        'part_number' => $str(['part_number', 'pn']),
+        'links' => $links,
+        'pack_price' => $str(['pack_price', 'pack', 'price', 'purchase']),
+        'link_note' => $str(['link_note']),
+    ];
+}
+
+/** Parse bom.json text. Returns ['items'=>..., 'notes'=>..., 'basis'=>..., 'checked'=>...] or null. */
+function cad_bom_parse_json(string $text): ?array {
+    if (str_starts_with($text, "\xEF\xBB\xBF")) {
+        $text = substr($text, 3);
+    }
+    $doc = json_decode($text, true);
+    if (!is_array($doc)) {
+        return null;
+    }
+    $rows = array_is_list($doc) ? $doc : ($doc['items'] ?? null);
+    if (!is_array($rows)) {
+        return null;
+    }
+    $items = [];
+    foreach ($rows as $row) {
+        if (is_array($row) && ($it = cad_bom_file_item($row)) !== null) {
+            $items[] = $it;
+        }
+        if (count($items) >= 300) {
+            break;
+        }
+    }
+    $notes = [];
+    if (!array_is_list($doc) && isset($doc['notes']) && is_array($doc['notes'])) {
+        foreach ($doc['notes'] as $n) {
+            if (is_scalar($n) && trim((string)$n) !== '') {
+                $notes[] = trim((string)$n);
+            }
+        }
+    }
+    $meta = fn(string $k) => !array_is_list($doc) && isset($doc[$k]) && is_scalar($doc[$k]) ? trim((string)$doc[$k]) : '';
+    return ['items' => $items, 'notes' => $notes, 'basis' => $meta('basis'), 'checked' => $meta('checked'), 'revision' => $meta('revision')];
+}
+
+/** Split a Markdown table row into cells. */
+function cad_bom_md_cells(string $line): array {
+    $line = trim($line);
+    $line = preg_replace('/^\|/', '', $line) ?? $line;
+    $line = preg_replace('/\|$/', '', $line) ?? $line;
+    $cells = preg_split('/(?<!\\\\)\|/', $line) ?: [];
+    return array_map(fn($c) => trim(str_replace('\\|', '|', $c)), $cells);
+}
+
+/** Plain text of a Markdown cell, plus any links in it. */
+function cad_bom_md_cell(string $cell): array {
+    $links = [];
+    if (preg_match_all('/\[([^\]]*)\]\(([^)\s]+)\)/', $cell, $mm, PREG_SET_ORDER)) {
+        foreach ($mm as $m) {
+            $url = trim($m[2]);
+            if (cad_bom_url_ok($url)) {
+                $label = trim($m[1]);
+                $links[] = ['label' => $label !== '' ? mb_substr($label, 0, 40) : (string)parse_url($url, PHP_URL_HOST), 'url' => $url];
+            }
+        }
+    }
+    if (preg_match_all('#(?<![(\[])https?://[^\s<>)\]]+#', $cell, $mm2)) {
+        foreach ($mm2[0] as $url) {
+            $url = rtrim($url, '.,;');
+            if (cad_bom_url_ok($url) && !in_array($url, array_column($links, 'url'), true)) {
+                $links[] = ['label' => (string)parse_url($url, PHP_URL_HOST), 'url' => $url];
+            }
+        }
+    }
+    $text = preg_replace('/\[([^\]]*)\]\(([^)\s]+)\)/', '$1', $cell) ?? $cell;
+    $text = trim(str_replace(['**', '__', chr(96)], '', $text));
+    return [$text, $links];
+}
+
+/** Parse the first Markdown pipe table in BOM.md. */
+function cad_bom_parse_md(string $text): ?array {
+    $lines = preg_split('/\r\n|\r|\n/', $text) ?: [];
+    $header = null;
+    $items = [];
+    $notes = [];
+    $inNotes = false;
+    $tableDone = false;
+    for ($i = 0; $i < count($lines); $i++) {
+        $line = $lines[$i];
+        if ($header === null && !$tableDone && str_contains($line, '|') && isset($lines[$i + 1]) && preg_match('/^\s*\|?\s*:?-{2,}/', $lines[$i + 1])) {
+            $header = array_map(fn($c) => strtolower(cad_bom_md_cell($c)[0]), cad_bom_md_cells($line));
+            $i++;
+            continue;
+        }
+        if ($header !== null) {
+            if (trim($line) === '' || !str_contains($line, '|')) {
+                $header = null;
+                $tableDone = true;
+            } else {
+                $cells = cad_bom_md_cells($line);
+                $row = ['qty' => '', 'part' => '', 'spec' => '', 'used_for' => '', 'group' => '', 'part_number' => '', 'links' => [], 'pack_price' => '', 'link_note' => ''];
+                foreach ($header as $j => $h) {
+                    [$t, $ls] = cad_bom_md_cell($cells[$j] ?? '');
+                    if (preg_match('/qty|quantity/', $h)) {
+                        $row['qty'] = $t;
+                    } elseif (preg_match('/link|buy|supplier/', $h) && !preg_match('/pack|price/', $h)) {
+                        $row['links'] = array_merge($row['links'], $ls);
+                        if (!$ls && $t !== '' && !preg_match('/^(—|-|n\/a)$/iu', $t)) {
+                            $row['link_note'] = $t;
+                        }
+                    } elseif (preg_match('/pack|price/', $h)) {
+                        $row['pack_price'] = $t;
+                        $row['links'] = array_merge($row['links'], $ls);
+                    } elseif (preg_match('/spec/', $h)) {
+                        $row['spec'] = $t;
+                    } elseif (preg_match('/used|usage|where/', $h)) {
+                        $row['used_for'] = $t;
+                    } elseif (preg_match('/part\s*(#|no|number)|p\/n/', $h)) {
+                        $row['part_number'] = $t;
+                    } elseif (preg_match('/group|category/', $h)) {
+                        $row['group'] = $t;
+                    } elseif (preg_match('/part|name|item|description/', $h) && $row['part'] === '') {
+                        $row['part'] = $t;
+                    }
+                }
+                if ($row['part'] !== '') {
+                    if ($row['qty'] === '') {
+                        $row['qty'] = '1';
+                    }
+                    $items[] = $row;
+                }
+                continue;
+            }
+        }
+        if (preg_match('/^##\s+notes/i', trim($line))) {
+            $inNotes = true;
+            continue;
+        }
+        if ($inNotes && preg_match('/^#/', trim($line))) {
+            $inNotes = false;
+        }
+        if ($inNotes && preg_match('/^\s*[-*]\s+(.*)$/', $line, $m)) {
+            [$t] = cad_bom_md_cell($m[1]);
+            if ($t !== '') {
+                $notes[] = $t;
+            }
+        }
+    }
+    if (!$items) {
+        return null;
+    }
+    return ['items' => $items, 'notes' => $notes, 'basis' => '', 'checked' => '', 'revision' => ''];
+}
+
+/** Current BOM file of a project, or null. */
+function cad_project_bom_file(string $slug): ?array {
+    $dir = cad_slug_ok($slug) ? cad_under(CAD_DESIGNS, $slug) : null;
+    if ($dir === null || !is_dir($dir)) {
+        return null;
+    }
+    $pick = cad_bom_file_pick(array_map('basename', glob($dir . '/*') ?: []));
+    if ($pick === null) {
+        return null;
+    }
+    [$name, $kind] = $pick;
+    $path = $dir . '/' . $name;
+    if (!is_file($path) || filesize($path) > CAD_BOM_FILE_MAX_BYTES) {
+        return null;
+    }
+    $text = (string)file_get_contents($path);
+    $bom = $kind === 'json' ? cad_bom_parse_json($text) : cad_bom_parse_md($text);
+    if (($bom === null || !$bom['items']) && $kind === 'json') {
+        // Unreadable bom.json: fall back to BOM.md when the project has one.
+        foreach (glob($dir . '/*') ?: [] as $p) {
+            if (strcasecmp(basename($p), CAD_BOM_FILE_MD) === 0 && is_file($p) && filesize($p) <= CAD_BOM_FILE_MAX_BYTES) {
+                $bom = cad_bom_parse_md((string)file_get_contents($p));
+                $name = basename($p);
+                break;
+            }
+        }
+    }
+    if ($bom === null || !$bom['items']) {
+        return null;
+    }
+    $bom['file'] = $name;
+    return $bom;
+}
+
+/** BOM file as saved at a revision commit, or null when the revision had none. */
+function cad_revision_bom_file(string $slug, string $commit, array $tree): ?array {
+    if ($commit === '') {
+        return null;
+    }
+    $pick = cad_bom_file_pick(array_keys($tree));
+    if ($pick === null) {
+        return null;
+    }
+    [$name, $kind] = $pick;
+    if (($tree[$name] ?? 0) > CAD_BOM_FILE_MAX_BYTES) {
+        return null;
+    }
+    $text = cad_rev_read($slug, $commit, $name);
+    if ($text === null) {
+        return null;
+    }
+    $bom = $kind === 'json' ? cad_bom_parse_json($text) : cad_bom_parse_md($text);
+    if (($bom === null || !$bom['items']) && $kind === 'json') {
+        foreach (array_keys($tree) as $n) {
+            if (!str_contains($n, '/') && strcasecmp($n, CAD_BOM_FILE_MD) === 0) {
+                $md = cad_rev_read($slug, $commit, $n);
+                $bom = $md !== null ? cad_bom_parse_md($md) : null;
+                $name = $n;
+                break;
+            }
+        }
+    }
+    if ($bom === null || !$bom['items']) {
+        return null;
+    }
+    $bom['file'] = $name;
+    return $bom;
+}
+
+/** Bill of Materials section from a BOM file. $downloadUrl links the source file. */
+function cad_bom_file_section(array $bom, string $downloadUrl = '', string $context = ''): string {
+    $h = '<section class="panel" id="bom-file"><div class="panel-head bom-head"><h2>Bill of Materials</h2>';
+    if ($downloadUrl !== '') {
+        $h .= '<a class="secondary small" href="' . cad_h($downloadUrl) . '">' . cad_h($bom['file']) . '</a>';
+    }
+    $h .= '</div>';
+    $intro = [];
+    if (($bom['basis'] ?? '') !== '') {
+        $intro[] = $bom['basis'];
+    }
+    if ($context !== '') {
+        $intro[] = $context;
+    }
+    $intro[] = 'Links open the supplier in a new tab';
+    $h .= '<p class="muted small bom-intro">' . cad_h(implode('. ', array_map(fn($s) => rtrim($s, '.'), $intro))) . '.</p>';
+    $h .= '<div class="bom-scroll"><table class="bom-table bom-file-table"><thead><tr><th class="bom-qty">Qty</th><th>Part / Spec</th><th>Where Used</th><th>Buy / Links</th><th>Pack / Price</th></tr></thead><tbody>';
+    $group = null;
+    foreach ($bom['items'] as $item) {
+        if ($item['group'] !== '' && $item['group'] !== $group) {
+            $group = $item['group'];
+            $h .= '<tr class="bom-group"><td colspan="5">' . cad_h($group) . '</td></tr>';
+        }
+        $h .= '<tr><td class="bom-qty" data-label="Qty"><strong>' . cad_h($item['qty']) . '</strong></td>';
+        $h .= '<td data-label="Part / Spec"><div class="bom-name">' . cad_h($item['part']) . '</div>';
+        if ($item['spec'] !== '') {
+            $h .= '<div class="muted small">' . cad_h($item['spec']) . '</div>';
+        }
+        $h .= '</td>';
+        $h .= '<td data-label="Where Used">' . ($item['used_for'] !== '' ? cad_h($item['used_for']) : '<span class="muted">&mdash;</span>') . '</td>';
+        $h .= '<td data-label="Buy / Links" class="bom-links">';
+        if ($item['part_number'] !== '') {
+            $h .= '<span class="badge part" title="Part number">' . cad_h($item['part_number']) . '</span> ';
+        }
+        foreach ($item['links'] as $ln) {
+            $h .= '<a class="link-pill" href="' . cad_h($ln['url']) . '" target="_blank" rel="noopener noreferrer">' . cad_h($ln['label']) . ' &#8599;</a> ';
+        }
+        if (!$item['links']) {
+            $h .= $item['link_note'] !== '' ? '<span class="muted">' . cad_h($item['link_note']) . '</span>' : ($item['part_number'] === '' ? '<span class="muted">&mdash;</span>' : '');
+        }
+        $h .= '</td>';
+        $h .= '<td data-label="Pack / Price">' . ($item['pack_price'] !== '' ? cad_h($item['pack_price']) : '<span class="muted">&mdash;</span>') . '</td></tr>';
+    }
+    $h .= '</tbody></table></div>';
+    if (!empty($bom['notes'])) {
+        $h .= '<details class="bom-notes"><summary>Notes</summary><ul>';
+        foreach ($bom['notes'] as $n) {
+            $h .= '<li>' . cad_h($n) . '</li>';
+        }
+        $h .= '</ul></details>';
+    }
+    $h .= '</section>';
+    return $h;
+}

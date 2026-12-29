@@ -555,6 +555,12 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         $body .= cad_bom_section($slug, $bom);
     }
 
+    // ---- Bill of Materials ---- from bom.json (or BOM.md) in the project folder
+    $bomFile = cad_project_bom_file($slug);
+    if ($bomFile !== null) {
+        $body .= cad_bom_file_section($bomFile);
+    }
+
     // ---- Photos ----
     $photos = cad_project_photos($slug, $meta);
     $body .= '<section class="panel" id="photos"><h2>Photos</h2>';

@@ -2,7 +2,7 @@
 
 Standalone add-on, same pattern as Tism-steps. Team URL, after Caddy is wired: `https://fcms.tplinkdns.com/cad/`.
 
-Version 0.1.0. SolidCraft 0.76.0 CLI and browser editor are installed in the `cad-web` image.
+Version 0.1.0. SolidCraft 0.77.0 CLI and browser editor are installed in the `cad-web` image.
 
 ## What runs
 
@@ -24,7 +24,7 @@ curl -sI http://127.0.0.1:8083/
 curl -sI http://127.0.0.1:8083/editor/
 ```
 
-Build flags used by the portal, verified against SolidCraft CLI 0.76.0:
+Build flags used by the portal, verified against SolidCraft CLI 0.77.0:
 
 ```bash
 solidcraft-cli run <file> --out <file>.step --out <file>.stl --save <file>.sc

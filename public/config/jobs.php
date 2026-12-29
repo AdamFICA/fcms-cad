@@ -252,7 +252,12 @@ function cad_job_public(array $job): array {
     if ($state === 'done') {
         $out['percent'] = 100;
         if (!empty($job['redirect'])) {
-            $out['redirect'] = (string)$job['redirect'];
+            $redir = (string)$job['redirect'];
+            $base = cad_base();
+            if ($base !== '' && str_starts_with($redir, '/') && !str_starts_with($redir, $base . '/')) {
+                $redir = $base . $redir;
+            }
+            $out['redirect'] = $redir;
             $out['message'] = (string)($job['message'] ?? '');
         } elseif (!empty($job['preview'])) {
             $out['preview'] = cad_url('/generator-job/preview?id=' . $job['id']);
@@ -671,9 +676,12 @@ function cad_job_finish_redirect(string $to, string $msg): void {
         header('Location: ' . cad_url($to), true, 303);
         exit;
     }
+    // Store the app-relative path; cad_job_public() prefixes it with cad_base()
+    // during the HTTP status request (CLI workers have no X-Forwarded-Prefix).
+    $rel = ($to === '' || $to[0] !== '/') ? '/' . $to : $to;
     cad_job_update($id, [
         'state' => 'done', 'stage' => 'Saved', 'percent' => 100,
-        'redirect' => cad_url($to), 'message' => $msg, 'finished' => microtime(true),
+        'redirect' => $rel, 'message' => $msg, 'finished' => microtime(true),
     ]);
 }
 

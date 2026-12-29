@@ -18,7 +18,7 @@ function cad_bit_defaults(): array {
         'columns' => 0, 'rows' => 0, 'pitch_x' => 10.5, 'pitch_row' => 0.0, 'margin' => 3.0, 'staggered' => false,
         'wall' => 1.6, 'min_floor' => 1.6, 'end_wall' => 2.0,
         'magnetic' => true, 'strip_w' => 12.7, 'strip_t' => 1.5875, 'strip_clear' => 0.30,
-        'magnet_d' => 6.35, 'magnet_t' => 3.175, 'magnet_clear' => 0.25, 'magnets_per_strip' => 1,
+        'magnet_d' => 6.35, 'magnet_t' => 3.175, 'magnet_clear' => 0.25, 'magnet_spacing' => 42.0, 'magnets_per_strip' => 0,
         'lip' => false, 'magnet_holes' => false, 'label' => true, 'label_text' => '1/4 HEX', 'label_depth' => 0.64,
         'height_units' => 0,
     ];
@@ -95,13 +95,13 @@ function cad_bit_resolve(array $in): array {
             // explicit custom length overrides preset only when preset is custom
         }
     }
-    foreach (['hex_af', 'fit_clearance', 'pocket_depth', 'pitch_x', 'pitch_row', 'margin', 'strip_w', 'strip_t', 'strip_clear', 'magnet_d', 'magnet_t', 'magnet_clear', 'label_depth'] as $k) {
+    foreach (['hex_af', 'fit_clearance', 'pocket_depth', 'pitch_x', 'pitch_row', 'margin', 'strip_w', 'strip_t', 'strip_clear', 'magnet_d', 'magnet_t', 'magnet_clear', 'magnet_spacing', 'label_depth'] as $k) {
         $s[$k] = cad_bit_num($in[$k] ?? null, (float)$d[$k]);
     }
     $s['columns'] = (int)round(cad_bit_num($in['columns'] ?? null, 0));
     $s['rows'] = (int)round(cad_bit_num($in['rows'] ?? null, 0));
     $s['height_units'] = (int)round(cad_bit_num($in['height_units'] ?? null, 0));
-    $s['magnets_per_strip'] = (int)round(cad_bit_num($in['magnets_per_strip'] ?? null, 1));
+    $s['magnets_per_strip'] = (int)round(cad_bit_num($in['magnets_per_strip'] ?? null, 0));
     $s['staggered'] = cad_bit_bool($in, 'staggered', false);
     $s['magnetic'] = cad_bit_bool($in, 'magnetic', true);
     $s['lip'] = cad_bit_bool($in, 'lip', false);
@@ -127,6 +127,7 @@ function cad_bit_resolve(array $in): array {
         'Magnet diameter' => [$s['magnet_d'], 3, 20],
         'Magnet thickness' => [$s['magnet_t'], 1, 8],
         'Magnet clearance' => [$s['magnet_clear'], 0.05, 1.0],
+        'Magnet spacing' => [$s['magnet_spacing'], 20, 100],
     ];
     foreach ($checks as $name => [$v, $lo, $hi]) {
         if ($v < $lo || $v > $hi) {
@@ -139,8 +140,8 @@ function cad_bit_resolve(array $in): array {
     if ($s['rows'] < 0 || $s['rows'] > 20) {
         $errors[] = 'Rows must be 0 (auto) or between 1 and 20.';
     }
-    if (!in_array($s['magnets_per_strip'], [1, 2], true)) {
-        $errors[] = 'Magnets per strip must be 1 or 2.';
+    if ($s['magnets_per_strip'] < 0 || $s['magnets_per_strip'] > 20) {
+        $errors[] = 'Magnets per strip override must be 0 (auto) or between 1 and 20.';
     }
     if ($s['pitch_row'] < 0 || $s['pitch_row'] > 60) {
         $errors[] = 'Row pitch must be 0 (auto) or up to 60 mm.';
@@ -428,8 +429,74 @@ function cad_bit_resolve(array $in): array {
         $errors[] = 'The bin is larger than the 256 mm X2D bed.';
     }
     $s['strip_len'] = $W - $s['end_wall'] - 0.5;
-    $s['strip_count'] = $mag ? $rows : 0;
-    $s['magnet_count'] = $mag ? $rows * $s['magnets_per_strip'] : 0;
+    $stripX0 = -$W / 2 + 0.5;
+    $stripX1 = $stripX0 + $s['strip_len'];
+    $s['strip_x0'] = $stripX0;
+    $s['strip_x1'] = $stripX1;
+    $rowsWithBits = [];
+    foreach ($pockets as [$px, $psr, $pj]) {
+        $rowsWithBits[$pj][] = $px;
+    }
+    ksort($rowsWithBits);
+    $magnetRows = [];
+    $totalMagnets = 0;
+    if ($mag) {
+        $magR = $magPassW / 2;
+        $minX = max(-$W / 2 + $s['end_wall'] + $magR, $stripX0 + 1.5 + $magR);
+        $maxX = $stripX1 - 1.5 - $magR;
+        $minPitch = $magPassW + 1.5;
+        $override = (int)$s['magnets_per_strip'];
+        foreach ($rowsWithBits as $rj => $rxs) {
+            if ($maxX < $minX) {
+                $mxs = [round(($stripX0 + $stripX1) / 2, 4)];
+            } else {
+                $xL = max($minX, min($maxX, min($rxs)));
+                $xR = max($minX, min($maxX, max($rxs)));
+                if ($xR < $xL) {
+                    $mid = ($xL + $xR) / 2;
+                    $xL = $mid;
+                    $xR = $mid;
+                }
+                $span = $xR - $xL;
+                if ($override === 1) {
+                    $mxs = [round(($xL + $xR) / 2, 4)];
+                } else {
+                    $want = $override > 1
+                        ? $override
+                        : max(2, (int)ceil($span / max($s['magnet_spacing'], 1.0) - 1e-6) + 1);
+                    if ($want >= 2 && $span < $minPitch) {
+                        $mid = ($xL + $xR) / 2;
+                        $half = $minPitch / 2;
+                        $xL = max($minX, $mid - $half);
+                        $xR = min($maxX, $mid + $half);
+                        if ($xR - $xL < $minPitch) {
+                            $xL = $minX;
+                            $xR = $maxX;
+                        }
+                        $span = max(0.0, $xR - $xL);
+                    }
+                    $maxFit = $span >= $minPitch - 1e-6 ? 1 + (int)floor($span / $minPitch + 1e-6) : 1;
+                    $n = min($want, $maxFit);
+                    if ($n <= 1) {
+                        $mxs = [round(($xL + $xR) / 2, 4)];
+                    } else {
+                        $mxs = [];
+                        for ($mi = 0; $mi < $n; $mi++) {
+                            $mxs[] = round($xL + ($xR - $xL) * $mi / ($n - 1), 4);
+                        }
+                    }
+                }
+            }
+            $magnetRows[$rj] = $mxs;
+            $totalMagnets += count($mxs);
+        }
+    }
+    $s['magnet_rows'] = $magnetRows;
+    $s['strip_count'] = $mag ? count($rowsWithBits) : 0;
+    $s['magnet_count'] = $totalMagnets;
+    $perRowCounts = array_map('count', $magnetRows);
+    $s['magnets_per_row_min'] = $perRowCounts ? min($perRowCounts) : 0;
+    $s['magnets_per_row_max'] = $perRowCounts ? max($perRowCounts) : 0;
     $s['exposed'] = $exposed;
     return ['ok' => !$errors, 'errors' => $errors, 'warnings' => array_values(array_unique($warnings)), 'spec' => $s];
 }
@@ -650,24 +717,33 @@ function cad_bit_script(array $s): array {
             $add('sketch.finish', new stdClass());
             $add('solid.extrude', ['distance' => $mm($xEnd - $xStart), 'operation' => 'cut', 'targets' => [$body], 'name' => 'StripSlot' . $j]);
 
-            // Closed disc pockets behind the strip. They open only into the strip slot,
-            // so the strip traps each magnet and the magnet cannot slide out the open side.
-            $sx0 = -$W / 2 + 0.5;
-            $inset = $s['magnet_d'] / 2 + $s['magnet_clear'] + 1.5;
-            $mxs = $s['magnets_per_strip'] === 2
-                ? [$sx0 + $inset, $sx0 + $s['strip_len'] - $inset]
-                : [$sx0 + $s['strip_len'] / 2];
-            $tb = $pd + $st - 0.05;
-            [$by, $bz] = $P(0.0, $tb);
-            foreach ($mxs as $mi => $mx) {
-                $add('solid.cylinder', [
-                    'diameter' => $mm($mw),
-                    'height' => $mm($mt + 0.05),
-                    'base' => [$mm($mx), $mm($by), $mm($bz)],
-                    'axis' => [0, round(-$sn, 6), round(-$c, 6)],
+            // Closed disc pockets behind the strip, batched into one sketch + extrude
+            // per row. They open only into the strip slot so the strip traps each magnet.
+            $mxs = $s['magnet_rows'][$j] ?? [];
+            if ($mxs) {
+                $tb = $pd + $st - 0.05;
+                [$by, $bz] = $P(0.0, $tb);
+                $add('sketch.create', [
+                    'plane' => [
+                        'origin' => ['0 mm', $mm($by), $mm($bz)],
+                        'x_dir' => [1, 0, 0],
+                        'y_dir' => [0, round($c, 6), round(-$sn, 6)],
+                    ],
+                    'name' => 'MagRow' . $j,
+                ]);
+                foreach ($mxs as $mx) {
+                    $add('sketch.circle.center', [
+                        'center' => [round($mx, 4), 0],
+                        'radius' => round($mw / 2, 4),
+                    ]);
+                }
+                $add('sketch.finish', new stdClass());
+                $add('solid.extrude', [
+                    'distance' => $mm($mt + 0.05),
+                    'direction' => 'negative',
                     'operation' => 'cut',
                     'targets' => [$body],
-                    'name' => 'MagnetPocket' . $j . '_' . $mi,
+                    'name' => 'MagnetRow' . $j,
                 ]);
             }
         }
@@ -759,8 +835,11 @@ function cad_bit_build_sc(string $json, string $sc): array {
 }
 
 function cad_bit_description(array $s): string {
+    $perRow = ($s['magnets_per_row_min'] ?? 0) === ($s['magnets_per_row_max'] ?? 0)
+        ? (string)(int)($s['magnets_per_row_max'] ?? 0)
+        : ((int)($s['magnets_per_row_min'] ?? 0) . '–' . (int)($s['magnets_per_row_max'] ?? 0));
     $mag = $s['magnetic']
-        ? ' Magnetic retention: one ' . cad_bit_fmt($s['strip_w']) . ' × ' . cad_bit_fmt($s['strip_t']) . ' mm low-carbon steel strip per row (' . cad_bit_fmt($s['strip_len']) . ' mm cut length), slid in from the left side, with ' . $s['magnets_per_strip'] . ' disc magnet' . ($s['magnets_per_strip'] === 1 ? '' : 's') . ' (Ø' . cad_bit_fmt($s['magnet_d']) . ' × ' . cad_bit_fmt($s['magnet_t']) . ' mm) behind each strip.'
+        ? ' Magnetic retention: one ' . cad_bit_fmt($s['strip_w']) . ' × ' . cad_bit_fmt($s['strip_t']) . ' mm low-carbon steel strip per row (' . cad_bit_fmt($s['strip_len']) . ' mm cut length), slid in from the left side, with ' . $perRow . ' disc magnet' . ($perRow === '1' ? '' : 's') . ' per strip (' . (int)$s['magnet_count'] . ' total, Ø' . cad_bit_fmt($s['magnet_d']) . ' × ' . cad_bit_fmt($s['magnet_t']) . ' mm) behind each strip.'
         : '';
     return 'Parametric ' . $s['grid_x'] . ' × ' . $s['grid_y'] . ' Gridfinity holder for 1/4 in hex bits, generated by the CAD Repo Bit Holder generator. '
         . $s['count'] . ' sockets in ' . $s['rows_used'] . ' row' . ($s['rows_used'] === 1 ? '' : 's') . ', tilted ' . cad_bit_fmt($s['angle'], 1) . '° back from vertical, away from the user, for ' . cad_bit_fmt($s['bit_length']) . ' mm bits. '
@@ -796,7 +875,9 @@ function cad_bit_bom(array $s): array {
         'qty' => (int)$s['magnet_count'],
         'name' => $magName,
         'spec' => 'Magnetized through thickness. McMaster-Carr 5862K103 is the 1/4 in × 1/8 in N52 disc (max pull 2.8 lbf).',
-        'usage' => $s['magnets_per_strip'] === 1 ? 'One magnet per strip, centered behind the strip' : 'Two magnets per strip, one near each end, behind the strip',
+        'usage' => ($s['magnets_per_row_max'] ?? 0) <= 1
+            ? 'One magnet per strip, centered behind the strip'
+            : ((($s['magnets_per_row_min'] ?? 0) === ($s['magnets_per_row_max'] ?? 0) ? (int)$s['magnets_per_row_max'] : ((int)$s['magnets_per_row_min'] . '–' . (int)$s['magnets_per_row_max'])) . ' magnets per strip, near each end and evenly spaced behind the strip'),
         'links' => [
             ['label' => 'McMaster-Carr', 'url' => $mc],
             ['label' => 'Amazon', 'url' => 'https://www.amazon.com/s?k=1%2F4+x+1%2F8+N52+neodymium+disc+magnets'],
@@ -918,7 +999,7 @@ function cad_bit_handle_post(array $user): string {
             'parameters' => array_intersect_key($spec, array_flip([
                 'grid_x', 'grid_y', 'angle', 'bit_preset', 'bit_length', 'hex_af', 'fit_clearance', 'pocket_depth',
                 'columns', 'rows', 'pitch_x', 'pitch_row', 'margin', 'staggered', 'magnetic', 'strip_w', 'strip_t',
-                'strip_clear', 'magnet_d', 'magnet_t', 'magnet_clear', 'magnets_per_strip', 'lip', 'magnet_holes',
+                'strip_clear', 'magnet_d', 'magnet_t', 'magnet_clear', 'magnet_spacing', 'magnets_per_strip', 'strip_count', 'magnet_count', 'lip', 'magnet_holes',
                 'label', 'label_text', 'label_depth', 'count', 'rows_used', 'cols_used',
             ])),
         ];
@@ -1020,11 +1101,8 @@ function cad_bit_page(array $user): void {
     $h .= '<label>Magnet diameter (mm)<input type="number" step="0.01" name="magnet_d" data-field="magnet_d" value="' . $f('magnet_d') . '"><span class="small muted">Default 6.35 mm (1/4 in) N52 disc.</span></label>';
     $h .= '<label>Magnet thickness (mm)<input type="number" step="0.01" name="magnet_t" data-field="magnet_t" value="' . $f('magnet_t', 3) . '"><span class="small muted">Default 3.175 mm (1/8 in).</span></label>';
     $h .= '<label>Magnet clearance (mm)<input type="number" step="0.05" name="magnet_clear" data-field="magnet_clear" value="' . $f('magnet_clear') . '"></label>';
-    $h .= '<label>Magnets per strip<select name="magnets_per_strip" data-field="magnets_per_strip">';
-    foreach ([1 => '1 (centered)', 2 => '2 (one at each end)'] as $mv => $ml) {
-        $h .= '<option value="' . $mv . '"' . ((int)$spec['magnets_per_strip'] === $mv ? ' selected' : '') . '>' . $ml . '</option>';
-    }
-    $h .= '</select></label>';
+    $h .= '<label>Magnet spacing (mm)<input type="number" step="1" min="20" max="100" name="magnet_spacing" data-field="magnet_spacing" value="' . $f('magnet_spacing', 1) . '"><span class="small muted">Default 42 mm (1 Gridfinity unit); typical 25–84 mm. Places one near each end and fills evenly.</span></label>';
+    $h .= '<label>Magnets per strip override (0 = auto)<input type="number" step="1" min="0" max="20" name="magnets_per_strip" data-field="magnets_per_strip" value="' . (int)$spec['magnets_per_strip'] . '"><span class="small muted">0 = auto from spacing; 1 = single centered magnet; 2+ = fixed count per strip.</span></label>';
     $h .= '<p class="small muted">Use low-carbon steel, not 300-series stainless. The strip slides in from the left side and traps the magnet behind it, so no glue is needed. Bit tips seat directly on the steel.</p>';
     $h .= '</div></section>';
 
@@ -1052,7 +1130,7 @@ function cad_bit_page(array $user): void {
     $h .= '<p class="small muted">Saving creates a project with the SolidCraft design, a Bambu Studio .3mf, project info, and a hardware BOM when magnetic retention is on, then commits it to the local designs history.</p>';
     $h .= '</section></div>';
 
-    $h .= '<div class="bracket-side-col"><section class="panel"><h2>Preview</h2><div id="bit-svg"></div><p class="small muted">Top view and side section. The side section shows the tilt, the seated bits, the steel strip and the magnet. The dashed line is the 58.4 mm drawer ceiling.</p></section>';
+    $h .= '<div class="bracket-side-col"><section class="panel"><h2>Preview</h2><div id="bit-svg"></div><p class="small muted">Top view (gray steel strips, red magnets, blue hex sockets) and side section (tilt, seated bits, steel strip and magnet). The dashed line is the 58.4 mm drawer ceiling.</p></section>';
     $h .= '<div id="bit-live-notes"></div>';
     $h .= '<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="spec-table"><tbody>';
     $rows = [
@@ -1067,7 +1145,7 @@ function cad_bit_page(array $user): void {
         ['PACKOUT drawer clearance', $f('drawer_clear') . ' mm' . ($spec['fits_drawer'] ? '' : ' — does not fit')],
         ['Tip overhang past back', $f('tip_overhang') . ' mm'],
         ['Steel strips', $spec['magnetic'] ? ((int)$spec['strip_count'] . ' × ' . $f('strip_len', 1) . ' mm') : 'off'],
-        ['Magnets', $spec['magnetic'] ? (string)(int)$spec['magnet_count'] : 'off'],
+        ['Magnets', $spec['magnetic'] ? ((int)$spec['magnet_count'] . ' (' . (($spec['magnets_per_row_min'] === $spec['magnets_per_row_max']) ? (int)$spec['magnets_per_row_max'] : ((int)$spec['magnets_per_row_min'] . '–' . (int)$spec['magnets_per_row_max'])) . '/row)') : 'off'],
     ];
     foreach ($rows as [$k, $v]) {
         $h .= '<tr><th>' . cad_h($k) . '</th><td>' . cad_h($v) . '</td></tr>';
@@ -1110,13 +1188,42 @@ function cad_bit_page_js(): string {
     svg += '<text x="16" y="18" font-size="13" fill="#333">Top view (front at bottom)</text>';
     svg += '<rect x="' + TX(-W/2) + '" y="' + TY(D/2) + '" width="' + (W*k) + '" height="' + (D*k) + '" rx="' + (3.75*k) + '" fill="#e8eaee" stroke="#444"/>';
     var c = Math.cos(spec.angle * Math.PI / 180), sn = Math.sin(spec.angle * Math.PI / 180);
+    var rowsTop = {};
+    (spec.pockets || []).forEach(function (p) { rowsTop[p[2]] = p[1]; });
+    if (spec.magnetic) {
+      var tStrip = spec.pocket_depth + spec.strip_clear + spec.strip_t / 2;
+      var tMag = spec.pocket_depth + spec.strip_clear + spec.strip_t + spec.magnet_t / 2;
+      var stripHalfY = (spec.strip_w / 2) * c;
+      var sxLeft = spec.strip_x0 !== undefined ? spec.strip_x0 : (-W / 2 + 0.5);
+      var sxRight = spec.strip_x1 !== undefined ? spec.strip_x1 : (sxLeft + spec.strip_len);
+      Object.keys(rowsTop).forEach(function (j) {
+        var sr = rowsTop[j];
+        var my = spec.yf + sr * c;
+        var yStrip = my - tStrip * sn;
+        var yTop = TY(yStrip + stripHalfY);
+        var yBot = TY(yStrip - stripHalfY);
+        svg += '<rect x="' + TX(sxLeft) + '" y="' + yTop + '" width="' + ((sxRight - sxLeft) * k) + '" height="' + Math.max(2, yBot - yTop) + '" fill="#6b7c93" fill-opacity="0.28" stroke="#445" stroke-width="0.8"/>';
+      });
+    }
     (spec.pockets || []).forEach(function (p) {
       var x = p[0], sr = p[1];
       var my = spec.yf + sr * c;
       var af = spec.af;
-      svg += '<circle cx="' + TX(x) + '" cy="' + TY(my) + '" r="' + (af / 2 * k) + '" fill="#fff" stroke="#1d4e89"/>';
+      svg += '<circle cx="' + TX(x) + '" cy="' + TY(my) + '" r="' + (af / 2 * k) + '" fill="#fff" fill-opacity="0.85" stroke="#1d4e89"/>';
     });
-    svg += '<text x="' + TX(0) + '" y="' + (TY(-D/2) + 16) + '" text-anchor="middle" font-size="11" fill="#555">front (user)</text>';
+    if (spec.magnetic && spec.magnet_rows) {
+      var tMag2 = spec.pocket_depth + spec.strip_clear + spec.strip_t + spec.magnet_t / 2;
+      Object.keys(rowsTop).forEach(function (j) {
+        var sr = rowsTop[j];
+        var my = spec.yf + sr * c;
+        var yMag = my - tMag2 * sn;
+        var mxs = spec.magnet_rows[j] || [];
+        mxs.forEach(function (mx) {
+          svg += '<circle cx="' + TX(mx) + '" cy="' + TY(yMag) + '" r="' + Math.max(2, spec.magnet_d / 2 * k) + '" fill="#c0392b" fill-opacity="0.85" stroke="#711" stroke-width="1"/>';
+        });
+      });
+    }
+    svg += '<text x="' + TX(0) + '" y="' + (TY(-D/2) + 16) + '" text-anchor="middle" font-size="11" fill="#555">front (user) · gray strip, red magnets</text>';
 
     // side section
     var sx0 = 400;
@@ -1208,7 +1315,7 @@ function cad_bit_page_js(): string {
         ['Height with bits', Number(spec.total_top).toFixed(2) + ' mm'],
         ['Drawer clearance', Number(spec.drawer_clear).toFixed(2) + ' mm'],
         ['Steel strips', spec.magnetic ? (spec.strip_count + ' × ' + Number(spec.strip_len).toFixed(1) + ' mm') : 'off'],
-        ['Magnets', spec.magnetic ? String(spec.magnet_count) : 'off']
+        ['Magnets', spec.magnetic ? (spec.magnet_count + ' (' + (spec.magnets_per_row_min === spec.magnets_per_row_max ? spec.magnets_per_row_max : (spec.magnets_per_row_min + '–' + spec.magnets_per_row_max)) + '/row)') : 'off']
       ];
       var body = table.querySelector('tbody') || table;
       var html = '';

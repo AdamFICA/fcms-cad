@@ -74,7 +74,7 @@ function cad_project_bom(array $meta): array {
                 $links[] = ['label' => $label !== '' ? mb_substr($label, 0, 40) : (string)parse_url($url, PHP_URL_HOST), 'url' => $url];
             }
         }
-        $out[] = [
+        $item = [
             'qty' => max(1, $qty),
             'name' => $name,
             'spec' => $str('spec'),
@@ -82,6 +82,12 @@ function cad_project_bom(array $meta): array {
             'part_number' => $str('part_number'),
             'links' => $links,
         ];
+        foreach (['created_at', 'updated_at'] as $timeKey) {
+            if ($str($timeKey) !== '') {
+                $item[$timeKey] = $str($timeKey);
+            }
+        }
+        $out[] = $item;
     }
     return $out;
 }
@@ -241,6 +247,11 @@ function cad_bom_section(string $slug, array $bom): string {
         $h .= '<td data-label="Part / Spec"><div class="bom-name">' . cad_h($item['name']) . '</div>';
         if ($item['spec'] !== '') {
             $h .= '<div class="muted small">' . cad_h($item['spec']) . '</div>';
+        }
+        foreach (['created_at' => 'Added', 'updated_at' => 'Updated'] as $timeKey => $timeLabel) {
+            if (!empty($item[$timeKey])) {
+                $h .= '<div class="muted small">' . $timeLabel . ' ' . cad_time($item[$timeKey]) . '</div>';
+            }
         }
         $h .= '</td>';
         $h .= '<td data-label="Where Used">' . ($item['usage'] !== '' ? cad_h($item['usage']) : '<span class="muted">&mdash;</span>') . '</td>';

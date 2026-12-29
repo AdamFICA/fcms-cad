@@ -723,6 +723,7 @@ function cad_find_design_by_base(string $slug, string $base): ?string {
     return $sc ?? $json;
 }
 
+require_once __DIR__ . '/time.php';
 require_once __DIR__ . '/zip.php';
 require_once __DIR__ . '/threemf.php';
 require_once __DIR__ . '/project.php';

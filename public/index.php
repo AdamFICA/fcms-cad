@@ -68,6 +68,7 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
     echo $body;
     echo '</main>';
     echo '<footer class="ver">CAD Repo ' . cad_h($ver) . '</footer>';
+    echo cad_time_js();
     echo '</body></html>';
 }
 
@@ -312,6 +313,10 @@ if ($path === '/' || $path === '/projects') {
                 }
                 $body .= '</div>';
             }
+            $listTimes = cad_project_commit_times()[$slug] ?? null;
+            if (!empty($listTimes['updated'])) {
+                $body .= '<div class="muted small project-updated">Last commit: ' . cad_time($listTimes['updated']) . '</div>';
+            }
             $body .= '<div class="muted counts">' . $n . ' design' . ($n === 1 ? '' : 's') . ' · ' . $np . ' .3mf print file' . ($np === 1 ? '' : 's') . ' · ' . count($photos) . ' photo' . (count($photos) === 1 ? '' : 's') . '</div>';
             $body .= '</div></li>';
         }
@@ -427,13 +432,15 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     }
     $createdBy = cad_project_created_by($slug, $meta);
     $createdAt = cad_project_created_at($meta);
+    $commitTimes = cad_project_commit_times()[$slug] ?? null;
+    $createdTimeHtml = cad_created_time($createdAt, $commitTimes);
     if ($createdBy['name'] !== '' || $createdAt !== '') {
         $bits = [];
         if ($createdBy['name'] !== '') {
             $bits[] = 'Created by ' . cad_h($createdBy['name']);
         }
         if ($createdAt !== '') {
-            $bits[] = cad_h($createdAt);
+            $bits[] = $createdTimeHtml;
         }
         $body .= '<p class="muted created-by">' . implode(' · ', $bits) . '</p>';
     }
@@ -460,7 +467,15 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         $body .= '</dd>';
     }
     if ($createdAt !== '') {
-        $body .= '<dt>Created</dt><dd>' . cad_h($createdAt) . '</dd>';
+        $body .= '<dt>Created</dt><dd>' . $createdTimeHtml . '</dd>';
+    }
+    foreach (['updated_at' => 'Updated', 'modified_at' => 'Modified'] as $timeKey => $timeLabel) {
+        if (isset($meta[$timeKey]) && is_scalar($meta[$timeKey]) && (string)$meta[$timeKey] !== '') {
+            $body .= '<dt>' . $timeLabel . '</dt><dd>' . cad_time($meta[$timeKey]) . '</dd>';
+        }
+    }
+    if (!empty($commitTimes['updated'])) {
+        $body .= '<dt>Last commit</dt><dd>' . cad_time($commitTimes['updated']) . '</dd>';
     }
     foreach ($rows as $k => $v) {
         if (trim($v) !== '') {
@@ -547,14 +562,14 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     if (!$files) {
         $body .= '<p>No design files in this project.</p>';
     } else {
-        $body .= '<table><thead><tr><th>File</th><th>Size</th><th></th></tr></thead><tbody>';
+        $body .= '<table><thead><tr><th>File</th><th>Size</th><th>Modified</th><th></th></tr></thead><tbody>';
         foreach ($files as $f) {
             $rel = $slug . '/' . $f['rel'];
             $qq = rawurlencode($rel);
             $baseName = pathinfo($f['name'], PATHINFO_FILENAME);
             $scPath = cad_url('/sc/' . rawurlencode($slug) . '/' . rawurlencode($baseName) . '.sc');
             $editorOpen = cad_url('/editor/?open=' . rawurlencode($scPath));
-            $body .= '<tr><td>' . cad_h($f['rel']) . '</td><td>' . cad_h(cad_human_size((int)$f['size'])) . '</td><td class="actions">';
+            $body .= '<tr><td>' . cad_h($f['rel']) . '</td><td>' . cad_h(cad_human_size((int)$f['size'])) . '</td><td>' . cad_time((int)$f['mtime']) . '</td><td class="actions">';
             $body .= '<a class="btn" href="' . cad_h(cad_url('/download?kind=sc&path=' . $qq)) . '">Download .sc</a>';
             $body .= '<a class="btn secondary" href="' . cad_h($editorOpen) . '" target="_blank" rel="noopener">Web Editor</a>';
             if (str_ends_with(strtolower($f['name']), '.json')) {
@@ -585,7 +600,7 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         $body .= '<table><thead><tr><th>File</th><th>Size</th><th>Modified</th><th></th></tr></thead><tbody>';
         foreach ($prints as $pf) {
             $rel = $slug . '/print-files/' . $pf['name'];
-            $body .= '<tr><td>' . cad_h($pf['name']) . '</td><td>' . cad_h(cad_human_size((int)$pf['size'])) . '</td><td>' . cad_h(date('Y-m-d H:i', (int)$pf['mtime'])) . '</td><td class="actions">';
+            $body .= '<tr><td>' . cad_h($pf['name']) . '</td><td>' . cad_h(cad_human_size((int)$pf['size'])) . '</td><td>' . cad_time((int)$pf['mtime']) . '</td><td class="actions">';
             $body .= '<a class="btn" href="' . cad_h(cad_url('/download?kind=print&path=' . rawurlencode($rel))) . '">Download .3mf</a>';
             $body .= '<form class="inline" method="post" action="' . cad_h(cad_url('/print-file/delete')) . '" onsubmit="return confirm(\'Delete this .3mf file?\');">';
             $body .= '<input type="hidden" name="csrf" value="' . $csrf . '"><input type="hidden" name="project" value="' . cad_h($slug) . '"><input type="hidden" name="file" value="' . cad_h($pf['name']) . '">';
@@ -619,7 +634,7 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         $body .= '<ul class="files">';
         foreach ($exports as $ex) {
             $full = CAD_EXPORTS . '/' . $slug . '/' . $ex;
-            $sz = is_file($full) ? ' <span class="muted">' . cad_h(cad_human_size((int)filesize($full))) . '</span>' : '';
+            $sz = is_file($full) ? ' <span class="muted">' . cad_h(cad_human_size((int)filesize($full))) . ' · ' . cad_time((int)filemtime($full)) . '</span>' : '';
             $body .= '<li><a href="' . cad_h(cad_url('/download?kind=export&path=' . rawurlencode($slug . '/' . $ex))) . '">' . cad_h($ex) . '</a>' . $sz . '</li>';
         }
         $body .= '</ul>';
@@ -1494,7 +1509,7 @@ function cad_log_table(array $log, bool $linkProjects = false, bool $anchorRows 
         if ($anchorRows && preg_match('/^[0-9a-f]{4,64}$/', $hash)) {
             $idAttr = ' id="commit-' . cad_h($hash) . '"';
         }
-        $html .= '<tr' . $idAttr . '><td>' . $hashHtml . '</td><td>' . cad_h(cad_repo_display_name($row['author'])) . '</td><td>' . cad_h($row['date']) . '</td><td>' . $msgHtml . '</td>';
+        $html .= '<tr' . $idAttr . '><td>' . $hashHtml . '</td><td>' . cad_h(cad_repo_display_name($row['author'])) . '</td><td>' . cad_time($row['date']) . '</td><td>' . $msgHtml . '</td>';
         if ($linkProjects) {
             $html .= '<td class="commit-projects">' . $projectsHtml . '</td>';
         }

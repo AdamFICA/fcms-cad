@@ -240,6 +240,7 @@ function cad_job_public(array $job): array {
         'stage' => (string)($job['stage'] ?? ''),
         'percent' => max(0, min(100, $percent)),
         'elapsed' => round($now - (float)($job['created'] ?? $now), 1),
+        'created_at' => gmdate('Y-m-d\TH:i:s\Z', (int)floor((float)($job['created'] ?? $now))),
         'action' => (string)($job['action'] ?? ''),
     ];
     if ($state === 'failed') {
@@ -373,7 +374,11 @@ function cad_job_page(array $user): void {
         return;
     }
     $back = ($job['generator'] ?? '') === 'brackets' ? '/brackets' : '/bit-holder';
-    $h = '<h1>Building your model</h1><div id="cad-job-progress" class="panel cad-progress"></div>';
+    $h = '<h1>Building your model</h1>';
+    if (!empty($job['created'])) {
+        $h .= '<p class="muted">Started ' . cad_time((float)$job['created']) . '</p>';
+    }
+    $h .= '<div id="cad-job-progress" class="panel cad-progress"></div>';
     $h .= '<p><a href="' . cad_h(cad_url($back)) . '">Back to the generator</a></p>';
     $h .= cad_job_progress_js($id, true);
     cad_layout('Building', $h, $user, $back);
@@ -408,7 +413,7 @@ function cad_job_progress_js(?string $jobId = null, bool $standalone = false): s
     box.className = 'panel cad-progress';
     box.innerHTML = '<div class="cad-progress-head"><strong class="cad-progress-stage">Starting…</strong><span class="cad-progress-elapsed muted"></span></div>'
       + '<div class="cad-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="cad-progress-fill"></div></div>'
-      + '<div class="cad-progress-pct small muted"></div><div class="cad-progress-msg"></div>'
+      + '<div class="cad-progress-pct small muted"></div><div class="cad-progress-started small muted"></div><div class="cad-progress-msg"></div>'
       + '<iframe name="cad-job-dl" class="cad-job-dl" hidden title="download"></iframe>';
     box.hidden = false;
     return box;
@@ -434,6 +439,11 @@ function cad_job_progress_js(?string $jobId = null, bool $standalone = false): s
     b.querySelector('.cad-progress-fill').style.width = pct + '%';
     b.querySelector('.cad-progress-track').setAttribute('aria-valuenow', String(pct));
     b.querySelector('.cad-progress-pct').textContent = pct + '%';
+    var started = b.querySelector('.cad-progress-started');
+    if (started && st.created_at && window.cadTimeElement) {
+      started.textContent = 'Started ';
+      started.appendChild(window.cadTimeElement(st.created_at));
+    }
   }
   function fail(msg) {
     var b = ensureBox();

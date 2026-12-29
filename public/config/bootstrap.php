@@ -79,8 +79,33 @@ function cad_h(?string $s): string {
 }
 
 function cad_version(): string {
-    $v = @file_get_contents('/var/www/VERSION');
+    // Git replaces VERSION on pull, which can leave its single-file bind mount stale.
+    // The directory-mounted copy is refreshed automatically by the Git hooks.
+    $v = @file_get_contents('/var/www/build-info/VERSION');
+    if ($v === false || trim($v) === '') {
+        $v = @file_get_contents('/var/www/VERSION');
+    }
     return $v === false ? '' : trim($v);
+}
+
+function cad_commit(): string {
+    $path = '/var/www/build-info/VERSION_COMMIT';
+    if (!@is_file($path)) {
+        return '';
+    }
+    $c = @file_get_contents($path);
+    $c = $c === false ? '' : trim($c);
+    return preg_match('/\A[0-9a-f]{7,40}\z/', $c) === 1 ? $c : '';
+}
+
+function cad_footer_version(): string {
+    $html = 'CAD Repo ' . cad_h(cad_version());
+    $commit = cad_commit();
+    if ($commit !== '') {
+        $url = 'https://github.com/AdamFICA/fcms-cad/commit/' . $commit;
+        $html .= ' · <a href="' . cad_h($url) . '" title="View this commit on GitHub">' . cad_h($commit) . '</a>';
+    }
+    return $html;
 }
 
 function cad_user(): ?array {

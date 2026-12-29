@@ -23,7 +23,6 @@ if ($path !== '/' && str_ends_with($path, '/') && $path !== '/editor/') {
 }
 
 function cad_layout(string $title, string $body, ?array $user, string $current = '', ?string $editorHref = null): void {
-    $ver = cad_version();
     $nav = [
         '/' => 'Projects',
         '/new' => 'New design',
@@ -67,7 +66,7 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
     }
     echo $body;
     echo '</main>';
-    echo '<footer class="ver">CAD Repo ' . cad_h($ver) . '</footer>';
+    echo '<footer class="ver">' . cad_footer_version() . '</footer>';
     echo cad_time_js();
     echo '</body></html>';
 }

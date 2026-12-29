@@ -23,6 +23,7 @@ services:
       - ./sessions:/var/www/sessions
       - ./.env:/var/www/cad.env:ro
       - ./VERSION:/var/www/VERSION:ro
+      - ./build-info:/var/www/build-info:ro
       - ./docker/cad-security.ini:/usr/local/etc/php/conf.d/zz-cad-security.ini:ro
       - ./docker/cad-apache-harden.conf:/etc/apache2/conf-available/cad-harden.conf:ro
     networks:

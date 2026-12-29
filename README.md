@@ -34,3 +34,15 @@ solidcraft-cli eval <file> --json-out <file>.measure.json
 ## Runtime image
 
 The Dockerfile pins `php:8.5.13-apache`, the same pin as tism-steps. PHP 8.2 reaches end of life on 31 Dec 2026.
+
+## Versioning
+
+On every push, update `VERSION`: bump the minor version for new features (for example, 0.3.0 to 0.4.0) and the patch version for fixes (for example, 0.4.0 to 0.4.1). The footer shows the version plus the app's short commit hash, linked to that commit on GitHub. If the commit information is missing, it shows only the version.
+
+Install the automatic update hooks once per deployment checkout:
+
+```bash
+sh deploy/install-git-hooks.sh
+```
+
+The hooks write the current commit and a copy of `VERSION` to the Git-ignored `build-info/` directory after commits, pulls, merges, rebases, and other checkout changes. That directory is mounted read-only into `cad-web`. Keep using a directory mount so atomic file replacements remain visible to the container.

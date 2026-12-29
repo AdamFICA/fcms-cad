@@ -1,4 +1,6 @@
 .env
+/build-info/*
+!/build-info/.gitkeep
 .bootstrap_password
 .generated_secrets
 sessions/*

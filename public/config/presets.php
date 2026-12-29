@@ -25,24 +25,33 @@ function cad_3mf_presets(): array {
     return [
         'x2d-08-asa-fast' => [
             'label' => 'X2D 0.8mm ASA — Fast Tool Bin (Default)',
+            // Bambu system process this preset is based on (resources/profiles/BBL/process).
+            'process_inherits' => '0.32mm Balanced Quality @BBL X2D 0.8 nozzle',
+            'process_name' => '0.32mm Balanced Quality @BBL X2D 0.8 nozzle - CAD Repo ASA fast',
             'summary' => '0.8 mm nozzle, 0.32 mm layers, 2 walls, 3 top / 3 bottom, 8% gyroid, 2 mm outer brim.',
             'template' => 'bambu-x2d-asa.3mf',
             'settings' => ['layer_height' => '0.32', 'wall_loops' => '2', 'top_shell_layers' => '3', 'bottom_shell_layers' => '3', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '8%', 'brim_width' => '2'] + $common,
         ],
         'x2d-08-asa-heavy' => [
             'label' => 'X2D 0.8mm ASA — Heavy Duty / Structural',
+            'process_inherits' => '0.32mm Balanced Quality @BBL X2D 0.8 nozzle',
+            'process_name' => '0.32mm Balanced Quality @BBL X2D 0.8 nozzle - CAD Repo ASA heavy',
             'summary' => '0.8 mm nozzle, 0.32 mm layers, 3 walls, 4 top / 4 bottom, 15% gyroid, 3 mm outer brim.',
             'template' => 'bambu-x2d-asa.3mf',
             'settings' => ['layer_height' => '0.32', 'wall_loops' => '3', 'top_shell_layers' => '4', 'bottom_shell_layers' => '4', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '15%', 'brim_width' => '3'] + $common,
         ],
         'x2d-08-asa-draft' => [
             'label' => 'X2D 0.8mm ASA — Ultra-Fast Draft',
+            'process_inherits' => '0.40mm Standard @BBL X2D 0.8 nozzle',
+            'process_name' => '0.40mm Standard @BBL X2D 0.8 nozzle - CAD Repo ASA draft',
             'summary' => '0.8 mm nozzle, 0.40 mm layers, 2 walls, 3 top / 3 bottom, 5% gyroid, 2 mm outer brim.',
             'template' => 'bambu-x2d-asa.3mf',
             'settings' => ['layer_height' => '0.40', 'wall_loops' => '2', 'top_shell_layers' => '3', 'bottom_shell_layers' => '3', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '5%', 'brim_width' => '2'] + $common,
         ],
         'x2d-04-asa-detail' => [
             'label' => 'X2D 0.4mm ASA — Fine Detail',
+            'process_inherits' => '0.20mm Standard @BBL X2D',
+            'process_name' => '0.20mm Standard @BBL X2D - CAD Repo ASA detail',
             'summary' => '0.4 mm nozzle, 0.20 mm layers, 3 walls, 4 top / 4 bottom, 15% gyroid, 3 mm outer brim.',
             'template' => 'bambu-x2d-asa-0.4.3mf',
             'settings' => ['layer_height' => '0.20', 'wall_loops' => '3', 'top_shell_layers' => '4', 'bottom_shell_layers' => '4', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '15%', 'brim_width' => '3'] + $common,

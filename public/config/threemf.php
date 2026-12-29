@@ -141,6 +141,65 @@ function cad_3mf_apply_settings(string $json, array $settings): array {
     return ['ok' => true, 'config' => $json];
 }
 
+/**
+ * Point the project at the Bambu system process the preset is based on.
+ *
+ * The X2D 0.8 mm template was saved by Bambu Studio with the process preset
+ * "0.40mm Standard @BBL X2D 0.8 nozzle", even though its layer height was changed
+ * to 0.32 mm. Studio shows that name, so generated projects looked like the
+ * 0.40 mm Standard process. Bambu project files record a user/modified process as
+ * print_settings_id = its name and inherits_group[0] = the system process it
+ * inherits from (inherits_group = [process, filaments..., printer]).
+ * Values that differ from that system process stay in the file and are listed in
+ * different_settings_to_system, which is how Studio keeps them as modified values.
+ */
+function cad_3mf_apply_process_profile(string $json, string $presetId): array {
+    $presets = cad_3mf_presets();
+    if ($presetId === '' || !isset($presets[$presetId])) {
+        $presetId = CAD_3MF_DEFAULT_PRESET;
+    }
+    $preset = $presets[$presetId] ?? [];
+    $inherits = (string)($preset['process_inherits'] ?? '');
+    $name = (string)($preset['process_name'] ?? '');
+    if ($inherits === '' || $name === '') {
+        return ['ok' => true, 'config' => $json];
+    }
+    $doc = json_decode($json, true);
+    if (!is_array($doc)) {
+        return ['ok' => false, 'error' => 'The Bambu Studio project settings are not valid JSON.'];
+    }
+    $found = false;
+    $json = cad_3mf_patch_scalar($json, 'print_settings_id', $name, $found);
+    if (!$found) {
+        return ['ok' => false, 'error' => 'The Bambu Studio template has no print_settings_id.'];
+    }
+    $filaments = $doc['filament_settings_id'] ?? [];
+    $count = is_array($filaments) ? max(1, count($filaments)) : 1;
+    $group = array_merge([$inherits], array_fill(0, $count, ''), ['']);
+    $nl = str_contains($json, "\r\n") ? "\r\n" : "\n";
+    $enc = fn($v) => json_encode($v, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    $body = $nl . implode(',' . $nl, array_map(fn($v) => '        ' . $enc($v), $group)) . $nl . '    ';
+    $pattern = '/"inherits_group"\s*:\s*\[(.*?)\]/s';
+    if (preg_match($pattern, $json) === 1) {
+        $json = preg_replace_callback($pattern, fn($m) => '"inherits_group": [' . $body . ']', $json, 1) ?? $json;
+    } else {
+        $pos = strrpos($json, '}');
+        if ($pos === false) {
+            return ['ok' => false, 'error' => 'The Bambu Studio project settings are not valid JSON.'];
+        }
+        $head = rtrim(substr($json, 0, $pos));
+        $tail = substr($json, $pos);
+        if (!str_ends_with($head, '{') && !str_ends_with($head, ',')) {
+            $head .= ',';
+        }
+        $json = $head . $nl . '    "inherits_group": [' . $body . ']' . $nl . $tail;
+    }
+    if (!is_array(json_decode($json, true))) {
+        return ['ok' => false, 'error' => 'Writing the Bambu process preset produced invalid JSON.'];
+    }
+    return ['ok' => true, 'config' => $json];
+}
+
 const CAD_3MF_TEMPLATE = __DIR__ . '/templates/bambu-x2d-asa.3mf';
 const CAD_3MF_BED = 256.0;
 const CAD_3MF_DUAL_X = 235.5;
@@ -680,6 +739,11 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
             throw new RuntimeException($patched['error']);
         }
         $entries['Metadata/project_settings.config'] = $patched['config'];
+        $profile = cad_3mf_apply_process_profile($entries['Metadata/project_settings.config'], (string)$resolved['preset']);
+        if (!$profile['ok']) {
+            throw new RuntimeException($profile['error']);
+        }
+        $entries['Metadata/project_settings.config'] = $profile['config'];
         // Root relationships: keep the model relationship, drop thumbnail links to removed plate PNGs.
         $rootRels = $tpl['_rels/.rels'] ?? "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
 <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">

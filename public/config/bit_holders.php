@@ -1057,9 +1057,9 @@ function cad_bit_handle_post(array $user): string {
         return 'Unknown action.';
     }
     $presets = cad_3mf_presets();
-    $presetId = is_string($_POST['print_preset'] ?? null) ? $_POST['print_preset'] : 'x2d-08-asa-heavy';
+    $presetId = is_string($_POST['print_preset'] ?? null) ? $_POST['print_preset'] : 'x2d-08-asa-fast';
     if (!isset($presets[$presetId])) {
-        $presetId = 'x2d-08-asa-heavy';
+        $presetId = 'x2d-08-asa-fast';
     }
     $base = cad_bit_basename($spec);
     $stage = cad_bit_stage($spec, $base);
@@ -1228,7 +1228,7 @@ function cad_bit_page(array $user): void {
         $error = implode(' ', $r['errors']);
     }
     $printPresets = cad_3mf_presets();
-    $printId = is_string($in['print_preset'] ?? null) && isset($printPresets[$in['print_preset']]) ? $in['print_preset'] : 'x2d-08-asa-heavy';
+    $printId = is_string($in['print_preset'] ?? null) && isset($printPresets[$in['print_preset']]) ? $in['print_preset'] : 'x2d-08-asa-fast';
     $f = static fn(string $k, int $d = 2): string => cad_h(cad_bit_fmt((float)$spec[$k], $d));
     $presets = cad_bit_presets();
 

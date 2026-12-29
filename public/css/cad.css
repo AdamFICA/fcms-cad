@@ -269,3 +269,13 @@ button.linklike.autoname-reset { background: none; color: #1d4ed8; padding: 0; b
 button.linklike.autoname-reset[hidden] { display: none !important; }
 .autoname-row input[type=text] { width: 100%; box-sizing: border-box; }
 .autoname-row { grid-template-columns: minmax(0, 1fr); }
+
+.danger-zone { border-color: #f1b4bd; margin-top: 32px; }
+.danger-zone h2 { color: #b91c1c; }
+#delete-project-form { display: grid; gap: 4px; max-width: 520px; margin-top: 12px; }
+#delete-project-form p { margin: 0 0 6px; overflow-wrap: anywhere; }
+#delete-project-form input[name=confirm_slug] { margin-top: 4px; }
+.danger-zone-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+#danger-zone [hidden] { display: none !important; }
+#delete-project-form label { display: block; }
+#delete-project-form label > input { display: block; width: 100%; }

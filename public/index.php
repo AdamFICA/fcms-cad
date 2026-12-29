@@ -7,6 +7,7 @@ require_once __DIR__ . '/config/bit_holders.php';
 require_once __DIR__ . '/config/bins.php';
 require_once __DIR__ . '/config/gridfinity_bases.php';
 require_once __DIR__ . '/config/tool_holders.php';
+require_once __DIR__ . '/config/delete_project.php';
 
 session_start();
 
@@ -676,6 +677,7 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     }
     $body .= cad_bom_dialog($slug, $bom, cad_csrf());
     $body .= '<h2>History</h2>' . cad_log_table(cad_log($slug, 300), false, true);
+    $body .= cad_delete_project_panel($slug);
     $editorFile = cad_project_editor_file($slug);
     $editorHref = $editorFile !== null ? cad_editor_open_url($slug, $editorFile) : null;
     cad_layout($title, $body, $user, '/', $editorHref);
@@ -973,6 +975,40 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/thumbnail$#', $path, $m)) 
         cad_redirect($back . '#photos');
     }
     cad_redirect('/generator-job?id=' . $start['id']);
+}
+
+if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/delete\z#', $path, $m)) {
+    $slug = $m[1];
+    $back = '/project/' . rawurlencode($slug);
+    if ($method !== 'POST') {
+        header('Allow: POST');
+        http_response_code(405);
+        echo 'Method not allowed';
+        exit;
+    }
+    if (!cad_csrf_ok()) {
+        http_response_code(403);
+        cad_layout('Not allowed', '<h1>The form expired. Try again.</h1><p><a href="' . cad_h(cad_url($back)) . '">Back to project</a></p>', $user);
+        exit;
+    }
+    if (!cad_can_manage_visibility($slug, $user)) {
+        http_response_code(403);
+        cad_layout('Not allowed', '<h1>Only the project owner or an admin can delete this project.</h1><p><a href="' . cad_h(cad_url($back)) . '">Back to project</a></p>', $user);
+        exit;
+    }
+    $confirm = $_POST['confirm_slug'] ?? '';
+    if (!is_string($confirm) || trim($confirm) !== $slug) {
+        http_response_code(400);
+        cad_layout('Confirmation required', '<h1>The project was not deleted.</h1><p>Type <code>' . cad_h($slug) . '</code> to confirm deletion.</p><p><a href="' . cad_h(cad_url($back)) . '#danger-zone">Back to project</a></p>', $user);
+        exit;
+    }
+    $deleted = cad_delete_project($slug, $user);
+    if (!$deleted[0]) {
+        cad_flash($deleted[1], 'err');
+        cad_redirect($back);
+    }
+    cad_flash($deleted[1], ($deleted[2] ?? true) ? 'ok' : 'err');
+    cad_redirect('/');
 }
 
 if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/visibility$#', $path, $m)) {

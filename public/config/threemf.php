@@ -472,7 +472,8 @@ function cad_plate_label(string $base, string $slug): string {
  * @param array|string|null $options Options array:
  *   - preset: built-in preset id (default x2d-08-asa-fast)
  *   - overrides: map of slicer overrides (see cad_3mf_setting_specs())
- *   - brim: false disables the brim, true uses the preset's brim; omitted uses the saved project's brim setting
+ *   - brim: true uses the preset's brim for every object; false or omitted disables the brim only for objects
+ *     marked gridfinity_base (in the design entry or in project.json file_settings). Other objects keep the preset brim.
  *   - template: explicit template path (overrides the preset's template)
  *   A template path string is also accepted for backwards compatibility.
  *   With no preset and no overrides, the default preset's settings are applied.
@@ -485,9 +486,9 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
     $options = $options ?? [];
     $presetId = isset($options['preset']) && is_string($options['preset']) ? $options['preset'] : '';
     $overrides = isset($options['overrides']) && is_array($options['overrides']) ? $options['overrides'] : [];
-    $brim = isset($options['brim']) && is_bool($options['brim']) ? $options['brim'] : cad_3mf_project_brim($slug);
+    $forceBrim = ($options['brim'] ?? null) === true;
+    $fileSettings = cad_3mf_project_file_settings($slug);
     $flipZ = isset($options['flip_z']) && is_bool($options['flip_z']) ? $options['flip_z'] : cad_3mf_project_flip_z($slug);
-    $overrides = cad_3mf_brim_overrides($brim, $overrides);
     $resolved = cad_3mf_resolve_settings($presetId, $overrides);
     if (!$resolved['ok']) {
         return ['ok' => false, 'error' => $resolved['error']];
@@ -546,6 +547,9 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
                 'object_id' => $meshId + 1,
                 'plate' => $i + 1,
             ] + $info;
+            if (!$forceBrim && cad_3mf_file_no_brim($slug, $d, $fileSettings)) {
+                $parts[array_key_last($parts)]['no_brim'] = true;
+            }
         }
 
         // Plate grid: matches Bambu Studio PartPlateList::compute_colum_count (ceil(sqrt(n))),
@@ -588,6 +592,11 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
 '
                 . '    <metadata key="extruder" value="1"/>
 '
+                . (!empty($p['no_brim'])
+                    ? '    <metadata key="brim_type" value="no_brim"/>
+    <metadata key="brim_width" value="0"/>
+'
+                    : '')
                 . '    <metadata face_count="' . $p['triangles'] . '"/>
 '
                 . '    <part id="' . $p['mesh_id'] . '" subtype="normal_part">

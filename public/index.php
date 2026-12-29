@@ -1355,7 +1355,7 @@ if ($path === '/print-file/generate' && $method === 'POST') {
             $overrides[$k] = $_POST[$k];
         }
     }
-    $overrides = cad_3mf_brim_overrides(cad_3mf_project_brim($slug), $overrides);
+    $brimOverride = cad_3mf_dialog_brim_override($_POST);
     $resolved = cad_3mf_resolve_settings($presetId, $overrides);
     if (!$resolved['ok']) {
         $fail($resolved['error']);
@@ -1379,7 +1379,7 @@ if ($path === '/print-file/generate' && $method === 'POST') {
         $dest = $dir . '/print-files/' . $output;
     }
     cad_session_release();
-    $res = cad_build_multiplate_3mf($slug, $designs, $dest, ['preset' => $resolved['preset'], 'overrides' => $overrides]);
+    $res = cad_build_multiplate_3mf($slug, $designs, $dest, ['preset' => $resolved['preset'], 'overrides' => $overrides] + ($brimOverride === true ? ['brim' => true] : []));
     if (!$res['ok']) {
         if ($tmpDownload !== null) {
             @unlink($tmpDownload);
@@ -1678,15 +1678,7 @@ function cad_3mf_sanitize_output(string $output, string $slug): string {
  */
 function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf): string {
     $presets = cad_3mf_presets_for_ui();
-    if (cad_3mf_project_brim($slug) === false) {
-        foreach ($presets as &$projectPreset) {
-            $projectPreset['preset_brim_width'] = (string)($projectPreset['settings']['brim_width'] ?? '2');
-            $projectPreset['settings']['brim_type'] = 'no_brim';
-            $projectPreset['settings']['brim_width'] = '0';
-            $projectPreset['summary'] = preg_replace('/[0-9.]+ mm outer brim\./', 'no brim (project default).', (string)$projectPreset['summary']) ?? $projectPreset['summary'];
-        }
-        unset($projectPreset);
-    }
+    $noBrimFiles = cad_3mf_no_brim_files($slug);
     $default = null;
     foreach ($presets as $p) {
         if ($p['id'] === CAD_3MF_DEFAULT_PRESET) {
@@ -1814,6 +1806,13 @@ function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf)
     }
     $h .= '</div></fieldset>';
 
+    if ($noBrimFiles) {
+        $h .= '<fieldset class="preset-box"><legend>Gridfinity Brim</legend>';
+        $h .= '<input type="hidden" name="brim_mode" value="per-object">';
+        $h .= '<p class="muted small">No brim by default on parts with a Gridfinity base: ' . cad_h(implode(', ', $noBrimFiles)) . '. Other parts use the brim settings above.</p>';
+        $h .= '<label class="check"><input type="hidden" name="print_brim" value="0"><input type="checkbox" name="print_brim" value="1" id="print-brim-3mf"> Add brim to Gridfinity parts too</label></fieldset>';
+    }
+
     // Output
     $h .= '<div class="output-row"><label>Output file name <input type="text" name="output" id="output-3mf" maxlength="120" value="' . cad_h($outName) . '" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]*(\.[3MFmf]{3})?"></label>';
     $h .= '<label class="check commit-check"><input type="checkbox" name="commit" value="1" checked id="commit-3mf"> Commit to Git when saving</label></div>';
@@ -1896,19 +1895,10 @@ function cad_3mf_dialog_js(): string {
   Array.prototype.forEach.call(dlg.querySelectorAll('[data-close-3mf]'), function (b) { b.addEventListener('click', close); });
   dlg.addEventListener('click', function (e) { if (e.target === dlg && !form.classList.contains('is-busy')) close(); });
   sel.addEventListener('change', function () { applyPreset(sel.value); });
-  var brimType = form.querySelector('[data-setting="brim_type"]');
-  var brimWidth = form.querySelector('[data-setting="brim_width"]');
-  if (brimType && brimWidth && current(data.default).preset_brim_width !== undefined) {
-    brimType.addEventListener('change', function () {
-      var p = current(sel.value);
-      if (brimType.value === 'no_brim') {
-        brimWidth.value = '0';
-      } else if (parseFloat(brimWidth.value) === 0 || brimWidth.value === '') {
-        brimWidth.value = p.preset_brim_width || '2';
-      }
-      markModified();
-    });
-  }
+  document.getElementById('reset-3mf').addEventListener('click', function () {
+    var gridBrim = document.getElementById('print-brim-3mf');
+    if (gridBrim) gridBrim.checked = false;
+  });
   fields.forEach(function (el) { el.addEventListener('input', markModified); el.addEventListener('change', markModified); });
   document.getElementById('reset-3mf').addEventListener('click', function () { applyPreset(sel.value); });
   markModified();

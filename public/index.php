@@ -1613,6 +1613,10 @@ function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf)
         $bn = pathinfo($f['name'], PATHINFO_FILENAME);
         $isTile = str_contains($bn, '-tile-');
         $checked = $hasTiles ? $isTile : true;
+        // Assemblies combine other designs; leave them out by default but allow manual selection.
+        if (count($files) > 1 && stripos($f['name'], 'assembly') !== false) {
+            $checked = false;
+        }
         $id = 'plate-' . preg_replace('/[^A-Za-z0-9_-]/', '_', $f['rel']);
         $h .= '<div class="plate-row"><label class="check" for="' . cad_h($id) . '"><input type="checkbox" id="' . cad_h($id) . '" name="designs[]" value="' . cad_h($f['rel']) . '"' . ($checked ? ' checked' : '') . '> <span>' . cad_h($f['rel']) . '</span></label>';
         $h .= '<input type="hidden" name="plate_for[]" value="' . cad_h($f['rel']) . '">';

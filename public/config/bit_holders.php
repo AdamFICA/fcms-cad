@@ -331,9 +331,72 @@ function cad_bit_resolve(array $in): array {
         }
         $prof = $out;
     }
+    // Shape both ends relative to the bit lean direction (+Y):
+    // - Front end (-Y): bits lean away from this wall, so cap Row 0 horizontally
+    //   at the sawtooth peak height (or above Row 0's steel-strip slot + wall)
+    //   instead of extending Row 0's slope up into a tall unused spike.
+    // - Back end (+Y): bits lean toward this wall, so stop the last row's terrace
+    //   just past its socket rim and rise parallel to the bit axis ([+sin, +cos])
+    //   to form a backing wedge with a flat top landing at the back wall.
+    $floorZ = $foot + $s['min_floor'];
+    if ($th > deg2rad(1) && count($prof) >= 2) {
+        // 1) Front end (-Y) cap
+        $zFront = $zc[0];
+        if ($mag) {
+            $zSlotTop = $zc[0] + ($slotW / 2) * $sn - $pd * $c;
+            $zFront = max($zFront, $zSlotTop + $s['wall']);
+        }
+        $zFrontNatural = $prof[0][1];
+        if ($zFront < $zFrontNatural - 0.05) {
+            $aFront = max(0.0, $rowS[0] - ($zFront - $zc[0]) / max($sn, 1e-6));
+            $yFrontMeet = $s['yf'] + $aFront * $c;
+            if ($yFrontMeet > $s['yf'] + 0.05 && $yFrontMeet < $prof[1][0] - 0.05) {
+                $prof[0] = [$yFrontMeet, $zFront];
+                array_unshift($prof, [$s['yf'], $zFront]);
+            } else {
+                $prof[0] = [$s['yf'], $zFront];
+            }
+        }
+
+        // 2) Back end (+Y) support wedge
+        $lastIdx = $rows - 1;
+        $srLast = $rowS[$lastIdx];
+        $mzLast = $zc[$lastIdx];
+        $aBackMax = $srLast + max(0.0, ($mzLast - $floorZ) / max($sn, 1e-6));
+        $aBack = min($slopeLen, $aBackMax, $srLast + $R + 0.4);
+        $yVal = $s['yf'] + $aBack * $c;
+        $zVal = $mzLast - ($aBack - $srLast) * $sn;
+        $prevPt = $prof[count($prof) - 2];
+        if ($yVal > $prevPt[0] + 0.05 && $yVal < $s['yb'] - 0.5) {
+            $availY = $s['yb'] - $yVal;
+            $backFlat = min(2.0, $availY * 0.25);
+            $yRampEnd = $s['yb'] - $backFlat;
+            $zNatural = $zVal + max(0.0, $yRampEnd - $yVal) * ($c / max($sn, 1e-6));
+            $exposedBack = max(0.0, $s['bit_length'] - $pd);
+            $zCap = min(
+                $mzLast + max(0.0, $exposedBack * $c * 0.65),
+                $mzLast + max(0.0, $exposedBack * $c - 4.0),
+                56.0
+            );
+            $zCap = max($zCap, $zVal);
+            if ($zNatural > $zCap + 0.05) {
+                $zTop = $zCap;
+                $yTop = min($yRampEnd, $yVal + ($zTop - $zVal) * ($sn / max($c, 1e-6)));
+            } else {
+                $zTop = $zNatural;
+                $yTop = $yRampEnd;
+            }
+            array_pop($prof);
+            $prof[] = [$yVal, $zVal];
+            if ($zTop > $zVal + 0.05 && $yTop > $yVal + 0.05) {
+                $prof[] = [$yTop, $zTop];
+            }
+            $prof[] = [$s['yb'], $zTop];
+        }
+    }
+
     // Dropping rear rows can leave the last seat sloping below the base.
     // Stop that slope at the minimum floor and run flat to the back wall.
-    $floorZ = $foot + $s['min_floor'];
     if ($prof && $prof[count($prof) - 1][1] < $floorZ - 1e-6) {
         $clipped = [];
         $hit = false;
@@ -365,48 +428,55 @@ function cad_bit_resolve(array $in): array {
     $pockets = [];
     $colsEven = $cols;
     $colsOdd = $cols;
+    $pitchXUsed = $pitchX;
     $staggerActive = false;
     $evenShift = 0.0;
     $oddShift = 0.0;
     if ($s['staggered'] && $rows > 1) {
-        $maxCenterX = $W / 2 - $m - $hexHalfX;
+        // Keep the full column count on every row with an exact half-pitch offset (+/-pitch/4):
+        // 1) Try within the requested side margin at full pitch.
+        // 2) Trim side margins down to the minimum printable wall (>= 1.6 mm) at full pitch.
+        // 3) Slightly tighten column pitch down to >= af + 1.6 mm between pockets.
+        // 4) Only drop odd rows to cols-1 if even minimum wall + minimum pitch cannot fit.
+        $hexBoundX = max($hexHalfX, $R);
+        $minSideWall = max(1.6, $s['wall']);
+        $maxCenterMargin = $W / 2 - $m - $hexBoundX;
+        $maxCenterTrim = $W / 2 - $minSideWall - $hexBoundX;
         $sameCountHalf = ($cols - 1) * $pitchX / 2 + $pitchX / 4;
-        if ($s['columns'] <= 0) {
-            if ($cols > 1) {
-                // Centering N-1 bits on odd rows already offsets them by +pitchX/2
-                // relative to the N centered bits on even rows (symmetric honeycomb).
-                $colsOdd = $cols - 1;
-                $staggerActive = true;
-            } elseif ($sameCountHalf <= $maxCenterX + 1e-6) {
-                $evenShift = -$pitchX / 4;
-                $oddShift = $pitchX / 4;
-                $staggerActive = true;
-            } else {
-                $warnings[] = 'Staggered rows would run into the side walls, so those rows are not shifted.';
-            }
+        $minPitchStag = max(7.5, $af + 1.6);
+        $stagUnits = $cols > 1 ? ($cols - 0.5) : 0.5;
+        $maxPitchTrim = $maxCenterTrim > 0 ? (2.0 * $maxCenterTrim) / $stagUnits : 0.0;
+
+        if ($sameCountHalf <= $maxCenterMargin + 1e-6) {
+            $evenShift = -$pitchXUsed / 4;
+            $oddShift = $pitchXUsed / 4;
+            $staggerActive = true;
+        } elseif ($sameCountHalf <= $maxCenterTrim + 1e-6) {
+            $evenShift = -$pitchXUsed / 4;
+            $oddShift = $pitchXUsed / 4;
+            $staggerActive = true;
+        } elseif ($maxPitchTrim >= $minPitchStag - 1e-6 && $maxPitchTrim < $pitchX) {
+            $pitchXUsed = round($maxPitchTrim, 3);
+            $evenShift = -$pitchXUsed / 4;
+            $oddShift = $pitchXUsed / 4;
+            $staggerActive = true;
+            $warnings[] = 'Column pitch was tightened from ' . cad_bit_fmt($pitchX) . ' to ' . cad_bit_fmt($pitchXUsed) . ' mm (with trimmed side margins) so every staggered row keeps all ' . $cols . ' bits.';
+        } elseif ($cols > 1) {
+            $colsOdd = $cols - 1;
+            $staggerActive = true;
+            $warnings[] = 'Even with minimum side walls and ' . cad_bit_fmt($minPitchStag) . ' mm pitch, ' . $cols . ' staggered bits do not fit inside ' . cad_bit_fmt($W) . ' mm, so odd rows were reduced to ' . $colsOdd . ' bits.';
         } else {
-            // Explicit column count: keep all columns with symmetric +/-pitchX/4 shift if they fit,
-            // giving an exact half-pitch offset between adjacent rows; otherwise drop odd rows by 1.
-            if ($sameCountHalf <= $maxCenterX + 1e-6) {
-                $evenShift = -$pitchX / 4;
-                $oddShift = $pitchX / 4;
-                $staggerActive = true;
-            } elseif ($cols > 1) {
-                $colsOdd = $cols - 1;
-                $staggerActive = true;
-                $warnings[] = 'Staggered odd rows were reduced to ' . $colsOdd . ' bits so the half-pitch offset stays inside the side walls.';
-            } else {
-                $warnings[] = 'Staggered rows would run into the side walls, so those rows are not shifted.';
-            }
+            $warnings[] = 'Staggered rows would run into the side walls, so those rows are not shifted.';
         }
     }
+    $s['pitch_x_used'] = $pitchXUsed;
     foreach ($rowS as $j => $sr) {
         $isOdd = ($j % 2 === 1);
         $ncol = $isOdd ? $colsOdd : $colsEven;
         $shift = $isOdd ? $oddShift : $evenShift;
-        $spanx = ($ncol - 1) * $pitchX;
+        $spanx = ($ncol - 1) * $pitchXUsed;
         for ($i = 0; $i < $ncol; $i++) {
-            $x = -$spanx / 2 + $i * $pitchX + $shift;
+            $x = -$spanx / 2 + $i * $pitchXUsed + $shift;
             $pockets[] = [$x, $sr, $j];
         }
     }
@@ -487,7 +557,7 @@ function cad_bit_resolve(array $in): array {
                 if ($override === 1) {
                     $mxs = [round(($xL + $xR) / 2, 4)];
                 } else {
-                    $mxs = cad_bit_inset_magnets($rxs, (float)$pitchX, (float)$s['magnet_spacing'], $override, (float)$minX, (float)$maxX, (float)$minPitch);
+                    $mxs = cad_bit_inset_magnets($rxs, (float)$pitchXUsed, (float)$s['magnet_spacing'], $override, (float)$minX, (float)$maxX, (float)$minPitch);
                 }
             }
             $magnetRows[$rj] = $mxs;
@@ -700,7 +770,8 @@ function cad_bit_script(array $s): array {
     $add('sketch.create', ['plane' => 'XY', 'name' => 'OuterRound', 'offset' => '0 mm']);
     $add('sketch.rectangle.rounded', ['p0' => [$mm(-$W / 2), $mm(-$D / 2)], 'p1' => [$mm($W / 2), $mm($D / 2)], 'radius' => '3.75 mm']);
     $add('sketch.finish', new stdClass());
-    $add('solid.extrude', ['distance' => $mm($zf + 20), 'operation' => 'intersect', 'targets' => [$body], 'name' => 'RoundCorners']);
+    $roundH = max($zf, $zb, (float)$s['bin_top']) + 20;
+    $add('solid.extrude', ['distance' => $mm($roundH), 'operation' => 'intersect', 'targets' => [$body], 'name' => 'RoundCorners']);
 
     $rect = function (string $name, float $z, float $size, float $r, float $cx, float $cy) use ($add, $mm): void {
         $add('sketch.create', ['plane' => 'XY', 'name' => $name, 'offset' => $mm($z)]);

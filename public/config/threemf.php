@@ -223,6 +223,88 @@ function cad_3mf_apply_process_profile(string $json, string $presetId): array {
     return ['ok' => true, 'config' => $json];
 }
 
+/**
+ * Switch the project's filament to the system filament profile named by the preset
+ * (preset key 'filament_profile'), writing that profile's values, and apply any
+ * preset 'print_arrays' (array-valued process settings such as outer_wall_speed).
+ * inherits_group becomes [process, filament profile..., printer] so Bambu Studio
+ * recognises the filament preset. Values equal to the system profile are removed
+ * from different_settings_to_system[1]; changed process arrays are listed in [0].
+ */
+function cad_3mf_apply_filament_profile(string $json, string $presetId): array {
+    $presets = cad_3mf_presets();
+    $preset = $presets[$presetId] ?? [];
+    $profile = (string)($preset['filament_profile'] ?? '');
+    $fil = isset($preset['filament_settings']) && is_array($preset['filament_settings']) ? $preset['filament_settings'] : [];
+    $arrays = isset($preset['print_arrays']) && is_array($preset['print_arrays']) ? $preset['print_arrays'] : [];
+    if ($profile === '' && !$arrays) {
+        return ['ok' => true, 'config' => $json];
+    }
+    $doc = json_decode($json, true);
+    if (!is_array($doc)) {
+        return ['ok' => false, 'error' => 'The Bambu Studio project settings are not valid JSON.'];
+    }
+    $changedPrint = [];
+    foreach ($arrays as $key => $vals) {
+        if (!isset($doc[$key]) || !is_array($doc[$key])) {
+            return ['ok' => false, 'error' => 'The Bambu Studio template has no ' . $key . ' array.'];
+        }
+        $n = count($doc[$key]);
+        $vals = array_values($vals);
+        if (count($vals) !== $n) {
+            $vals = array_slice(array_pad($vals, $n, end($vals)), 0, $n);
+        }
+        $doc[$key] = array_map('strval', $vals);
+        $changedPrint[] = $key;
+    }
+    if ($profile !== '') {
+        foreach ($fil as $key => $vals) {
+            if (!isset($doc[$key])) {
+                continue;
+            }
+            $vals = array_values((array)$vals);
+            if (is_array($doc[$key])) {
+                $n = count($doc[$key]);
+                if (count($vals) === 1) {
+                    $vals = array_fill(0, $n, $vals[0]);
+                } elseif (count($vals) !== $n) {
+                    $vals = array_slice(array_pad($vals, $n, end($vals)), 0, $n);
+                }
+                $doc[$key] = array_map('strval', $vals);
+            } else {
+                $doc[$key] = (string)$vals[0];
+            }
+        }
+        $count = isset($doc['filament_settings_id']) && is_array($doc['filament_settings_id']) ? max(1, count($doc['filament_settings_id'])) : 1;
+        $group = isset($doc['inherits_group']) && is_array($doc['inherits_group']) ? $doc['inherits_group'] : [];
+        $proc = $group[0] ?? (string)($preset['process_inherits'] ?? '');
+        $printer = count($group) ? $group[count($group) - 1] : '';
+        $doc['inherits_group'] = array_merge([$proc], array_fill(0, $count, $profile), [$printer]);
+        if (isset($doc['different_settings_to_system']) && is_array($doc['different_settings_to_system'])) {
+            // Filament values now come from the PETG system profile.
+            $doc['different_settings_to_system'][1] = '';
+        }
+    }
+    if ($changedPrint && isset($doc['different_settings_to_system'][0])) {
+        $list = array_values(array_filter(array_map('trim', explode(';', (string)$doc['different_settings_to_system'][0])), fn($k) => $k !== ''));
+        foreach ($changedPrint as $k) {
+            if (!in_array($k, $list, true)) {
+                $list[] = $k;
+            }
+        }
+        $doc['different_settings_to_system'][0] = implode(';', $list);
+    }
+    $nl = str_contains($json, "\r\n") ? "\r\n" : "\n";
+    $out = json_encode($doc, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    if (!is_string($out)) {
+        return ['ok' => false, 'error' => 'Writing the filament profile produced invalid JSON.'];
+    }
+    if ($nl === "\r\n") {
+        $out = str_replace("\n", "\r\n", $out);
+    }
+    return ['ok' => true, 'config' => $out . (str_ends_with($json, "\n") ? $nl : '')];
+}
+
 const CAD_3MF_TEMPLATE = __DIR__ . '/templates/bambu-x2d-asa.3mf';
 const CAD_3MF_BED = 256.0;
 const CAD_3MF_DUAL_X = 235.5;
@@ -769,6 +851,11 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
             throw new RuntimeException($profile['error']);
         }
         $entries['Metadata/project_settings.config'] = $profile['config'];
+        $filProf = cad_3mf_apply_filament_profile($entries['Metadata/project_settings.config'], (string)$resolved['preset']);
+        if (!$filProf['ok']) {
+            throw new RuntimeException($filProf['error']);
+        }
+        $entries['Metadata/project_settings.config'] = $filProf['config'];
         if ($supports) {
             $sup = cad_3mf_apply_supports($entries['Metadata/project_settings.config']);
             if (!$sup['ok']) {

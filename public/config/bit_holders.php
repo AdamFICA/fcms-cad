@@ -72,6 +72,185 @@ function cad_bit_fmt(float $v, int $d = 2): string {
 /**
  * @return array{ok:bool, errors:list<string>, warnings:list<string>, spec:array}
  */
+/**
+ * 2D convex polygon helpers in the YZ lean plane for exact inter-row clearance checks.
+ */
+function cad_bit_rect_local(float $my, float $mz, float $c, float $sn, float $a0, float $a1, float $t0, float $t1): array {
+    return [
+        [$my + $a0 * $c - $t0 * $sn, $mz - $a0 * $sn - $t0 * $c],
+        [$my + $a1 * $c - $t0 * $sn, $mz - $a1 * $sn - $t0 * $c],
+        [$my + $a1 * $c - $t1 * $sn, $mz - $a1 * $sn - $t1 * $c],
+        [$my + $a0 * $c - $t1 * $sn, $mz - $a0 * $sn - $t1 * $c],
+    ];
+}
+
+function cad_bit_poly_signed_area(array $p): float {
+    $n = count($p);
+    $a = 0.0;
+    for ($i = 0; $i < $n; $i++) {
+        $j = ($i + 1) % $n;
+        $a += $p[$i][0] * $p[$j][1] - $p[$j][0] * $p[$i][1];
+    }
+    return $a / 2.0;
+}
+
+function cad_bit_poly_overlap_area(array $subj, array $clip): float {
+    $out = cad_bit_poly_signed_area($subj) < 0 ? array_reverse($subj) : $subj;
+    $c = cad_bit_poly_signed_area($clip) < 0 ? array_reverse($clip) : $clip;
+    $nc = count($c);
+    for ($i = 0; $i < $nc && count($out) > 0; $i++) {
+        [$ax, $ay] = $c[$i];
+        [$bx, $by] = $c[($i + 1) % $nc];
+        $ex = $bx - $ax;
+        $ey = $by - $ay;
+        $next = [];
+        $no = count($out);
+        for ($j = 0; $j < $no; $j++) {
+            $cur = $out[$j];
+            $prev = $out[($j + $no - 1) % $no];
+            $cin = ($ex * ($cur[1] - $ay) - $ey * ($cur[0] - $ax)) >= -1e-12;
+            $pin = ($ex * ($prev[1] - $ay) - $ey * ($prev[0] - $ax)) >= -1e-12;
+            $intersect = function (array $p1, array $p2) use ($ax, $ay, $ex, $ey): array {
+                $dx = $p2[0] - $p1[0];
+                $dy = $p2[1] - $p1[1];
+                $denom = $ex * $dy - $ey * $dx;
+                if (abs($denom) < 1e-15) {
+                    return $p1;
+                }
+                $t = ($ex * ($p1[1] - $ay) - $ey * ($p1[0] - $ax)) / -$denom;
+                return [$p1[0] + $t * $dx, $p1[1] + $t * $dy];
+            };
+            if ($cin) {
+                if (!$pin) {
+                    $next[] = $intersect($prev, $cur);
+                }
+                $next[] = $cur;
+            } elseif ($pin) {
+                $next[] = $intersect($prev, $cur);
+            }
+        }
+        $out = $next;
+    }
+    return count($out) >= 3 ? abs(cad_bit_poly_signed_area($out)) : 0.0;
+}
+
+function cad_bit_pt_seg_dist(array $p, array $a, array $b): float {
+    $dx = $b[0] - $a[0];
+    $dy = $b[1] - $a[1];
+    $l2 = $dx * $dx + $dy * $dy;
+    if ($l2 < 1e-15) {
+        return hypot($p[0] - $a[0], $p[1] - $a[1]);
+    }
+    $t = max(0.0, min(1.0, (($p[0] - $a[0]) * $dx + ($p[1] - $a[1]) * $dy) / $l2));
+    return hypot($p[0] - ($a[0] + $t * $dx), $p[1] - ($a[1] + $t * $dy));
+}
+
+function cad_bit_poly_dist(array $p1, array $p2): float {
+    if (cad_bit_poly_overlap_area($p1, $p2) > 1e-9) {
+        return 0.0;
+    }
+    $d = INF;
+    $n1 = count($p1);
+    $n2 = count($p2);
+    for ($i = 0; $i < $n1; $i++) {
+        for ($j = 0; $j < $n2; $j++) {
+            $dd = cad_bit_pt_seg_dist($p1[$i], $p2[$j], $p2[($j + 1) % $n2]);
+            if ($dd < $d) {
+                $d = $dd;
+            }
+        }
+    }
+    for ($i = 0; $i < $n2; $i++) {
+        for ($j = 0; $j < $n1; $j++) {
+            $dd = cad_bit_pt_seg_dist($p2[$i], $p1[$j], $p1[($j + 1) % $n1]);
+            if ($dd < $d) {
+                $d = $dd;
+            }
+        }
+    }
+    return $d;
+}
+
+/**
+ * Compute the minimum horizontal row spacing (delta Y) so that:
+ * - Every cavity (socket, strip slot, magnet pocket) stays at least $wall from
+ *   every cavity of every other row (no overlap and full printable wall).
+ * - Every strip slot and magnet pocket has zero intersection with every other
+ *   row's full-length bit volume (with +0.3 mm radial clearance).
+ */
+function cad_bit_min_row_dy(
+    float $c,
+    float $sn,
+    float $R,
+    float $pd,
+    float $bitLen,
+    float $wall,
+    bool $mag,
+    float $slotA0,
+    float $slotA1,
+    float $slotT,
+    float $magA,
+    float $magPassW,
+    float $magPassT
+): float {
+    $ok = function (float $dy) use ($c, $sn, $R, $pd, $bitLen, $wall, $mag, $slotA0, $slotA1, $slotT, $magA, $magPassW, $magPassT): bool {
+        $mz = 30.0;
+        $make = function (int $row) use ($dy, $mz, $c, $sn, $R, $pd, $bitLen, $mag, $slotA0, $slotA1, $slotT, $magA, $magPassW, $magPassT): array {
+            $my = $row * $dy;
+            $sock = cad_bit_rect_local($my, $mz, $c, $sn, -$R, $R, 0.0, $pd);
+            $bit = cad_bit_rect_local($my, $mz, $c, $sn, -($R + 0.3), $R + 0.3, $pd - $bitLen, $pd);
+            $cav = [$sock];
+            $mags = [];
+            if ($mag) {
+                $slot = cad_bit_rect_local($my, $mz, $c, $sn, $slotA0, $slotA1, $pd, $pd + $slotT);
+                $mp = cad_bit_rect_local($my, $mz, $c, $sn, $magA - $magPassW / 2.0, $magA + $magPassW / 2.0, $pd + $slotT, $pd + $slotT + $magPassT);
+                $cav[] = $slot;
+                $cav[] = $mp;
+                $mags[] = $slot;
+                $mags[] = $mp;
+            }
+            return ['bit' => $bit, 'cav' => $cav, 'mags' => $mags];
+        };
+        $f0 = $make(0);
+        for ($k = 1; $k <= 4; $k++) {
+            $fk = $make($k);
+            foreach ($f0['cav'] as $p0) {
+                foreach ($fk['cav'] as $pk) {
+                    if (cad_bit_poly_dist($p0, $pk) < $wall - 1e-6) {
+                        return false;
+                    }
+                }
+            }
+            foreach ($fk['mags'] as $pk) {
+                if (cad_bit_poly_overlap_area($f0['bit'], $pk) > 1e-6) {
+                    return false;
+                }
+            }
+            foreach ($f0['mags'] as $p0) {
+                if (cad_bit_poly_overlap_area($fk['bit'], $p0) > 1e-6) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
+    $lo = 2.0;
+    $hi = 10.0;
+    while (!$ok($hi) && $hi < 200.0) {
+        $hi *= 1.5;
+    }
+    for ($it = 0; $it < 36; $it++) {
+        $mid = ($lo + $hi) / 2.0;
+        if ($ok($mid)) {
+            $hi = $mid;
+        } else {
+            $lo = $mid;
+        }
+    }
+    return ceil($hi * 100.0) / 100.0;
+}
+
 function cad_bit_resolve(array $in): array {
     $d = cad_bit_defaults();
     $errors = [];
@@ -188,14 +367,49 @@ function cad_bit_resolve(array $in): array {
     $sn = sin($th);
     $slopeLen = $D / max($c, 1e-6);
     $s['slope_len'] = $slopeLen;
-    $rowFeatureHalf = max($R, $mag ? $slotW / 2 : 0.0);
-    $pitchRow = $s['pitch_row'] > 0 ? $s['pitch_row'] : 2 * $rowFeatureHalf + $s['wall'];
+    // Pick optimal steel-strip offset along the row seat (a-axis):
+    // Centered by default; when tilted, test shifting the strip downhill (+a) so its
+    // uphill edge still covers 100% of the hex socket (-R - 0.1) while keeping a
+    // solid shoulder for the magnet. Use whichever gives the tighter safe row pitch.
+    $slotA0 = -$slotW / 2.0;
+    $slotA1 = $slotW / 2.0;
+    $magA = 0.0;
+    $dyMin = cad_bit_min_row_dy($c, $sn, $R, $pd, $s['bit_length'], $s['wall'], $mag, $slotA0, $slotA1, $slotT, $magA, $magPassW, $magPassT);
+    if ($mag && $th > deg2rad(1)) {
+        $candA0 = max(-$slotW / 2.0, -($R + 0.1));
+        $candA1 = $candA0 + $slotW;
+        $minShoulder = min(0.9, max(0.25, ($slotW - $magPassW) / 2.0));
+        $candMagA = max(0.0, $candA0 + $minShoulder + $magPassW / 2.0);
+        if ($candMagA + $magPassW / 2.0 > $candA1 - $minShoulder) {
+            $candMagA = ($candA0 + $candA1) / 2.0;
+        }
+        $dyShifted = cad_bit_min_row_dy($c, $sn, $R, $pd, $s['bit_length'], $s['wall'], true, $candA0, $candA1, $slotT, $candMagA, $magPassW, $magPassT);
+        if ($dyShifted < $dyMin - 0.05) {
+            $slotA0 = $candA0;
+            $slotA1 = $candA1;
+            $magA = $candMagA;
+            $dyMin = $dyShifted;
+        }
+    }
+    $s['slot_a0'] = round($slotA0, 4);
+    $s['slot_a1'] = round($slotA1, 4);
+    $s['mag_a'] = round($magA, 4);
+
+    $rowFeatureHalf = max($R, $mag ? max(abs($slotA0), abs($slotA1)) : 0.0);
+    $pitchRowMin = $dyMin / max($c, 1e-6);
+    if ($s['pitch_row'] > 0) {
+        if ($s['pitch_row'] < $pitchRowMin - 0.01) {
+            $warnings[] = 'Row pitch was increased from ' . cad_bit_fmt($s['pitch_row'], 2) . ' mm to ' . cad_bit_fmt($pitchRowMin, 2) . ' mm so neighboring sockets and steel-strip slots do not overlap.';
+            $pitchRow = $pitchRowMin;
+        } else {
+            $pitchRow = $s['pitch_row'];
+        }
+    } else {
+        $pitchRow = $pitchRowMin;
+    }
     $s['pitch_row_used'] = $pitchRow;
+    $s['dy_row_used'] = $pitchRow * $c;
     $m = $s['margin'];
-    $avail = $slopeLen - 2 * $m - 2 * $rowFeatureHalf;
-    $maxRows = $avail >= -1e-6 ? 1 + (int)floor($avail / $pitchRow + 1e-6) : 0;
-    $rows = $s['rows'] > 0 ? $s['rows'] : $maxRows;
-    $s['max_rows'] = $maxRows;
     $pitchX = $s['pitch_x'];
     $hexHalfX = $af / 2;
     $availx = $W - 2 * $m - 2 * $hexHalfX;
@@ -203,9 +417,28 @@ function cad_bit_resolve(array $in): array {
     $cols = $s['columns'] > 0 ? $s['columns'] : $maxCols;
     $s['max_cols'] = $maxCols;
 
-    $sMin = (($stack * $sn + $s['wall']) / max($c, 1e-6)) + ($mag ? $slotW / 2 : $R);
-    $sMin = max($sMin, $m + $rowFeatureHalf);
-    $sMax = $slopeLen - $m - $rowFeatureHalf;
+    // Exact front (-Y) and back (+Y) wall bounds for all cavities of the first/last row.
+    $minYOff = -$R * $c - $pd * $sn;
+    $maxYOff = $R * $c;
+    if ($mag) {
+        $minYOff = min(
+            $minYOff,
+            $slotA0 * $c - ($pd + $slotT) * $sn,
+            ($magA - $magPassW / 2.0) * $c - $stack * $sn
+        );
+        $maxYOff = max(
+            $maxYOff,
+            $slotA1 * $c - $pd * $sn,
+            ($magA + $magPassW / 2.0) * $c - ($pd + $slotT) * $sn
+        );
+    }
+    $y0Min = max($s['yf'] + $s['wall'] - $minYOff, $s['yf'] + $m + $R * $c);
+    $yMaxAllowed = min($s['yb'] - $m - $R * $c, $s['yb'] - $s['wall'] - $maxYOff);
+    $sMin = ($y0Min - $s['yf']) / max($c, 1e-6);
+    $sMax = ($yMaxAllowed - $s['yf']) / max($c, 1e-6);
+    $maxRows = $sMax >= $sMin ? 1 + (int)floor(($sMax - $sMin) / $pitchRow + 1e-6) : 0;
+    $rows = $s['rows'] > 0 ? $s['rows'] : $maxRows;
+    $s['max_rows'] = $maxRows;
     $fitRows = $sMax >= $sMin ? 1 + (int)floor(($sMax - $sMin) / $pitchRow + 1e-6) : 0;
     $s['fit_rows'] = $fitRows;
     $s['s_min'] = $sMin;
@@ -264,9 +497,16 @@ function cad_bit_resolve(array $in): array {
     $s['rows_used'] = $rows;
     $s['cols_used'] = $cols;
 
-    $slotHalf = $mag ? $slotW / 2 : $R;
     $floorMin = $foot + $s['min_floor'];
-    $zminC = $floorMin + $stack * $c + $slotHalf * $sn;
+    $minZOff = -$R * $sn - $pd * $c;
+    if ($mag) {
+        $minZOff = min(
+            $minZOff,
+            -$slotA1 * $sn - ($pd + $slotT) * $c,
+            -($magA + $magPassW / 2.0) * $sn - $stack * $c
+        );
+    }
+    $zminC = $floorMin - $minZOff;
     $rbBit = $s['hex_af'] / sqrt(3);
     $gap = 1.0;
     $zc = [];
@@ -287,7 +527,7 @@ function cad_bit_resolve(array $in): array {
     $prof = [];
     foreach ($rowS as $j => $sr) {
         $a0 = $j === 0 ? 0.0 : ($rowS[$j - 1] + $sr) / 2;
-        $a1 = $j === $rows - 1 ? $slopeLen : ($sr + $rowS[$j + 1]) / 2;
+        $a1 = $j === $rows - 1 ? $slopeLen : ($th > deg2rad(45) ? min(($sr + $rowS[$j + 1]) / 2, $sr + $R + 0.4) : ($sr + $rowS[$j + 1]) / 2);
         foreach ([$a0, $a1] as $a) {
             $y = $s['yf'] + $a * $c;
             $z = $zc[$j] - ($a - $sr) * $sn;
@@ -343,7 +583,7 @@ function cad_bit_resolve(array $in): array {
         // 1) Front end (-Y) cap
         $zFront = $zc[0];
         if ($mag) {
-            $zSlotTop = $zc[0] + ($slotW / 2) * $sn - $pd * $c;
+            $zSlotTop = $zc[0] - $slotA0 * $sn - $pd * $c;
             $zFront = max($zFront, $zSlotTop + $s['wall']);
         }
         $zFrontNatural = $prof[0][1];
@@ -864,7 +1104,9 @@ function cad_bit_script(array $s): array {
             $P = function (float $a, float $t) use ($my, $mz, $c, $sn): array {
                 return [$my + $a * $c - $t * $sn, $mz - $a * $sn - $t * $c];
             };
-            $quad = [$P(-$sw / 2, $pd), $P($sw / 2, $pd), $P($sw / 2, $pd + $st), $P(-$sw / 2, $pd + $st)];
+            $sa0 = (float)($s['slot_a0'] ?? -$sw / 2);
+            $sa1 = (float)($s['slot_a1'] ?? $sw / 2);
+            $quad = [$P($sa0, $pd), $P($sa1, $pd), $P($sa1, $pd + $st), $P($sa0, $pd + $st)];
             $add('sketch.create', ['plane' => 'YZ', 'name' => 'Slot' . $j, 'offset' => $mm($xStart)]);
             for ($i = 0; $i < 4; $i++) {
                 $a = $quad[$i];
@@ -878,8 +1120,9 @@ function cad_bit_script(array $s): array {
             // per row. They open only into the strip slot so the strip traps each magnet.
             $mxs = $s['magnet_rows'][$j] ?? [];
             if ($mxs) {
+                $ma = (float)($s['mag_a'] ?? 0.0);
                 $tb = $pd + $st - 0.05;
-                [$by, $bz] = $P(0.0, $tb);
+                [$by, $bz] = $P($ma, $tb);
                 $add('sketch.create', [
                     'plane' => [
                         'origin' => ['0 mm', $mm($by), $mm($bz)],
@@ -1378,10 +1621,11 @@ function cad_bit_page_js(): string {
       var stripHalfY = (spec.strip_w / 2) * c;
       var sxLeft = spec.strip_x0 !== undefined ? spec.strip_x0 : (-W / 2 + 0.5);
       var sxRight = spec.strip_x1 !== undefined ? spec.strip_x1 : (sxLeft + spec.strip_len);
+      var stripCenterA = (spec.slot_a0 !== undefined && spec.slot_a1 !== undefined) ? (spec.slot_a0 + spec.slot_a1) / 2 : 0;
       Object.keys(rowsTop).forEach(function (j) {
         var sr = rowsTop[j];
         var my = spec.yf + sr * c;
-        var yStrip = my - tStrip * sn;
+        var yStrip = my + stripCenterA * c - tStrip * sn;
         var yTop = TY(yStrip + stripHalfY);
         var yBot = TY(yStrip - stripHalfY);
         svg += '<rect x="' + TX(sxLeft) + '" y="' + yTop + '" width="' + ((sxRight - sxLeft) * k) + '" height="' + Math.max(2, yBot - yTop) + '" fill="#6b7c93" fill-opacity="0.28" stroke="#445" stroke-width="0.8"/>';
@@ -1398,7 +1642,8 @@ function cad_bit_page_js(): string {
       Object.keys(rowsTop).forEach(function (j) {
         var sr = rowsTop[j];
         var my = spec.yf + sr * c;
-        var yMag = my - tMag2 * sn;
+        var magCenterA = spec.mag_a !== undefined ? spec.mag_a : 0;
+        var yMag = my + magCenterA * c - tMag2 * sn;
         var mxs = spec.magnet_rows[j] || [];
         mxs.forEach(function (mx) {
           svg += '<circle cx="' + TX(mx) + '" cy="' + TY(yMag) + '" r="' + Math.max(2, spec.magnet_d / 2 * k) + '" fill="#c0392b" fill-opacity="0.85" stroke="#711" stroke-width="1"/>';
@@ -1441,12 +1686,15 @@ function cad_bit_page_js(): string {
       if (spec.magnetic) {
         var sw = spec.strip_w, st = spec.strip_t;
         function P(a, t) { return [my + a * c - t * sn, mz - a * sn - t * c]; }
-        var t0 = pd + spec.strip_clear, t1 = t0 + st;
-        var q = [P(-sw/2, t0), P(sw/2, t0), P(sw/2, t1), P(-sw/2, t1)];
+        var sa0 = spec.slot_a0 !== undefined ? (spec.slot_a0 + spec.strip_clear) : (-sw/2);
+        var sa1 = spec.slot_a1 !== undefined ? (spec.slot_a1 - spec.strip_clear) : (sw/2);
+        var ma = spec.mag_a !== undefined ? spec.mag_a : 0;
+        var t0 = pd + spec.strip_clear / 2, t1 = t0 + st;
+        var q = [P(sa0, t0), P(sa1, t0), P(sa1, t1), P(sa0, t1)];
         svg += '<polygon points="' + q.map(function (p) { return SY(p[0]) + ',' + SZ(p[1]); }).join(' ') + '" fill="#6b7c93" stroke="#334"/>';
         var md = spec.magnet_d, mt = spec.magnet_t;
-        var tb0 = t1, tb1 = tb0 + mt;
-        var qm = [P(-md/2, tb0), P(md/2, tb0), P(md/2, tb1), P(-md/2, tb1)];
+        var tb0 = pd + spec.slot_t, tb1 = tb0 + mt;
+        var qm = [P(ma - md/2, tb0), P(ma + md/2, tb0), P(ma + md/2, tb1), P(ma - md/2, tb1)];
         svg += '<polygon points="' + qm.map(function (p) { return SY(p[0]) + ',' + SZ(p[1]); }).join(' ') + '" fill="#c0392b" stroke="#711"/>';
       }
     });

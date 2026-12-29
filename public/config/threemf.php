@@ -533,8 +533,9 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
             ] + $info;
         }
 
-        // Plate grid: cols = round(sqrt(n)), stride = bed * 1.2, rows toward -Y.
-        $cols = max(1, (int)round(sqrt($n)));
+        // Plate grid: matches Bambu Studio PartPlateList::compute_colum_count (ceil(sqrt(n))),
+        // stride = bed * 1.2 (LOGICAL_PART_PLATE_GAP = 1/5), rows toward -Y.
+        $cols = max(1, (int)ceil(sqrt($n)));
         $stride = CAD_3MF_BED * 1.2;
 
         $resources = '';

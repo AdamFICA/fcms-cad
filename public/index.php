@@ -1346,6 +1346,7 @@ if ($path === '/print-file/generate' && $method === 'POST') {
             $overrides[$k] = $_POST[$k];
         }
     }
+    $overrides = cad_3mf_brim_overrides(cad_3mf_project_brim($slug), $overrides);
     $resolved = cad_3mf_resolve_settings($presetId, $overrides);
     if (!$resolved['ok']) {
         $fail($resolved['error']);
@@ -1652,6 +1653,15 @@ function cad_3mf_sanitize_output(string $output, string $slug): string {
  */
 function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf): string {
     $presets = cad_3mf_presets_for_ui();
+    if (cad_3mf_project_brim($slug) === false) {
+        foreach ($presets as &$projectPreset) {
+            $projectPreset['preset_brim_width'] = (string)($projectPreset['settings']['brim_width'] ?? '2');
+            $projectPreset['settings']['brim_type'] = 'no_brim';
+            $projectPreset['settings']['brim_width'] = '0';
+            $projectPreset['summary'] = preg_replace('/[0-9.]+ mm outer brim\./', 'no brim (project default).', (string)$projectPreset['summary']) ?? $projectPreset['summary'];
+        }
+        unset($projectPreset);
+    }
     $default = null;
     foreach ($presets as $p) {
         if ($p['id'] === CAD_3MF_DEFAULT_PRESET) {
@@ -1830,6 +1840,19 @@ function cad_3mf_dialog_js(): string {
   Array.prototype.forEach.call(dlg.querySelectorAll('[data-close-3mf]'), function (b) { b.addEventListener('click', close); });
   dlg.addEventListener('click', function (e) { if (e.target === dlg && !form.classList.contains('is-busy')) close(); });
   sel.addEventListener('change', function () { applyPreset(sel.value); });
+  var brimType = form.querySelector('[data-setting="brim_type"]');
+  var brimWidth = form.querySelector('[data-setting="brim_width"]');
+  if (brimType && brimWidth && current(data.default).preset_brim_width !== undefined) {
+    brimType.addEventListener('change', function () {
+      var p = current(sel.value);
+      if (brimType.value === 'no_brim') {
+        brimWidth.value = '0';
+      } else if (parseFloat(brimWidth.value) === 0 || brimWidth.value === '') {
+        brimWidth.value = p.preset_brim_width || '2';
+      }
+      markModified();
+    });
+  }
   fields.forEach(function (el) { el.addEventListener('input', markModified); el.addEventListener('change', markModified); });
   document.getElementById('reset-3mf').addEventListener('click', function () { applyPreset(sel.value); });
   markModified();

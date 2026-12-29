@@ -461,6 +461,7 @@ function cad_plate_label(string $base, string $slug): string {
  * @param array|string|null $options Options array:
  *   - preset: built-in preset id (default x2d-08-asa-fast)
  *   - overrides: map of slicer overrides (see cad_3mf_setting_specs())
+ *   - brim: false disables the brim, true uses the preset's brim; omitted uses the saved project's brim setting
  *   - template: explicit template path (overrides the preset's template)
  *   A template path string is also accepted for backwards compatibility.
  *   With no preset and no overrides, the default preset's settings are applied.
@@ -473,6 +474,8 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
     $options = $options ?? [];
     $presetId = isset($options['preset']) && is_string($options['preset']) ? $options['preset'] : '';
     $overrides = isset($options['overrides']) && is_array($options['overrides']) ? $options['overrides'] : [];
+    $brim = isset($options['brim']) && is_bool($options['brim']) ? $options['brim'] : cad_3mf_project_brim($slug);
+    $overrides = cad_3mf_brim_overrides($brim, $overrides);
     $resolved = cad_3mf_resolve_settings($presetId, $overrides);
     if (!$resolved['ok']) {
         return ['ok' => false, 'error' => $resolved['error']];

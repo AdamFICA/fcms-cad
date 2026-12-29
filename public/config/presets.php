@@ -223,3 +223,88 @@ function cad_3mf_presets_for_ui(): array {
     }
     return $out;
 }
+
+/**
+ * Brim default for a saved project.
+ * project.json "brim": false disables the brim; true uses the preset's brim.
+ * Without that key, Gridfinity projects default to no brim and other projects
+ * return null (use the preset as-is).
+ */
+function cad_3mf_project_brim(string $slug): ?bool {
+    if (!defined('CAD_DESIGNS') || !preg_match('/^[a-z0-9][a-z0-9_-]{0,62}$/', $slug)) {
+        return null;
+    }
+    $path = CAD_DESIGNS . '/' . $slug . '/project.json';
+    if (!is_file($path)) {
+        return null;
+    }
+    $doc = json_decode((string)file_get_contents($path), true);
+    if (!is_array($doc)) {
+        return null;
+    }
+    if (isset($doc['brim']) && is_bool($doc['brim'])) {
+        return $doc['brim'];
+    }
+    $generator = is_array($doc['generator'] ?? null) ? (string)($doc['generator']['name'] ?? '') : '';
+    if (in_array($generator, ['gridfinity-bin', 'bit-holder'], true)) {
+        return false;
+    }
+    if ($generator === 'bracket-generator') {
+        return null;
+    }
+    $tags = $doc['tags'] ?? [];
+    if (is_array($tags)) {
+        foreach ($tags as $t) {
+            if (is_string($t) && strtolower(trim($t)) === 'gridfinity') {
+                return false;
+            }
+        }
+    }
+    return null;
+}
+
+/**
+ * Apply a no-brim default underneath explicit slicer overrides.
+ * Explicit brim_type / brim_width values from the user win.
+ */
+function cad_3mf_brim_overrides(?bool $brim, array $overrides): array {
+    if ($brim !== false) {
+        return $overrides;
+    }
+    $present = static function (string $k) use ($overrides): bool {
+        if (!array_key_exists($k, $overrides)) {
+            return false;
+        }
+        $v = $overrides[$k];
+        return !($v === null || (is_string($v) && trim($v) === ''));
+    };
+    $hasType = $present('brim_type');
+    $hasWidth = $present('brim_width');
+    if (!$hasType && !$hasWidth) {
+        $overrides['brim_type'] = 'no_brim';
+        $overrides['brim_width'] = '0';
+    } elseif ($hasType && !$hasWidth) {
+        if (is_string($overrides['brim_type']) && strtolower(trim($overrides['brim_type'])) === 'no_brim') {
+            $overrides['brim_width'] = '0';
+        }
+        // Another explicit brim type uses the preset's brim width.
+    } elseif (!$hasType && $hasWidth) {
+        $w = $overrides['brim_width'];
+        if (is_numeric($w) && (float)$w == 0.0) {
+            $overrides['brim_type'] = 'no_brim';
+        }
+        // A positive explicit width uses the preset's brim type.
+    }
+    return $overrides;
+}
+
+/** Gridfinity generator form: brim is off unless the user ticks the checkbox. */
+function cad_3mf_gridfinity_brim_enabled(array $in): bool {
+    return ($in['print_brim'] ?? null) === '1';
+}
+
+function cad_3mf_gridfinity_brim_field(array $in): string {
+    return '<label class="check"><input type="hidden" name="print_brim" value="0"><input type="checkbox" name="print_brim" value="1"'
+        . (cad_3mf_gridfinity_brim_enabled($in) ? ' checked' : '')
+        . '> Add the print preset\'s brim to the .3MF (off by default for Gridfinity)</label>';
+}

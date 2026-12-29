@@ -1129,7 +1129,7 @@ function cad_bin_handle_post(array $user): string {
                 cad_job_stage_safe('Reusing the model from the last preview', 40, ['build', 'pack']);
             }
         }
-        $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => 'Gridfinity bin']], $dest, ['preset' => $presetId]);
+        $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => 'Gridfinity bin']], $dest, ['preset' => $presetId, 'brim' => cad_3mf_gridfinity_brim_enabled($_POST)]);
         if (!$built['ok'] || !is_file($dest)) {
             return 'Could not build the .3mf: ' . (string)($built['error'] ?? 'unknown error');
         }
@@ -1197,6 +1197,7 @@ function cad_bin_handle_post(array $user): string {
         if ($bom) {
             $meta['bom'] = $bom;
         }
+        $meta['brim'] = cad_3mf_gridfinity_brim_enabled($_POST);
         $meta['generator'] = [
             'name' => 'gridfinity-bin',
             'print_preset' => $presetId,
@@ -1326,6 +1327,7 @@ function cad_bin_page(array $user): void {
         $h .= '<option value="' . cad_h($pid) . '"' . ($pid === $printId ? ' selected' : '') . '>' . cad_h((string)$pp['label']) . '</option>';
     }
     $h .= '</select></label>';
+    $h .= cad_3mf_gridfinity_brim_field($in);
     $h .= '</div></section>';
 
     $h .= '<section class="panel"><h2>4. Generate</h2>';

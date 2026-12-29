@@ -1000,7 +1000,7 @@ function cad_bit_handle_post(array $user): string {
         }
         cad_job_stage_safe('Building with solidcraft-cli', 10, ($action === '3mf' ? ['build', 'pack'] : ['build', 'pack', 'save']));
         $dest = $stage['dir'] . '/' . $base . '.3mf';
-        $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => 'Gridfinity bit holder']], $dest, ['preset' => $presetId]);
+        $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => 'Gridfinity bit holder']], $dest, ['preset' => $presetId, 'brim' => cad_3mf_gridfinity_brim_enabled($_POST)]);
         if (!$built['ok'] || !is_file($dest)) {
             return 'Could not build the .3mf: ' . (string)($built['error'] ?? 'unknown error');
         }
@@ -1065,6 +1065,7 @@ function cad_bit_handle_post(array $user): string {
         if ($bom) {
             $meta['bom'] = $bom;
         }
+        $meta['brim'] = cad_3mf_gridfinity_brim_enabled($_POST);
         $meta['generator'] = [
             'name' => 'bit-holder',
             'print_preset' => $presetId,
@@ -1193,6 +1194,7 @@ function cad_bit_page(array $user): void {
         $h .= '<option value="' . cad_h($pid) . '"' . ($pid === $printId ? ' selected' : '') . '>' . cad_h((string)$pp['label']) . '</option>';
     }
     $h .= '</select></label>';
+    $h .= cad_3mf_gridfinity_brim_field($in);
     $h .= '</div></section>';
 
     $h .= '<section class="panel"><h2>6. Generate</h2><div class="actions">';

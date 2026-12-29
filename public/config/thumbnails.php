@@ -272,6 +272,7 @@ function cad_thumb_after_design_saved(string $slug, array $user): ?string {
         $t = cad_thumb_auto($slug);
         if ($t['changed']) {
             cad_git_commit_paths([$slug . '/photos', $slug . '/project.json'], 'Add CAD thumbnail for ' . $slug, $user);
+            cad_revision_absorb_thumbnail($slug, $user);
         }
         return null;
     }

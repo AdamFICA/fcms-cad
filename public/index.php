@@ -379,6 +379,9 @@ if ($path === '/new') {
                         } else {
                             cad_flash('Created ' . $slug . '/' . $name . ' and committed it.');
                         }
+                        if ($isNewProject) {
+                            cad_revision_auto_initial($slug, $user);
+                        }
                         $thumbJob = cad_thumb_after_design_saved($slug, $user);
                         cad_redirect($thumbJob !== null ? '/generator-job?id=' . $thumbJob : '/project/' . rawurlencode($slug));
                     }
@@ -529,6 +532,9 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     }
     $body .= '</section>';
 
+    // ---- Revisions ----
+    $body .= cad_revisions_panel($slug);
+
     // ---- Bill of Materials (Hardware) ---- only when the project lists hardware
     if ($bom) {
         $body .= cad_bom_section($slug, $bom);
@@ -665,7 +671,7 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         $body .= cad_3mf_dialog($slug, $files, $prints, cad_csrf());
     }
     $body .= cad_bom_dialog($slug, $bom, cad_csrf());
-    $body .= '<h2>History</h2>' . cad_log_table(cad_log($slug, 40), false, true);
+    $body .= '<h2>History</h2>' . cad_log_table(cad_log($slug, 300), false, true);
     $editorFile = cad_project_editor_file($slug);
     $editorHref = $editorFile !== null ? cad_editor_open_url($slug, $editorFile) : null;
     cad_layout($title, $body, $user, '/', $editorHref);
@@ -759,6 +765,9 @@ if ($path === '/upload' && $method === 'POST') {
         cad_flash('Saved, but Git commit failed: ' . trim($c['stderr'] . ' ' . $c['stdout']), 'err');
     } else {
         cad_flash('Uploaded and committed ' . $slug . '/' . $orig . '.');
+    }
+    if ($isNewProject) {
+        cad_revision_auto_initial($slug, $user);
     }
     $thumbJob = cad_thumb_after_design_saved($slug, $user);
     cad_redirect($thumbJob !== null ? '/generator-job?id=' . $thumbJob : '/project/' . rawurlencode($slug));
@@ -1438,8 +1447,24 @@ if ($path === '/print-file/generate' && $method === 'POST') {
     cad_redirect($back . '#print-files');
 }
 
+
+if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/revision/([A-Za-z]{1,12})$#', $path, $m) && $method === 'GET') {
+    cad_revision_page($user, $m[1], $m[2]);
+}
+
+if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/revisions/compare$#', $path, $m) && $method === 'GET') {
+    cad_revision_compare_page($user, $m[1]);
+}
+
+if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})/revisions/(new|edit)$#', $path, $m) && $method === 'POST') {
+    cad_revision_post($user, $m[1], $m[2]);
+}
+
 if ($path === '/download') {
     $kind = (string)($_GET['kind'] ?? '');
+    if ($kind === 'revision') {
+        cad_revision_download();
+    }
     $rel = (string)($_GET['path'] ?? '');
     if ($kind === 'sc') {
         cad_session_release();

@@ -1087,6 +1087,7 @@ function cad_bit_handle_post(array $user): string {
         cad_job_stage_safe('Rendering thumbnail', 92);
         $thumb = cad_thumb_auto($slug);
         $c = cad_git_commit_paths([$slug], mb_substr($message, 0, 200), $user);
+        cad_revision_auto_initial($slug, $user);
         cad_bit_unstage($id);
         [$msg, $kind] = cad_commit_note($c, 'Saved ' . $slug . ' to CAD Repo and committed it.');
         cad_flash($msg, $kind);

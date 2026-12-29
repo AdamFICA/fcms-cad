@@ -61,6 +61,7 @@ if ($generator === 'thumbnail') {
             $verb = $mode === 'auto' ? 'Add' : 'Generate';
             $c = cad_git_commit_paths([$slug . '/photos', $slug . '/project.json'], $verb . ' CAD thumbnail for ' . $slug . ' (from ' . $t['source'] . ')', $user);
             [$msg, $kind] = cad_commit_note($c, 'Generated thumbnail ' . $t['file'] . ' from ' . $t['source'] . ' in ' . $t['seconds'] . ' s and committed it.');
+            cad_revision_absorb_thumbnail($slug, $user);
             cad_flash($msg, $kind);
         }
         cad_job_finish_redirect($back . '#photos', $t['changed'] ? 'Thumbnail ready.' : 'Thumbnail unchanged.');

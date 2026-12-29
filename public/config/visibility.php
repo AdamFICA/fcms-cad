@@ -195,6 +195,13 @@ function cad_guard_project_request(string $path, string $method): void {
     }
     if ($path === '/download') {
         $kind = $_GET['kind'] ?? '';
+        if ($kind === 'revision') {
+            $rp = $_GET['project'] ?? '';
+            if (!is_string($rp) || !cad_slug_ok($rp)) {
+                cad_access_not_found();
+            }
+            cad_require_project_view($rp);
+        }
         if (in_array($kind, ['sc', 'design', 'print', 'export'], true)) {
             cad_guard_file_path($kind === 'export' ? CAD_EXPORTS : CAD_DESIGNS, $_GET['path'] ?? '');
         }

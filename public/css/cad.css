@@ -237,3 +237,26 @@ form.is-building button[type=submit] { opacity: .55; cursor: not-allowed; }
 @media (min-width: 901px) {
   .save-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
 }
+
+/* Design revisions */
+.rev-list { list-style: none; padding: 0; margin: 0; }
+.rev-item { display: flex; gap: 14px; padding: 12px 0; border-top: 1px solid #e2e4e8; }
+.rev-item:first-child { border-top: 0; }
+.rev-item.is-current { }
+.rev-thumb { flex: 0 0 150px; }
+.rev-thumb img { width: 150px; height: auto; border: 1px solid #e2e4e8; border-radius: 6px; background: #f6f7f9; }
+.rev-body { flex: 1 1 auto; min-width: 0; }
+.rev-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rev-label { font-size: 1.1em; }
+.rev-summary { margin: 6px 0; }
+.badge.rev-current { background: #1f7a3a; color: #fff; }
+.badge.rev-superseded { background: #e6e8ec; color: #444; }
+.badge.rev-print { background: #eef3fb; color: #1d4e89; }
+.rev-actions { margin: 8px 0 4px; }
+.rev-notes, .rev-edit, .rev-new { margin-top: 6px; }
+.rev-notes summary, .rev-edit summary, .rev-new summary { cursor: pointer; }
+.rev-hero { max-width: 520px; width: 100%; border: 1px solid #e2e4e8; border-radius: 6px; }
+.rev-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.rev-compare-col img { width: 100%; max-width: 520px; border: 1px solid #e2e4e8; border-radius: 6px; }
+.rev-params td { vertical-align: top; }
+@media (max-width: 720px) { .rev-item { flex-direction: column; } .rev-compare { grid-template-columns: 1fr; } }

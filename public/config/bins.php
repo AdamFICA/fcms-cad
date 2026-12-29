@@ -528,8 +528,28 @@ function cad_bin_resolve(array $in): array {
     foreach ($comps as $c) {
         $xs = array_column($c, 0);
         $ys = array_column($c, 1);
-        $sizes[] = ['w' => max($xs) - min($xs), 'd' => max($ys) - min($ys), 'area' => abs(cad_bin_area($c))];
-        $vol += abs(cad_bin_area($c)) * $innerH;
+        $cw = max($xs) - min($xs);
+        $cd = max($ys) - min($ys);
+        $area = abs(cad_bin_area($c));
+        $cVolMl = ($area * $innerH) / 1000.0;
+        $rectArea = $cw * $cd;
+        $verts = count($c);
+        if ($verts === 4 && $rectArea > 0.0 && abs($area - $rectArea) <= max(0.5, $rectArea * 0.01)) {
+            $shape = 'rect';
+        } elseif ($verts === 3) {
+            $shape = 'triangle';
+        } else {
+            $shape = 'polygon';
+        }
+        $sizes[] = [
+            'w' => $cw,
+            'd' => $cd,
+            'area' => $area,
+            'volume_ml' => $cVolMl,
+            'shape' => $shape,
+            'vertices' => $verts,
+        ];
+        $vol += $area * $innerH;
     }
     $s['sizes'] = $sizes;
     $s['volume_ml'] = $vol / 1000.0;
@@ -1323,17 +1343,65 @@ function cad_bin_page(array $user): void {
     $h .= '</section></div>';
 
     $h .= '<div class="bracket-side-col"><section class="panel"><h2>Preview</h2><div id="bin-svg"></div><p class="small muted">Top view of the compartments and dividers, and a side section showing the height, floor, dividers and inside bottom fillet.</p><div id="bin-render"><p class="small muted" id="bin-render-hint">Click Preview to render an isometric picture of the selected options.</p><img id="bin-render-img" alt="Isometric preview of the bin" hidden style="max-width:100%;height:auto;border:1px solid #ddd;background:#fff"><p id="bin-render-stale" class="flash warn" hidden>Stale: the options changed after this preview. Click Preview again.</p></div><div id="bin-live-notes"></div></section>';
-    $h .= '<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="bin-spec"><tbody></tbody></table></section></div></div></form></div>';
+    $specRowsHtml = '';
+    foreach (cad_bin_spec_rows($r) as $row) {
+        $specRowsHtml .= '<tr><th>' . cad_h($row[0]) . '</th><td>' . cad_h($row[1]) . '</td></tr>';
+    }
+    $h .= '<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="bin-spec"><tbody>' . $specRowsHtml . '</tbody></table></section></div></div></form></div>';
     $h .= '<script type="application/json" id="bin-data">' . json_encode(cad_bin_preview_payload($r), JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) . '</script>';
     $h .= cad_bin_page_js();
     $h .= cad_job_progress_js();
     cad_layout('Gridfinity Bin Generator', $h, $user, '/bin');
 }
 
+function cad_bin_format_compartment(array $z): string {
+    $w = cad_bin_fmt((float)($z['w'] ?? 0.0), 1);
+    $d = cad_bin_fmt((float)($z['d'] ?? 0.0), 1);
+    $vol = (float)($z['volume_ml'] ?? 0.0);
+    $volStr = cad_bin_fmt($vol, $vol < 10.0 ? 1 : 0) . ' ml';
+    $shape = (string)($z['shape'] ?? 'rect');
+    if ($shape === 'rect') {
+        return $w . ' × ' . $d . ' mm (' . $volStr . ')';
+    }
+    $area = cad_bin_fmt((float)($z['area'] ?? 0.0), 0);
+    $label = $shape === 'triangle' ? 'Triangle' : 'Polygon';
+    return $label . ', ' . $w . ' × ' . $d . ' mm bounds · ' . $area . ' mm² (' . $volStr . ')';
+}
+
+function cad_bin_spec_rows(array $r): array {
+    $s = $r['spec'];
+    $vol = (float)$s['volume_ml'];
+    $rows = [
+        ['Grid', $s['grid_x'] . ' × ' . $s['grid_y']],
+        ['Outer size', cad_bin_fmt((float)$s['W'], 1) . ' × ' . cad_bin_fmt((float)$s['D'], 1) . ' mm'],
+        ['Height to rim', cad_bin_fmt((float)$s['H'], 1) . ' mm (' . cad_bin_fmt((float)$s['height_u'], 2) . 'U)'],
+        ['Overall height', cad_bin_fmt((float)$s['top'], 1) . ' mm' . ($s['lip'] ? ' (with 4.4 mm lip)' : '')],
+        ['Inside floor', cad_bin_fmt((float)$s['floor_z'], 1) . ' mm above the bottom'],
+        ['Inside depth', cad_bin_fmt((float)$s['inner_h'], 1) . ' mm'],
+        ['Layout', cad_bin_layout_label($s)],
+        ['Compartments', (string)$s['count']],
+        ['Inside bottom fillet', $s['fillet'] > 0 ? cad_bin_fmt((float)$s['fillet'], 1) . ' mm' : 'off'],
+        ['Vertical corner radius', $s['corner_r'] > 0 ? cad_bin_fmt((float)$s['corner_r'], 1) . ' mm' : 'off'],
+        ['Approx. capacity', cad_bin_fmt($vol, $vol < 10.0 ? 1 : 0) . ' ml'],
+    ];
+    $sizes = $s['sizes'] ?? [];
+    $limit = 12;
+    foreach (array_slice($sizes, 0, $limit) as $i => $z) {
+        $rows[] = ['Compartment ' . ($i + 1), cad_bin_format_compartment($z)];
+    }
+    if (count($sizes) > $limit) {
+        $rows[] = ['…', (count($sizes) - $limit) . ' more (' . count($sizes) . ' total)'];
+    }
+    if ($s['magnets'] !== 'none') {
+        $rows[] = ['Magnet holes', (string)$s['magnet_count']];
+    }
+    return $rows;
+}
+
 function cad_bin_preview_payload(array $r): array {
     $s = $r['spec'];
-    $keep = ['grid_x', 'grid_y', 'W', 'D', 'H', 'top', 'lip', 'lip_h', 'wall', 'floor', 'floor_z', 'divider', 'div_top', 'divider_height', 'fillet', 'corner_r', 'compartments', 'bands', 'count', 'sizes', 'volume_ml', 'inner', 'layout', 'magnet_count', 'magnets', 'label_tab', 'scoop', 'height_u', 'min_width'];
-    return ['ok' => $r['ok'], 'errors' => $r['errors'], 'warnings' => $r['warnings'], 'spec' => array_intersect_key($s, array_flip($keep)), 'layout_label' => cad_bin_layout_label($s)];
+    $keep = ['grid_x', 'grid_y', 'W', 'D', 'H', 'top', 'lip', 'lip_h', 'wall', 'floor', 'floor_z', 'inner_h', 'divider', 'div_top', 'divider_height', 'fillet', 'corner_r', 'compartments', 'bands', 'count', 'sizes', 'volume_ml', 'inner', 'layout', 'magnet_count', 'magnets', 'label_tab', 'scoop', 'height_u', 'min_width'];
+    return ['ok' => $r['ok'], 'errors' => $r['errors'], 'warnings' => $r['warnings'], 'spec' => array_intersect_key($s, array_flip($keep)), 'layout_label' => cad_bin_layout_label($s), 'spec_rows' => cad_bin_spec_rows($r)];
 }
 
 function cad_bin_page_js(): string {
@@ -1416,40 +1484,57 @@ function cad_bin_page_js(): string {
     out += '</svg>';
     svg.innerHTML = out;
 
+    function esc(v) {
+      return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+    function fmtComp(z) {
+      var vol = z.volume_ml !== undefined ? z.volume_ml : (z.area * (s.H - s.floor_z)) / 1000;
+      var volStr = fmt(vol, vol < 10 ? 1 : 0) + ' ml';
+      var shape = z.shape || 'rect';
+      if (shape === 'rect') return fmt(z.w) + ' × ' + fmt(z.d) + ' mm (' + volStr + ')';
+      var label = shape === 'triangle' ? 'Triangle' : 'Polygon';
+      return label + ', ' + fmt(z.w) + ' × ' + fmt(z.d) + ' mm bounds · ' + fmt(z.area, 0) + ' mm² (' + volStr + ')';
+    }
     var tb = document.querySelector('#bin-spec tbody');
     if (tb) {
-      var rows = [
-        ['Grid', s.grid_x + ' × ' + s.grid_y],
-        ['Outer size', fmt(W) + ' × ' + fmt(D) + ' mm'],
-        ['Height to rim', fmt(s.H) + ' mm (' + fmt(s.height_u, 2) + 'U)'],
-        ['Overall height', fmt(s.top) + ' mm' + (s.lip ? ' (with 4.4 mm lip)' : '')],
-        ['Inside floor', fmt(s.floor_z) + ' mm above the bottom'],
-        ['Inside depth', fmt(s.H - s.floor_z) + ' mm'],
-        ['Layout', p.layout_label],
-        ['Compartments', String(s.count)],
-        ['Inside bottom fillet', s.fillet > 0 ? fmt(s.fillet) + ' mm' : 'off'],
-        ['Vertical corner radius', s.corner_r > 0 ? fmt(s.corner_r) + ' mm' : 'off'],
-        ['Approx. capacity', fmt(s.volume_ml, 0) + ' ml']
-      ];
-      (s.sizes || []).slice(0, 12).forEach(function (z, i) {
-        rows.push(['Compartment ' + (i + 1), fmt(z.w) + ' × ' + fmt(z.d) + ' mm']);
-      });
-      if ((s.sizes || []).length > 12) rows.push(['…', (s.sizes.length - 12) + ' more']);
-      if (s.magnets !== 'none') rows.push(['Magnet holes', String(s.magnet_count)]);
-      tb.innerHTML = rows.map(function (r) { return '<tr><th>' + r[0] + '</th><td>' + r[1] + '</td></tr>'; }).join('');
+      var rows = Array.isArray(p.spec_rows) ? p.spec_rows : null;
+      if (!rows) {
+        rows = [
+          ['Grid', s.grid_x + ' × ' + s.grid_y],
+          ['Outer size', fmt(W) + ' × ' + fmt(D) + ' mm'],
+          ['Height to rim', fmt(s.H) + ' mm (' + fmt(s.height_u, 2) + 'U)'],
+          ['Overall height', fmt(s.top) + ' mm' + (s.lip ? ' (with 4.4 mm lip)' : '')],
+          ['Inside floor', fmt(s.floor_z) + ' mm above the bottom'],
+          ['Inside depth', fmt(s.H - s.floor_z) + ' mm'],
+          ['Layout', p.layout_label],
+          ['Compartments', String(s.count)],
+          ['Inside bottom fillet', s.fillet > 0 ? fmt(s.fillet) + ' mm' : 'off'],
+          ['Vertical corner radius', s.corner_r > 0 ? fmt(s.corner_r) + ' mm' : 'off'],
+          ['Approx. capacity', fmt(s.volume_ml, s.volume_ml < 10 ? 1 : 0) + ' ml']
+        ];
+        (s.sizes || []).slice(0, 12).forEach(function (z, i) {
+          rows.push(['Compartment ' + (i + 1), fmtComp(z)]);
+        });
+        if ((s.sizes || []).length > 12) rows.push(['…', (s.sizes.length - 12) + ' more (' + s.sizes.length + ' total)']);
+        if (s.magnets !== 'none') rows.push(['Magnet holes', String(s.magnet_count)]);
+      }
+      tb.innerHTML = rows.map(function (r) { return '<tr><th>' + esc(r[0]) + '</th><td>' + esc(r[1]) + '</td></tr>'; }).join('');
     }
     var notes = document.getElementById('bin-live-notes');
     if (notes) {
       var msgs = (p.errors || []).concat(p.warnings || []);
-      notes.innerHTML = msgs.map(function (m) { return '<p class="flash warn">' + m.replace(/</g, '&lt;') + '</p>'; }).join('');
+      notes.innerHTML = msgs.map(function (m) { return '<p class="flash warn">' + esc(m) + '</p>'; }).join('');
     }
   }
+  var reqSeq = 0;
   function refresh() {
+    var seq = ++reqSeq;
     var fd = new FormData(form);
     fd.set('action', 'preview');
-    fetch(form.action, { method: 'POST', body: fd, headers: { 'Accept': 'application/json', 'X-Requested-With': 'fetch' }, credentials: 'same-origin' })
+    var url = form.getAttribute('action') || window.location.pathname;
+    fetch(url, { method: 'POST', body: fd, headers: { 'Accept': 'application/json', 'X-Requested-With': 'fetch' }, credentials: 'same-origin' })
       .then(function (r) { return r.json(); })
-      .then(function (p) { draw(p); })
+      .then(function (p) { if (seq === reqSeq && p && p.spec) draw(p); })
       .catch(function () {});
   }
   var rendered = false;

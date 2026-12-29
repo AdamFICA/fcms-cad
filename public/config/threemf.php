@@ -142,6 +142,29 @@ function cad_3mf_apply_settings(string $json, array $settings): array {
 }
 
 /**
+ * Turn support generation on in a project_settings.config text.
+ * Each support key is written as a string and listed in different_settings_to_system[0],
+ * which is how Bambu Studio stores modified process values.
+ * @return array{ok:bool, config?:string, error?:string}
+ */
+function cad_3mf_apply_supports(string $json): array {
+    $keys = [];
+    foreach (cad_3mf_support_settings() as $key => $value) {
+        $found = false;
+        $json = cad_3mf_patch_scalar($json, $key, $value, $found);
+        if (!$found) {
+            return ['ok' => false, 'error' => 'The Bambu Studio template has no ' . $key . ' setting.'];
+        }
+        $keys[] = $key;
+    }
+    $json = cad_3mf_patch_different($json, $keys, []);
+    if (!is_array(json_decode($json, true))) {
+        return ['ok' => false, 'error' => 'Writing the support settings produced invalid JSON.'];
+    }
+    return ['ok' => true, 'config' => $json];
+}
+
+/**
  * Point the project at the Bambu system process the preset is based on.
  *
  * The X2D 0.8 mm template was saved by Bambu Studio with the process preset
@@ -534,6 +557,7 @@ function cad_plate_label(string $base, string $slug): string {
  *   - brim: true uses the preset's brim for every object; false or omitted disables the brim only for objects
  *     marked gridfinity_base (in the design entry or in project.json file_settings). Other objects keep the preset brim.
  *   - template: explicit template path (overrides the preset's template)
+ *   - supports: true/false forces support generation on/off; omitted uses project.json "print_supports": true
  *   A template path string is also accepted for backwards compatibility.
  *   With no preset and no overrides, the default preset's settings are applied.
  * @return array{ok:bool, error?:string, parts?:list<array>, warnings?:list<string>, preset?:string, settings?:array<string,string>, template?:string}
@@ -548,6 +572,7 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
     $forceBrim = ($options['brim'] ?? null) === true;
     $fileSettings = cad_3mf_project_file_settings($slug);
     $flipZ = isset($options['flip_z']) && is_bool($options['flip_z']) ? $options['flip_z'] : cad_3mf_project_flip_z($slug);
+    $supports = isset($options['supports']) && is_bool($options['supports']) ? $options['supports'] : cad_3mf_project_supports($slug);
     $resolved = cad_3mf_resolve_settings($presetId, $overrides);
     if (!$resolved['ok']) {
         return ['ok' => false, 'error' => $resolved['error']];
@@ -744,6 +769,13 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
             throw new RuntimeException($profile['error']);
         }
         $entries['Metadata/project_settings.config'] = $profile['config'];
+        if ($supports) {
+            $sup = cad_3mf_apply_supports($entries['Metadata/project_settings.config']);
+            if (!$sup['ok']) {
+                throw new RuntimeException($sup['error']);
+            }
+            $entries['Metadata/project_settings.config'] = $sup['config'];
+        }
         // Root relationships: keep the model relationship, drop thumbnail links to removed plate PNGs.
         $rootRels = $tpl['_rels/.rels'] ?? "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
 <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">
@@ -793,7 +825,7 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
         unset($p['file']);
     }
     unset($p);
-    return ['ok' => true, 'parts' => $parts, 'warnings' => $warnings, 'preset' => $resolved['preset'], 'settings' => $resolved['settings'], 'template' => basename($template)];
+    return ['ok' => true, 'parts' => $parts, 'warnings' => $warnings, 'preset' => $resolved['preset'], 'settings' => $resolved['settings'], 'template' => basename($template), 'supports' => $supports];
 }
 
 function cad_rmdir_tree(string $dir): void {

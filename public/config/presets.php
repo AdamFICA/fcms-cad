@@ -348,6 +348,46 @@ function cad_3mf_gridfinity_brim_field(array $in): string {
 }
 
 /**
+ * Support generation for a saved project.
+ * project.json "print_supports": true turns support generation on in every .3mf
+ * the project builds, so regenerating the print file keeps supports enabled.
+ * Used for parts with flat ceilings above the bed, such as the Packout baseplate
+ * tiles whose 19 mm underside rail channels are roofed at the 6.25 mm riser top.
+ *
+ * The values are written as modified process settings (listed in
+ * different_settings_to_system) on top of the chosen preset, so the Bambu process
+ * name and inherits_group stay the same.
+ */
+function cad_3mf_support_settings(): array {
+    return [
+        'enable_support' => '1',
+        // tree(auto) in the Tree Hybrid style: normal grid support under the flat channel roofs, branches elsewhere.
+        // (The "default" style resolves to Tree Organic for same-filament supports, which spaces contacts out.)
+        'support_type' => 'tree(auto)',
+        'support_style' => 'tree_hybrid',
+        // Slope angle from horizontal; the channel roofs are flat (0 deg), the socket chamfers are 45 deg and stay unsupported.
+        'support_threshold_angle' => '30',
+        // Every overhang sits above open space down to the bed.
+        'support_on_build_plate_only' => '1',
+        // Same-filament ASA supports: 0.2 mm top gap releases cleanly.
+        'support_top_z_distance' => '0.2',
+        'support_interface_top_layers' => '2',
+    ];
+}
+
+function cad_3mf_project_supports(string $slug): bool {
+    if (!defined('CAD_DESIGNS') || !preg_match('/^[a-z0-9][a-z0-9_-]{0,62}$/', $slug)) {
+        return false;
+    }
+    $path = CAD_DESIGNS . '/' . $slug . '/project.json';
+    if (!is_file($path)) {
+        return false;
+    }
+    $doc = json_decode((string)file_get_contents($path), true);
+    return is_array($doc) && ($doc['print_supports'] ?? null) === true;
+}
+
+/**
  * Print orientation default for a saved project.
  * project.json "print_flip_z": true rotates the 3MF mesh 180 deg around X so
  * the design's top face (z = H) sits flat on the build plate (z = 0).

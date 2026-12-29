@@ -119,10 +119,10 @@ function cad_gen_sweep(int $maxAge = 3600): void {
     }
     $now = time();
     foreach ([CAD_DESIGNS, CAD_EXPORTS] as $root) {
-        foreach (['.bit-gen-*', '.bracket-gen-*', '.bin-gen-*'] as $pat) {
+        foreach (['.bit-gen-*', '.bracket-gen-*', '.bin-gen-*', '.tool-gen-*', '.gbase-gen-*'] as $pat) {
             foreach (glob($root . '/' . $pat, GLOB_ONLYDIR) ?: [] as $d) {
                 $name = basename($d);
-                if (!preg_match('/^\.(bit|bracket|bin)-gen-[a-f0-9]{10}$/', $name)) {
+                if (!preg_match('/^\.(bit|bracket|bin|tool|gbase)-gen-[a-f0-9]{10}$/', $name)) {
                     continue;
                 }
                 $m = @filemtime($d);
@@ -359,14 +359,17 @@ function cad_job_handle_generator_post(string $generator, array $user): ?string 
         return 'The form expired. Reload the page and try again.';
     }
     $action = (string)($_POST['action'] ?? '');
-    $allowed = $generator === 'bin' ? ['3mf', 'sc', 'stl', 'save', 'render'] : ['3mf', 'sc', 'stl', 'save'];
+    $allowed = in_array($generator, ['bin', 'tool-holder'], true) ? ['3mf', 'sc', 'stl', 'save', 'render'] : ['3mf', 'sc', 'stl', 'save'];
+    if ($generator === 'gridfinity-base') {
+        $allowed = ['step', 'stl', '3mf', 'json', 'sc', 'zip', 'save', 'render'];
+    }
     if (!in_array($action, $allowed, true)) {
         return 'Unknown action.';
     }
     if ($action === 'save' && cad_requested_visibility($_POST) === null) {
         return 'Visibility must be public or private.';
     }
-    $resolve = $generator === 'bin' ? cad_bin_resolve($_POST) : ($generator === 'bit-holder' ? cad_bit_resolve($_POST) : cad_bracket_resolve($_POST));
+    $resolve = $generator === 'gridfinity-base' ? cad_gbase_resolve($_POST) : ($generator === 'tool-holder' ? cad_th_resolve($_POST) : ($generator === 'bin' ? cad_bin_resolve($_POST) : ($generator === 'bit-holder' ? cad_bit_resolve($_POST) : cad_bracket_resolve($_POST))));
     if (!$resolve['ok']) {
         return implode(' ', $resolve['errors']);
     }
@@ -404,7 +407,7 @@ function cad_job_page(array $user): void {
         return;
     }
     $isThumb = ($job['generator'] ?? '') === 'thumbnail';
-    $back = ($job['generator'] ?? '') === 'brackets' ? '/brackets' : ((($job['generator'] ?? '') === 'bin') ? '/bin' : '/bit-holder');
+    $back = ($job['generator'] ?? '') === 'gridfinity-base' ? '/gridfinity-base' : (($job['generator'] ?? '') === 'tool-holder' ? '/tool-holder' : (($job['generator'] ?? '') === 'brackets' ? '/brackets' : ((($job['generator'] ?? '') === 'bin') ? '/bin' : '/bit-holder')));
     if ($isThumb) {
         $req = json_decode((string)@file_get_contents(cad_job_dir($id) . '/request.json'), true);
         $tslug = is_array($req) ? strtolower(trim((string)($req['post']['project'] ?? ''))) : '';
@@ -431,7 +434,7 @@ function cad_job_progress_js(?string $jobId = null, bool $standalone = false): s
 <script>
 (function () {
   var cfg = window.CAD_JOB_CFG || {};
-  var forms = [document.getElementById('bit-form'), document.getElementById('bracket-form'), document.getElementById('bin-form')].filter(Boolean);
+  var forms = [document.getElementById('bit-form'), document.getElementById('bracket-form'), document.getElementById('bin-form'), document.getElementById('tool-holder-form'), document.getElementById('gbase-form')].filter(Boolean);
   var form = forms[0] || null;
   var busy = false;
   var box = null;
@@ -697,6 +700,10 @@ function cad_job_cleanup_staging(): void {
             cad_bit_unstage($id);
         } elseif ($kind === 'bin') {
             cad_bin_unstage($id);
+        } elseif ($kind === 'tool') {
+            cad_th_unstage($id);
+        } elseif ($kind === 'gbase') {
+            cad_gbase_unstage($id);
         } else {
             cad_bracket_unstage($id);
         }

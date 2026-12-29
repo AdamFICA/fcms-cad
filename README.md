@@ -67,3 +67,7 @@ The `commit` always names the snapshot itself. Recording the revision, or editin
 - **Edit notes** (owner or admin only) updates the summary, notes or print/test status of an existing revision. The edit is committed as a metadata change.
 - New projects created with New design, Upload, or the Bit Holder, Shipping Brackets and Gridfinity Bin generators start as Rev A automatically. When the automatic thumbnail is committed right after creation, Rev A moves forward to that commit so it includes the thumbnail.
 - Visibility rules apply unchanged: revisions, revision pages and revision downloads of a private project return 404 to anyone who is not the owner or an admin. Revision labels and file paths are validated strictly, and only files inside that project at that revision's commit can be read.
+
+## Tool Holder Generator
+
+/cad/tool-holder builds parametric Gridfinity holders for pliers, combination wrenches, or a mix of both. It loads presets, sizes slots for each tool, checks the drawer height, and reports end and side overhang. The optional edge trim shifts the slots to fit more tools. Saved projects include generate_tool_holder.php and generator-params.json.

@@ -361,7 +361,55 @@ function cad_3mf_presets(): array {
             'process_name' => '0.20mm Standard @BBL X2D - CAD Repo ASA detail',
             'summary' => '0.4 mm nozzle, 0.20 mm layers, 3 walls, 4 top / 4 bottom, 15% gyroid, 3 mm outer brim.',
             'template' => 'bambu-x2d-asa-0.4.3mf',
+            'nozzle_diameter' => '0.4',
             'settings' => ['layer_height' => '0.20', 'wall_loops' => '3', 'top_shell_layers' => '4', 'bottom_shell_layers' => '4', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '15%', 'brim_width' => '3'] + $common,
+        ],
+        'x2d-04-petg-detail' => [
+            'label' => 'X2D 0.4mm PETG — Fine Detail',
+            'process_inherits' => '0.20mm Standard @BBL X2D',
+            'process_name' => '0.20mm Standard @BBL X2D - CAD Repo PETG detail',
+            'summary' => '0.4 mm nozzle, 0.20 mm layers, PETG HF, 3 walls, 4 top / 4 bottom, 15% gyroid, chamber off, 3 mm outer brim.',
+            'template' => 'bambu-x2d-asa-0.4.3mf',
+            'nozzle_diameter' => '0.4',
+            'settings' => ['layer_height' => '0.20', 'wall_loops' => '3', 'top_shell_layers' => '4', 'bottom_shell_layers' => '4', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '15%', 'brim_width' => '3'] + ['chamber_temperature' => '0'] + $common,
+            // Filament: Bambu system profile "Bambu PETG HF @BBL X2D 0.4 nozzle" (filament_id GFG02).
+            // Values below are that profile's resolved system values, except tool-bin temperatures and chamber (off).
+            'filament_profile' => 'Bambu PETG HF @BBL X2D 0.4 nozzle',
+            'filament_settings' => [
+                'filament_settings_id' => ['Bambu PETG HF @BBL X2D 0.4 nozzle'],
+                'filament_ids' => ['GFG02'],
+                'filament_type' => ['PETG'],
+                'filament_vendor' => ['Bambu Lab'],
+                'nozzle_temperature' => ['240'],
+                'nozzle_temperature_initial_layer' => ['245'],
+                'nozzle_temperature_range_low' => ['230'],
+                'nozzle_temperature_range_high' => ['270'],
+                'textured_plate_temp' => ['70'],
+                'textured_plate_temp_initial_layer' => ['70'],
+                'hot_plate_temp' => ['70'],
+                'hot_plate_temp_initial_layer' => ['70'],
+                'eng_plate_temp' => ['70'],
+                'eng_plate_temp_initial_layer' => ['70'],
+                'cool_plate_temp' => ['0'],
+                'cool_plate_temp_initial_layer' => ['0'],
+                'supertack_plate_temp' => ['60'],
+                'supertack_plate_temp_initial_layer' => ['60'],
+                'chamber_temperatures' => ['0'],
+                'temperature_vitrification' => ['55'],
+                'filament_flow_ratio' => ['0.95'],
+                'filament_density' => ['1.28'],
+                'filament_max_volumetric_speed' => ['21', '30', '30', '21', '21', '21'],
+                'filament_shrink' => ['100%'],
+                'fan_min_speed' => ['30'],
+                'fan_max_speed' => ['60'],
+                'fan_cooling_layer_time' => ['20'],
+                'overhang_fan_speed' => ['50'],
+                'overhang_fan_threshold' => ['10%'],
+                'first_x_layer_fan_speed' => ['40'],
+                'close_fan_the_first_x_layers' => ['3'],
+                'filament_tower_interface_print_temp' => ['245'],
+            ],
+            'filament_overrides' => ['nozzle_temperature', 'nozzle_temperature_initial_layer'],
         ],
     ];
 }
@@ -756,9 +804,9 @@ function cad_print_petg_map(): array {
     return [
         'x2d-08-asa-fast' => 'x2d-08-petg-fast',
         'x2d-08-asa-heavy' => 'x2d-08-petg-heavy',
-        // No separate PETG draft or detail presets: use the nearest strength.
+        // No separate PETG draft preset: use the nearest strength.
         'x2d-08-asa-draft' => 'x2d-08-petg-fast',
-        'x2d-04-asa-detail' => 'x2d-08-petg-heavy',
+        'x2d-04-asa-detail' => 'x2d-04-petg-detail',
         'x2d-06-asa-fast' => 'x2d-06-petg-fast',
         'x2d-06-asa-heavy' => 'x2d-06-petg-heavy',
     ];
@@ -800,7 +848,7 @@ function cad_print_material_field(array $in, string $printId): string {
     var p=f?f.elements.namedItem("print_preset"):null;
     if(!p)return;
     var map=' . $map . ', petg=' . $list . ';
-    var toAsa={"x2d-08-petg-fast":"x2d-08-asa-fast","x2d-08-petg-heavy":"x2d-08-asa-heavy","x2d-08-petg-light":"x2d-08-asa-heavy","x2d-08-petg-airtight":"x2d-08-asa-heavy","x2d-06-petg-fast":"x2d-06-asa-fast","x2d-06-petg-heavy":"x2d-06-asa-heavy"};
+    var toAsa={"x2d-08-petg-fast":"x2d-08-asa-fast","x2d-08-petg-heavy":"x2d-08-asa-heavy","x2d-08-petg-light":"x2d-08-asa-heavy","x2d-08-petg-airtight":"x2d-08-asa-heavy","x2d-06-petg-fast":"x2d-06-asa-fast","x2d-06-petg-heavy":"x2d-06-asa-heavy","x2d-04-petg-detail":"x2d-04-asa-detail"};
     m.addEventListener("change",function(){
       if(m.value==="petg"&&Object.prototype.hasOwnProperty.call(map,p.value))p.value=map[p.value];
       else if(m.value==="asa"&&Object.prototype.hasOwnProperty.call(toAsa,p.value))p.value=toAsa[p.value];
@@ -819,7 +867,7 @@ function cad_print_material_new_petg(string $presetId): bool {
     if (!cad_print_preset_is_petg($presetId)) {
         return false;
     }
-    return in_array($presetId, ['x2d-08-petg-fast', 'x2d-08-petg-heavy', 'x2d-06-petg-fast', 'x2d-06-petg-heavy'], true)
+    return in_array($presetId, ['x2d-08-petg-fast', 'x2d-08-petg-heavy', 'x2d-06-petg-fast', 'x2d-06-petg-heavy', 'x2d-04-petg-detail'], true)
         || ($_POST['print_material'] ?? null) === 'petg';
 }
 

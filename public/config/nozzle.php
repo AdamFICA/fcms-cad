@@ -14,7 +14,7 @@
 
 
 const CAD_NOZZLE_DEFAULT = '08hf';
-const CAD_NOZZLE_CACHE_VERSION = 1;
+const CAD_NOZZLE_CACHE_VERSION = 2;
 
 /**
  * Nozzle setups offered in the download selector.
@@ -272,6 +272,93 @@ function cad_nozzle_process_name(string $dia, float $layer): string {
     return '';
 }
 
+
+/**
+ * Native 0.6 mm preset for a stored print file, or '' when the file should keep
+ * the scaled conversion. The source preset is recognised from the
+ * " - CAD Repo ..." suffix of print_settings_id.
+ */
+function cad_nozzle_native_06_preset(array $doc, string $setup): string {
+    $setups = cad_nozzle_setups();
+    if ((string)($setups[$setup]['diameter'] ?? '') !== '0.6') {
+        return '';
+    }
+    $srcDia = (string)($doc['printer_variant'] ?? '');
+    if ($srcDia === '' && isset($doc['nozzle_diameter'][0])) {
+        $srcDia = (string)$doc['nozzle_diameter'][0];
+    }
+    if ($srcDia !== '0.8') {
+        return '';
+    }
+    $pid = (string)($doc['print_settings_id'] ?? '');
+    $dash = strpos($pid, ' - CAD Repo ');
+    if ($dash === false) {
+        return '';
+    }
+    $tag = substr($pid, $dash + strlen(' - CAD Repo '));
+    $byTag = [
+        'ASA fast' => 'x2d-08-asa-fast',
+        'ASA heavy' => 'x2d-08-asa-heavy',
+        'PETG fast' => 'x2d-08-petg-fast',
+        'PETG heavy' => 'x2d-08-petg-heavy',
+    ];
+    if (!isset($byTag[$tag])) {
+        return '';
+    }
+    $native = cad_print_06_map()[$byTag[$tag]] ?? '';
+    return $native !== '' && cad_print_preset_nozzle($native) === '0.6' ? $native : '';
+}
+
+/**
+ * Rebuild a stored 0.8 mm project_settings.config with a native 0.6 mm preset.
+ * Supports and generator surface patterns already in the file are kept.
+ * @return array{ok:bool, config?:string, error?:string}
+ */
+function cad_nozzle_native_06_config(string $json, string $presetId): array {
+    $before = json_decode($json, true);
+    if (!is_array($before)) {
+        return ['ok' => false, 'error' => 'The print file has no readable Bambu Studio project settings.'];
+    }
+    $resolved = cad_3mf_resolve_settings($presetId);
+    if (!$resolved['ok']) {
+        return ['ok' => false, 'error' => $resolved['error']];
+    }
+    $steps = [];
+    $r = cad_3mf_apply_settings($json, $resolved['settings']);
+    if (!$r['ok']) return $r;
+    $json = $r['config'];
+    $r = cad_3mf_apply_process_profile($json, $presetId);
+    if (!$r['ok']) return $r;
+    $json = $r['config'];
+    $r = cad_3mf_apply_filament_profile($json, $presetId);
+    if (!$r['ok']) return $r;
+    $json = $r['config'];
+    if ((string)($before['enable_support'] ?? '0') === '1') {
+        $r = cad_3mf_apply_supports($json);
+        if (!$r['ok']) return $r;
+        $json = $r['config'];
+    }
+    $r = cad_3mf_apply_nozzle_flow($json);
+    if (!$r['ok']) return $r;
+    $json = $r['config'];
+    $r = cad_3mf_apply_native_06($json);
+    if (!$r['ok']) return $r;
+    $json = $r['config'];
+    // Keep generator surface choices (for example a monotonic bottom) from the stored file.
+    $surf = [];
+    foreach (['top_surface_pattern', 'bottom_surface_pattern'] as $k) {
+        if (isset($before[$k]) && is_string($before[$k])) {
+            $surf[$k] = $before[$k];
+        }
+    }
+    if ($surf) {
+        $r = cad_3mf_apply_generator_surfaces($json, $surf);
+        if (!$r['ok']) return $r;
+        $json = $r['config'];
+    }
+    return ['ok' => true, 'config' => $json];
+}
+
 /**
  * Rewrite project_settings.config text for a nozzle setup.
  * @return array{ok:bool, config?:string, error?:string, changes?:array<string,array{0:mixed,1:mixed}>}
@@ -288,6 +375,20 @@ function cad_nozzle_transform_config(string $json, string $setup): array {
     $dia = (string)$setups[$setup]['diameter'];
     $profiles = cad_nozzle_profiles();
     $prof = $profiles[$dia];
+    // A 0.6 mm request for a stored 0.8 mm fast/heavy file uses the native 0.6 mm preset
+    // instead of scaling the 0.8 mm settings. Other presets keep the scaled conversion.
+    $native = cad_nozzle_native_06_preset($doc, $setup);
+    if ($native !== '') {
+        $built = cad_nozzle_native_06_config($json, $native);
+        if (!$built['ok']) {
+            return $built;
+        }
+        $json = $built['config'];
+        $doc = json_decode($json, true);
+        if (!is_array($doc)) {
+            return ['ok' => false, 'error' => 'Writing the native 0.6 mm settings produced invalid JSON.'];
+        }
+    }
     $srcDia = (string)($doc['printer_variant'] ?? '');
     if ($srcDia === '' && isset($doc['nozzle_diameter'][0])) {
         $srcDia = (string)$doc['nozzle_diameter'][0];

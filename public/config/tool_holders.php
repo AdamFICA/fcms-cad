@@ -787,7 +787,7 @@ function cad_th_handle_post(array $user): string {
     $presets=cad_3mf_presets();
     $presetId=is_string($_POST['print_preset']??null)?$_POST['print_preset']:'x2d-08-asa-fast';
     if(!isset($presets[$presetId]))$presetId='x2d-08-asa-fast';
-    $presetId=cad_print_material_preset($_POST,$presetId);
+    $presetId=cad_print_generator_preset($_POST,$presetId);
     $base=cad_th_names($s)['slug'];
     $id='.tool-gen-'.bin2hex(random_bytes(5));
     $tmp=CAD_DESIGNS.'/'.$id;
@@ -912,7 +912,7 @@ function cad_th_page(array $user): void {
     $presets=cad_th_presets();
     $printPresets=cad_3mf_presets();
     $printId=is_string($in['print_preset']??null)&&isset($printPresets[$in['print_preset']])?$in['print_preset']:'x2d-08-asa-fast';
-    $printId = cad_print_material_preset($in, $printId);
+    $printId = cad_print_generator_preset($in, $printId);
     $h='<div class="bracket-page tool-holder-page"><h1>Tool Holder Generator</h1>'
       .'<p class="muted">Parametric Gridfinity holders for pliers and combination wrenches. Tools stand on edge and lean together, like books on a shelf. Load a preset, then edit the tools to match yours.</p>';
     if($error!=='')$h.='<p class="flash err">'.cad_h($error).'</p>';

@@ -352,12 +352,19 @@ function cad_3mf_apply_filament_profile(string $json, string $presetId): array {
  * The templates were saved with both nozzles Standard. Only these four arrays
  * change; default_nozzle_volume_type and every other setting stay as they were.
  */
-function cad_3mf_apply_nozzle_flow(string $json): array {
+function cad_3mf_apply_nozzle_flow(string $json, array $flow = ['High Flow', 'Standard']): array {
+    // $flow is [main (left), aux (right)]. Flow type does not depend on nozzle diameter,
+    // so the same values describe 0.8, 0.6 and 0.4 mm High Flow / Standard nozzles.
+    $flow = array_values($flow);
+    if (count($flow) < 2) {
+        $flow = ['High Flow', 'Standard'];
+    }
+    $stats = [(string)$flow[0] . '#1', (string)$flow[1] . '#1'];
     $want = [
-        'nozzle_volume_type' => ['High Flow', 'Standard'],
-        'extruder_nozzle_volume_type' => ['High Flow', 'Standard'],
-        'extruder_nozzle_stats' => ['High Flow#1', 'Standard#1'],
-        'extruder_nozzle_stats_new' => ['High Flow#1', 'Standard#1'],
+        'nozzle_volume_type' => [(string)$flow[0], (string)$flow[1]],
+        'extruder_nozzle_volume_type' => [(string)$flow[0], (string)$flow[1]],
+        'extruder_nozzle_stats' => $stats,
+        'extruder_nozzle_stats_new' => $stats,
     ];
     foreach ($want as $key => $values) {
         $pattern = '/("' . preg_quote($key, '/') . '"\s*:\s*\[)(.*?)(\])/s';
@@ -387,6 +394,111 @@ function cad_3mf_apply_nozzle_flow(string $json): array {
         if (($doc[$key] ?? null) !== $values) {
             return ['ok' => false, 'error' => 'Could not set the nozzle flow in ' . $key . '.'];
         }
+    }
+    return ['ok' => true, 'config' => $json];
+}
+
+
+/**
+ * Turn a project built from the 0.8 mm template into a native 0.6 mm nozzle project.
+ *
+ * Printer identity, nozzle diameter, layer limits and default profiles come from the
+ * Bambu Studio 02.09 "Bambu Lab X2D 0.6 nozzle" machine profile; line widths (0.62)
+ * and the 0.3 mm first layer come from the "0.24mm Balanced Quality @BBL X2D 0.6 nozzle"
+ * process. Nozzle flow (High Flow main, Standard aux) is set separately by
+ * cad_3mf_apply_nozzle_flow and does not depend on the diameter.
+ */
+function cad_3mf_apply_native_06(string $json): array {
+    $doc = json_decode($json, true);
+    if (!is_array($doc)) {
+        return ['ok' => false, 'error' => 'The Bambu Studio project settings are not valid JSON.'];
+    }
+    $prof = function_exists('cad_nozzle_profiles') ? (cad_nozzle_profiles()['0.6'] ?? null) : null;
+    if (!is_array($prof)) {
+        return ['ok' => false, 'error' => 'The 0.6 mm nozzle profile table is not available.'];
+    }
+    $set = [];
+    $set['printer_settings_id'] = $prof['printer'];
+    $set['printer_variant'] = '0.6';
+    $pair = static function (string $key, string $v) use ($doc): array {
+        $n = isset($doc[$key]) && is_array($doc[$key]) ? max(1, count($doc[$key])) : 2;
+        return array_fill(0, $n, $v);
+    };
+    if (isset($doc['nozzle_diameter'])) {
+        $set['nozzle_diameter'] = $pair('nozzle_diameter', '0.6');
+    }
+    if (isset($doc['extruder_nozzle_diameter'])) {
+        $set['extruder_nozzle_diameter'] = $pair('extruder_nozzle_diameter', '0.6');
+    }
+    if (isset($doc['filament_diameter_map'])) {
+        $set['filament_diameter_map'] = $pair('filament_diameter_map', '0.6');
+    }
+    if (isset($doc['max_layer_height'])) {
+        $set['max_layer_height'] = $pair('max_layer_height', $prof['max_layer_height']);
+    }
+    if (isset($doc['min_layer_height'])) {
+        $set['min_layer_height'] = $pair('min_layer_height', $prof['min_layer_height']);
+    }
+    if (isset($doc['print_compatible_printers'])) {
+        $set['print_compatible_printers'] = [$prof['printer']];
+    }
+    if (isset($doc['upward_compatible_machine']) && is_array($doc['upward_compatible_machine'])) {
+        $set['upward_compatible_machine'] = array_map(fn($m) => str_replace(' 0.8 nozzle', ' 0.6 nozzle', (string)$m), $doc['upward_compatible_machine']);
+    }
+    if (isset($doc['default_print_profile'])) {
+        $set['default_print_profile'] = $prof['default_print'];
+    }
+    if (isset($doc['default_filament_profile'])) {
+        $set['default_filament_profile'] = $pair('default_filament_profile', $prof['default_filament']);
+    }
+    foreach ($prof['line_widths'] as $k => $v) {
+        if (isset($doc[$k]) && !str_ends_with((string)$doc[$k], '%')) {
+            $set[$k] = $v;
+        }
+    }
+    // Bambu 0.6 mm processes use a 0.3 mm first layer.
+    if (isset($doc['initial_layer_print_height'])) {
+        $set['initial_layer_print_height'] = '0.3';
+    }
+    $layer = (float)($doc['layer_height'] ?? 0.24);
+    if (isset($doc['top_shell_thickness'])) {
+        $set['top_shell_thickness'] = cad_3mf_fmt_float((int)($doc['top_shell_layers'] ?? 0) * $layer);
+    }
+    if (isset($doc['bottom_shell_thickness'])) {
+        $set['bottom_shell_thickness'] = cad_3mf_fmt_float((int)($doc['bottom_shell_layers'] ?? 0) * $layer);
+    }
+    if (isset($doc['inherits_group']) && is_array($doc['inherits_group'])) {
+        $g = $doc['inherits_group'];
+        $last = count($g) - 1;
+        if ($last > 0 && (string)$g[$last] === 'Bambu Lab X2D 0.8 nozzle') {
+            $g[$last] = $prof['printer'];
+            $set['inherits_group'] = array_values($g);
+        }
+    }
+    foreach ($set as $k => $v) {
+        if (($doc[$k] ?? null) !== $v) {
+            $json = cad_json_set($json, $k, $v);
+        }
+    }
+    // Record the changed printer/process values as modified, the way Studio stores them.
+    $check = json_decode($json, true);
+    if (!is_array($check)) {
+        return ['ok' => false, 'error' => 'Writing the 0.6 mm nozzle settings produced invalid JSON.'];
+    }
+    if (isset($check['different_settings_to_system'][0])) {
+        $list = array_values(array_filter(array_map('trim', explode(';', (string)$check['different_settings_to_system'][0])), fn($k) => $k !== ''));
+        foreach (array_merge(array_keys($prof['line_widths']), ['initial_layer_print_height', 'top_shell_thickness', 'bottom_shell_thickness']) as $k) {
+            if (isset($set[$k]) && !in_array($k, $list, true)) {
+                $list[] = $k;
+            }
+        }
+        $diff = $check['different_settings_to_system'];
+        $diff[0] = implode(';', $list);
+        $json = cad_json_set($json, 'different_settings_to_system', $diff);
+    }
+    $check = json_decode($json, true);
+    if (!is_array($check) || ($check['nozzle_diameter'][0] ?? '') !== '0.6' || ($check['printer_variant'] ?? '') !== '0.6') {
+        return ['ok' => false, 'error' => 'Could not set the 0.6 mm nozzle in the print settings.'];
     }
     return ['ok' => true, 'config' => $json];
 }
@@ -956,6 +1068,13 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
             throw new RuntimeException($nozzles['error']);
         }
         $entries['Metadata/project_settings.config'] = $nozzles['config'];
+        if (cad_print_preset_nozzle((string)$resolved['preset']) === '0.6') {
+            $native = cad_3mf_apply_native_06($entries['Metadata/project_settings.config']);
+            if (!$native['ok']) {
+                throw new RuntimeException($native['error']);
+            }
+            $entries['Metadata/project_settings.config'] = $native['config'];
+        }
         if ($surfaces) {
             $surf = cad_3mf_apply_generator_surfaces($entries['Metadata/project_settings.config'], $surfaces);
             if (!$surf['ok']) {

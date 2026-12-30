@@ -1440,6 +1440,7 @@ if ($path === '/print-file/generate' && $method === 'POST') {
             $overrides[$k] = $_POST[$k];
         }
     }
+    [$presetId, $overrides] = cad_print_nozzle_dialog($_POST, $presetId, $overrides);
     $brimOverride = cad_3mf_dialog_brim_override($_POST);
     $resolved = cad_3mf_resolve_settings($presetId, $overrides);
     if (!$resolved['ok']) {

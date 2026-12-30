@@ -868,7 +868,7 @@ function cad_bracket_handle_post(array $user): string {
     if (!isset($presets[$presetId])) {
         $presetId = 'x2d-08-asa-fast';
     }
-    $presetId = cad_print_material_preset($_POST, $presetId);
+    $presetId = cad_print_generator_preset($_POST, $presetId);
     $base = cad_bracket_basename($spec);
     $stage = cad_bracket_stage($spec, $base);
     if (!$stage['ok']) {
@@ -1021,7 +1021,7 @@ function cad_bracket_page(array $user): void {
     $screws = cad_bracket_screws();
     $printPresets = cad_3mf_presets();
     $printId = is_string($in['print_preset'] ?? null) && isset($printPresets[$in['print_preset']]) ? $in['print_preset'] : 'x2d-08-asa-heavy';
-    $printId = cad_print_material_preset($in, $printId);
+    $printId = cad_print_generator_preset($in, $printId);
     $f = static fn(string $k, int $d = 2): string => cad_h(cad_bracket_fmt((float)$spec[$k], $d));
 
     $families = ['HSK' => [], 'CAT' => [], 'BT' => [], 'ISO / SK' => [], 'Custom' => []];

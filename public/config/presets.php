@@ -240,6 +240,121 @@ function cad_3mf_presets(): array {
                 'outer_wall_speed' => ['120', '120', '120', '50', '50', '50'],
             ],
         ],
+
+        'x2d-06-asa-fast' => [
+            'label' => 'X2D 0.6mm ASA — Fast Tool Bin',
+            'process_inherits' => '0.24mm Balanced Quality @BBL X2D 0.6 nozzle',
+            'process_name' => '0.24mm Balanced Quality @BBL X2D 0.6 nozzle - CAD Repo ASA fast',
+            'summary' => '0.6 mm nozzle, 0.24 mm layers, 2 walls, 4 top / 4 bottom, 8% gyroid, 2 mm outer brim.',
+            'template' => 'bambu-x2d-asa.3mf',
+            'nozzle_diameter' => '0.6',
+            'settings' => ['layer_height' => '0.24', 'wall_loops' => '2', 'top_shell_layers' => '4', 'bottom_shell_layers' => '4', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '8%', 'brim_width' => '2'] + $common,
+        ],
+        'x2d-06-asa-heavy' => [
+            'label' => 'X2D 0.6mm ASA — Heavy Duty / Structural',
+            'process_inherits' => '0.24mm Balanced Quality @BBL X2D 0.6 nozzle',
+            'process_name' => '0.24mm Balanced Quality @BBL X2D 0.6 nozzle - CAD Repo ASA heavy',
+            'summary' => '0.6 mm nozzle, 0.24 mm layers, 4 walls, 5 top / 5 bottom, 15% gyroid, 3 mm outer brim.',
+            'template' => 'bambu-x2d-asa.3mf',
+            'nozzle_diameter' => '0.6',
+            'settings' => ['layer_height' => '0.24', 'wall_loops' => '4', 'top_shell_layers' => '5', 'bottom_shell_layers' => '5', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '15%', 'brim_width' => '3'] + $common,
+        ],
+        'x2d-06-petg-fast' => [
+            'label' => 'X2D 0.6mm PETG — Fast Tool Bin',
+            'process_inherits' => '0.24mm Balanced Quality @BBL X2D 0.6 nozzle',
+            'process_name' => '0.24mm Balanced Quality @BBL X2D 0.6 nozzle - CAD Repo PETG fast',
+            'summary' => '0.6 mm nozzle, 0.24 mm layers, PETG HF, 2 walls, 4 top / 4 bottom, 8% gyroid, chamber off, 2 mm outer brim.',
+            'template' => 'bambu-x2d-asa.3mf',
+            'nozzle_diameter' => '0.6',
+            'settings' => ['layer_height' => '0.24', 'wall_loops' => '2', 'top_shell_layers' => '4', 'bottom_shell_layers' => '4', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '8%', 'brim_width' => '2'] + ['chamber_temperature' => '0'] + $common,
+            // Filament: Bambu system profile "Bambu PETG HF @BBL X2D" (filament_id GFG02).
+            // Values below are that profile's resolved system values; chamber heating stays off (0).
+            'filament_profile' => 'Bambu PETG HF @BBL X2D',
+            'filament_settings' => [
+                'filament_settings_id' => ['Bambu PETG HF @BBL X2D'],
+                'filament_ids' => ['GFG02'],
+                'filament_type' => ['PETG'],
+                'filament_vendor' => ['Bambu Lab'],
+                'nozzle_temperature' => ['240'],
+                'nozzle_temperature_initial_layer' => ['245'],
+                'nozzle_temperature_range_low' => ['230'],
+                'nozzle_temperature_range_high' => ['270'],
+                'textured_plate_temp' => ['70'],
+                'textured_plate_temp_initial_layer' => ['70'],
+                'hot_plate_temp' => ['70'],
+                'hot_plate_temp_initial_layer' => ['70'],
+                'eng_plate_temp' => ['70'],
+                'eng_plate_temp_initial_layer' => ['70'],
+                'cool_plate_temp' => ['0'],
+                'cool_plate_temp_initial_layer' => ['0'],
+                'supertack_plate_temp' => ['60'],
+                'supertack_plate_temp_initial_layer' => ['60'],
+                'chamber_temperatures' => ['0'],
+                'temperature_vitrification' => ['55'],
+                'filament_flow_ratio' => ['0.95'],
+                'filament_density' => ['1.28'],
+                'filament_max_volumetric_speed' => ['21', '35', '35', '21', '21', '21'],
+                'filament_shrink' => ['100%'],
+                'fan_min_speed' => ['30'],
+                'fan_max_speed' => ['60'],
+                'fan_cooling_layer_time' => ['20'],
+                'overhang_fan_speed' => ['100'],
+                'overhang_fan_threshold' => ['10%'],
+                'first_x_layer_fan_speed' => ['40'],
+                'close_fan_the_first_x_layers' => ['3'],
+                'filament_tower_interface_print_temp' => ['245'],
+            ],
+            // Print speeds stay the Bambu 0.6 mm profile speeds.
+            'filament_overrides' => ['nozzle_temperature', 'nozzle_temperature_initial_layer'],
+        ],
+        'x2d-06-petg-heavy' => [
+            'label' => 'X2D 0.6mm PETG — Heavy Duty / Structural',
+            'process_inherits' => '0.24mm Balanced Quality @BBL X2D 0.6 nozzle',
+            'process_name' => '0.24mm Balanced Quality @BBL X2D 0.6 nozzle - CAD Repo PETG heavy',
+            'summary' => '0.6 mm nozzle, 0.24 mm layers, PETG HF, 4 walls, 5 top / 5 bottom, 15% gyroid, chamber off, 3 mm outer brim.',
+            'template' => 'bambu-x2d-asa.3mf',
+            'nozzle_diameter' => '0.6',
+            'settings' => ['layer_height' => '0.24', 'wall_loops' => '4', 'top_shell_layers' => '5', 'bottom_shell_layers' => '5', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '15%', 'brim_width' => '3'] + ['chamber_temperature' => '0'] + $common,
+            // Filament: Bambu system profile "Bambu PETG HF @BBL X2D" (filament_id GFG02).
+            // Values below are that profile's resolved system values; chamber heating stays off (0).
+            'filament_profile' => 'Bambu PETG HF @BBL X2D',
+            'filament_settings' => [
+                'filament_settings_id' => ['Bambu PETG HF @BBL X2D'],
+                'filament_ids' => ['GFG02'],
+                'filament_type' => ['PETG'],
+                'filament_vendor' => ['Bambu Lab'],
+                'nozzle_temperature' => ['240'],
+                'nozzle_temperature_initial_layer' => ['245'],
+                'nozzle_temperature_range_low' => ['230'],
+                'nozzle_temperature_range_high' => ['270'],
+                'textured_plate_temp' => ['70'],
+                'textured_plate_temp_initial_layer' => ['70'],
+                'hot_plate_temp' => ['70'],
+                'hot_plate_temp_initial_layer' => ['70'],
+                'eng_plate_temp' => ['70'],
+                'eng_plate_temp_initial_layer' => ['70'],
+                'cool_plate_temp' => ['0'],
+                'cool_plate_temp_initial_layer' => ['0'],
+                'supertack_plate_temp' => ['60'],
+                'supertack_plate_temp_initial_layer' => ['60'],
+                'chamber_temperatures' => ['0'],
+                'temperature_vitrification' => ['55'],
+                'filament_flow_ratio' => ['0.95'],
+                'filament_density' => ['1.28'],
+                'filament_max_volumetric_speed' => ['21', '35', '35', '21', '21', '21'],
+                'filament_shrink' => ['100%'],
+                'fan_min_speed' => ['30'],
+                'fan_max_speed' => ['60'],
+                'fan_cooling_layer_time' => ['20'],
+                'overhang_fan_speed' => ['100'],
+                'overhang_fan_threshold' => ['10%'],
+                'first_x_layer_fan_speed' => ['40'],
+                'close_fan_the_first_x_layers' => ['3'],
+                'filament_tower_interface_print_temp' => ['245'],
+            ],
+            // Print speeds stay the Bambu 0.6 mm profile speeds.
+            'filament_overrides' => ['nozzle_temperature', 'nozzle_temperature_initial_layer'],
+        ],
         'x2d-04-asa-detail' => [
             'label' => 'X2D 0.4mm ASA — Fine Detail',
             'process_inherits' => '0.20mm Standard @BBL X2D',
@@ -644,6 +759,8 @@ function cad_print_petg_map(): array {
         // No separate PETG draft or detail presets: use the nearest strength.
         'x2d-08-asa-draft' => 'x2d-08-petg-fast',
         'x2d-04-asa-detail' => 'x2d-08-petg-heavy',
+        'x2d-06-asa-fast' => 'x2d-06-petg-fast',
+        'x2d-06-asa-heavy' => 'x2d-06-petg-heavy',
     ];
 }
 
@@ -683,7 +800,7 @@ function cad_print_material_field(array $in, string $printId): string {
     var p=f?f.elements.namedItem("print_preset"):null;
     if(!p)return;
     var map=' . $map . ', petg=' . $list . ';
-    var toAsa={"x2d-08-petg-fast":"x2d-08-asa-fast","x2d-08-petg-heavy":"x2d-08-asa-heavy","x2d-08-petg-light":"x2d-08-asa-heavy","x2d-08-petg-airtight":"x2d-08-asa-heavy"};
+    var toAsa={"x2d-08-petg-fast":"x2d-08-asa-fast","x2d-08-petg-heavy":"x2d-08-asa-heavy","x2d-08-petg-light":"x2d-08-asa-heavy","x2d-08-petg-airtight":"x2d-08-asa-heavy","x2d-06-petg-fast":"x2d-06-asa-fast","x2d-06-petg-heavy":"x2d-06-asa-heavy"};
     m.addEventListener("change",function(){
       if(m.value==="petg"&&Object.prototype.hasOwnProperty.call(map,p.value))p.value=map[p.value];
       else if(m.value==="asa"&&Object.prototype.hasOwnProperty.call(toAsa,p.value))p.value=toAsa[p.value];
@@ -702,7 +819,7 @@ function cad_print_material_new_petg(string $presetId): bool {
     if (!cad_print_preset_is_petg($presetId)) {
         return false;
     }
-    return in_array($presetId, ['x2d-08-petg-fast', 'x2d-08-petg-heavy'], true)
+    return in_array($presetId, ['x2d-08-petg-fast', 'x2d-08-petg-heavy', 'x2d-06-petg-fast', 'x2d-06-petg-heavy'], true)
         || ($_POST['print_material'] ?? null) === 'petg';
 }
 
@@ -786,3 +903,69 @@ function cad_print_restore_project(string $path, array $user): void {
     }
     $_GET = $in;
 }
+
+/**
+ * Native 0.6 mm nozzle presets. A generator can ask for a 0.6 mm nozzle setup;
+ * the matching native preset is then built instead of scaling a 0.8 mm file.
+ */
+function cad_print_06_map(): array {
+    return [
+        'x2d-08-asa-fast' => 'x2d-06-asa-fast',
+        'x2d-08-asa-heavy' => 'x2d-06-asa-heavy',
+        'x2d-08-petg-fast' => 'x2d-06-petg-fast',
+        'x2d-08-petg-heavy' => 'x2d-06-petg-heavy',
+        'x2d-06-asa-fast' => 'x2d-06-asa-fast',
+        'x2d-06-asa-heavy' => 'x2d-06-asa-heavy',
+        'x2d-06-petg-fast' => 'x2d-06-petg-fast',
+        'x2d-06-petg-heavy' => 'x2d-06-petg-heavy',
+    ];
+}
+
+function cad_print_preset_nozzle(string $presetId): string {
+    $p = cad_3mf_presets()[$presetId] ?? [];
+    return (string)($p['nozzle_diameter'] ?? '0.8');
+}
+
+/** Map a preset to its native 0.6 mm counterpart when the chosen nozzle setup is 0.6 mm. */
+function cad_print_nozzle_preset(array $in, string $presetId): string {
+    $setup = function_exists('cad_nozzle_request') ? cad_nozzle_request($in['nozzle'] ?? null) : '08hf';
+    $dia = function_exists('cad_nozzle_setups') ? (string)(cad_nozzle_setups()[$setup]['diameter'] ?? '0.8') : '0.8';
+    if ($dia !== '0.6') {
+        return $presetId;
+    }
+    return cad_print_06_map()[$presetId] ?? $presetId;
+}
+
+/** Generator preset after the material choice and the nozzle choice. */
+function cad_print_generator_preset(array $in, string $presetId): string {
+    return cad_print_nozzle_preset($in, cad_print_material_preset($in, $presetId));
+}
+
+/**
+ * Project dialog: when a 0.6 mm nozzle setup is chosen and the selected preset has a
+ * native 0.6 mm counterpart, switch to it. Overrides that still equal the originally
+ * selected preset are dropped so the native preset's own values apply; overrides the
+ * user actually changed are kept.
+ * @return array{0:string,1:array<string,mixed>}
+ */
+function cad_print_nozzle_dialog(array $in, string $presetId, array $overrides): array {
+    $base = trim($presetId) === '' ? CAD_3MF_DEFAULT_PRESET : trim($presetId);
+    $mapped = cad_print_nozzle_preset($in, $base);
+    if ($mapped === $base) {
+        return [$presetId, $overrides];
+    }
+    $src = cad_3mf_resolve_settings($base);
+    if ($src['ok']) {
+        foreach ($overrides as $k => $v) {
+            if (!is_scalar($v) || !isset($src['settings'][$k])) {
+                continue;
+            }
+            $n = cad_3mf_normalize_setting((string)$k, $v);
+            if ($n['ok'] && (string)$n['value'] === (string)$src['settings'][$k]) {
+                unset($overrides[$k]);
+            }
+        }
+    }
+    return [$mapped, $overrides];
+}
+

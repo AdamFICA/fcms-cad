@@ -247,6 +247,23 @@ function cad_bin_min_width(array $poly): float {
     return 2 * $lo;
 }
 
+/** Optional edge overhangs, measured outward from the standard bin body. */
+function cad_bin_overhang_label(array $o): string {
+    $parts = [];
+    foreach (['front', 'back', 'left', 'right'] as $side) {
+        $parts[] = $side . ' ' . cad_bin_fmt((float)($o[$side] ?? 0.0)) . ' mm';
+    }
+    return implode(', ', $parts);
+}
+
+function cad_bin_overhang_enabled(array $in): bool {
+    $v = $in['overhang_enabled'] ?? false;
+    if (is_array($v)) {
+        $v = end($v);
+    }
+    return in_array($v, [true, 1, '1', 'true', 'on'], true);
+}
+
 /**
  * @return array{ok:bool, errors:list<string>, warnings:list<string>, spec:array}
  */
@@ -311,6 +328,69 @@ function cad_bin_resolve(array $in): array {
     $iy0 = -$D / 2 + $wall;
     $iy1 = $D / 2 - $wall;
     $s['inner'] = [$ix0, $iy0, $ix1, $iy1];
+    $ov = null;
+    if (cad_bin_overhang_enabled($in)) {
+        $s['overhang_enabled'] = true;
+        $ov = [];
+        foreach (['front', 'back', 'left', 'right'] as $side) {
+            $key = 'overhang_' . $side;
+            $v = $in[$key] ?? null;
+            if (is_string($v)) {
+                $v = trim($v);
+            }
+            if ($v === null || $v === '') {
+                $v = 0.0;
+            }
+            if ((!is_int($v) && !is_float($v) && !(is_string($v) && is_numeric($v))) || !is_finite((float)$v)) {
+                $errors[] = ucfirst($side) . ' overhang must be a number from 0 to 30 mm.';
+                $v = 0.0;
+            }
+            $v = (float)$v;
+            if ($v < 0.0 || $v > 30.0) {
+                $limited = max(0.0, min(30.0, $v));
+                $warnings[] = ucfirst($side) . ' overhang was limited to ' . cad_bin_fmt($limited) . ' mm (allowed range 0 to 30 mm).';
+                $v = $limited;
+            }
+            $v = round($v, 2);
+            if ($v > 0.0 && $v < 0.1) {
+                $warnings[] = ucfirst($side) . ' overhang is smaller than 0.1 mm and was set to 0.';
+                $v = 0.0;
+            }
+            $ov[$side] = $v;
+            $s[$key] = $v;
+        }
+        $ovMax = max($ov);
+        if ($ovMax > 0.0) {
+            $s['overhang'] = $ov;
+            $ix0 -= $ov['left'];
+            $ix1 += $ov['right'];
+            $iy0 -= $ov['front'];
+            $iy1 += $ov['back'];
+            $s['inner'] = [$ix0, $iy0, $ix1, $iy1];
+            $s['overhang_end'] = 4.75 + $ovMax;
+            $s['overhang_initial'] = min(1.0, $floor / $ovMax);
+            $f0 = $s['overhang_initial'];
+            $s['overhang_floor_inner'] = [
+                -$W / 2 + $wall - $ov['left'] * $f0,
+                -$D / 2 + $wall - $ov['front'] * $f0,
+                $W / 2 - $wall + $ov['right'] * $f0,
+                $D / 2 - $wall + $ov['back'] * $f0,
+            ];
+            $ovRequired = 4.75 + $ovMax + ($s['lip'] ? 2.6 : 0.0);
+            if ($ovRequired > $H + 1e-9) {
+                $errors[] = 'An overhang of ' . cad_bin_fmt($ovMax) . ' mm needs a bin height of at least ' . cad_bin_fmt($ovRequired) . ' mm (' . cad_bin_fmt(ceil($ovRequired / 7.0 * 2) / 2) . 'U) for its underside to print without supports. Increase the height or reduce the overhang.';
+            }
+            $ow = $W + $ov['left'] + $ov['right'];
+            $od = $D + $ov['front'] + $ov['back'];
+            if ($ow > 256.0 || $od > 256.0) {
+                $errors[] = 'With this overhang the bin is ' . cad_bin_fmt($ow, 1) . ' × ' . cad_bin_fmt($od, 1) . ' mm, which does not fit the 256 × 256 mm X2D bed.';
+            } elseif (min($ow, $od) > 235.5) {
+                $warnings[] = 'With this overhang the bin fits the 256 mm main-nozzle area but not the 235.5 mm dual-nozzle width.';
+            }
+        } else {
+            $ov = null;
+        }
+    }
 
     $layout = cad_bin_str($in, 'layout', 'grid');
     if (!in_array($layout, ['none', 'grid', 'half_v', 'half_h', 'quarters', 'diag', 'diag_other', 'custom'], true)) {
@@ -455,6 +535,49 @@ function cad_bin_resolve(array $in): array {
         $comps = $next;
     }
     $s['compartments'] = $comps;
+    if ($ov !== null) {
+        [$fx0, $fy0, $fx1, $fy1] = $s['overhang_floor_inner'];
+        $floorComps = [[[$fx0, $fy0], [$fx1, $fy0], [$fx1, $fy1], [$fx0, $fy1]]];
+        $floorSplitters = [];
+        foreach ($vs as $pos) {
+            $fp = $fx0 + ($pos - $ix0) / ($ix1 - $ix0) * ($fx1 - $fx0);
+            $floorSplitters[] = [fn($q) => ($fp - $div / 2) - $q[0], fn($q) => $q[0] - ($fp + $div / 2)];
+        }
+        foreach ($hs as $pos) {
+            $fp = $fy0 + ($pos - $iy0) / ($iy1 - $iy0) * ($fy1 - $fy0);
+            $floorSplitters[] = [fn($q) => ($fp - $div / 2) - $q[1], fn($q) => $q[1] - ($fp + $div / 2)];
+        }
+        if ($diags) {
+            foreach ($diags as $kind) {
+                if ($kind === 'rising') {
+                    $ax = $fx0; $ay = $fy0; $bx = $fx1; $by = $fy1;
+                } else {
+                    $ax = $fx0; $ay = $fy1; $bx = $fx1; $by = $fy0;
+                }
+                $len = hypot($bx - $ax, $by - $ay);
+                $nx = -($by - $ay) / $len;
+                $ny = ($bx - $ax) / $len;
+                $t = $div / 2;
+                $floorSplitters[] = [
+                    fn($q) => -(($q[0] - $ax) * $nx + ($q[1] - $ay) * $ny) - $t,
+                    fn($q) => (($q[0] - $ax) * $nx + ($q[1] - $ay) * $ny) - $t,
+                ];
+            }
+        }
+        foreach ($floorSplitters as [$fa, $fb]) {
+            $next = [];
+            foreach ($floorComps as $c) {
+                foreach ([$fa, $fb] as $f) {
+                    $piece = cad_bin_clip($c, $f);
+                    if (count($piece) >= 3 && abs(cad_bin_area($piece)) > 1.0) {
+                        $next[] = cad_bin_ccw($piece);
+                    }
+                }
+            }
+            $floorComps = $next;
+        }
+        $s['overhang_floor_compartments'] = $floorComps;
+    }
     $s['count'] = count($comps);
 
     $dh = cad_bin_num($in['divider_height'] ?? null, 0.0);
@@ -483,6 +606,11 @@ function cad_bin_resolve(array $in): array {
         $minW = min($minW, cad_bin_min_width($c));
     }
     $s['min_width'] = $minW;
+    if ($ov !== null && isset($s['overhang_floor_compartments'])) {
+        foreach ($s['overhang_floor_compartments'] as $c) {
+            $minW = min($minW, cad_bin_min_width($c));
+        }
+    }
     $maxF = min($minW / 2 - 0.4, $innerH - 1.0, ($divTop - $s['floor_z']) - 0.6, $floor + 4.75 - 1.0 + 10);
     $maxF = max(0.0, $maxF);
     if ($fillet > $maxF) {
@@ -551,6 +679,25 @@ function cad_bin_resolve(array $in): array {
         ];
         $vol += $area * $innerH;
     }
+    if ($ov !== null) {
+        $limit = $H - ($s['lip'] ? 2.6 : 0.0);
+        $ovEnd = (float)$s['overhang_end'];
+        $f = (float)$s['fillet'];
+        if ($f > 0 && (float)$s['overhang_initial'] < 1.0) {
+            $available = $limit - $s['floor_z'] - 0.2;
+            if ($f > $available) {
+                $reduced = $available >= 0.5 ? floor(max(0.0, $available) * 10) / 10 : 0.0;
+                $warnings[] = 'Inside bottom fillet reduced to ' . cad_bin_fmt($reduced) . ' mm to make room for the overhang. Increase the height to keep the larger fillet.';
+                $f = $reduced;
+                $s['fillet'] = $f;
+            }
+        }
+        $straight = $s['floor_z'] + ($f > 0 ? $f + 0.2 : 0.0);
+        $s['overhang_straight'] = (float)$s['overhang_initial'] >= 1.0 ? $s['floor_z'] : $straight;
+        $remaining = max($ov) * (1.0 - (float)$s['overhang_initial']);
+        $s['overhang_inner_end'] = max($straight, $ovEnd, min($limit, $straight + $remaining));
+    }
+
     $s['sizes'] = $sizes;
     $s['volume_ml'] = $vol / 1000.0;
 
@@ -581,6 +728,17 @@ function cad_bin_script(array $s): array {
         ]);
         $add('sketch.finish', new stdClass());
     };
+    $ov = $s['overhang'] ?? null;
+    $orect = function (string $name, float $z, float $inset, float $fraction = 1.0) use ($add, $mm, $W, $D, $rr, $ov): void {
+        $o = $ov ?? ['front' => 0.0, 'back' => 0.0, 'left' => 0.0, 'right' => 0.0];
+        $add('sketch.create', ['plane' => 'XY', 'name' => $name, 'offset' => $mm($z)]);
+        $add('sketch.rectangle.rounded', [
+            'p0' => [$mm(-$W / 2 + $inset - $o['left'] * $fraction), $mm(-$D / 2 + $inset - $o['front'] * $fraction)],
+            'p1' => [$mm($W / 2 - $inset + $o['right'] * $fraction), $mm($D / 2 - $inset + $o['back'] * $fraction)],
+            'radius' => $mm($rr($inset)),
+        ]);
+        $add('sketch.finish', new stdClass());
+    };
     $poly = function (string $name, float $z, array $pts) use ($add, $mm): void {
         $add('sketch.create', ['plane' => 'XY', 'name' => $name, 'offset' => $mm($z)]);
         $add('sketch.line', ['points' => array_map(fn($p) => [$mm($p[0]), $mm($p[1])], $pts), 'closed' => true]);
@@ -596,8 +754,22 @@ function cad_bin_script(array $s): array {
     }
 
     // Body from the top of the feet to the rim.
-    $rect('Body', 4.75, 0.0);
-    $add('solid.extrude', ['distance' => $mm($H - 4.75), 'name' => 'Body', 'body_name' => $body]);
+    if ($ov !== null) {
+        foreach (['front', 'back', 'left', 'right'] as $side) {
+            $add('parameters.add', ['name' => 'overhang_' . $side, 'expression' => $mm((float)$ov[$side]), 'unit' => 'mm']);
+        }
+        $ovEnd = (float)$s['overhang_end'];
+        $rect('Body', 4.75, 0.0);
+        $orect('BodyOverhangTop', $ovEnd, 0.0);
+        $add('solid.loft', ['sections' => [['sketch' => 'Body'], ['sketch' => 'BodyOverhangTop']], 'name' => 'Body', 'body_name' => $body]);
+        if ($H - $ovEnd > 1e-6) {
+            $orect('BodyOverhangUpper', $ovEnd, 0.0);
+            $add('solid.extrude', ['distance' => $mm($H - $ovEnd), 'operation' => 'join', 'targets' => [$body], 'name' => 'BodyOverhangUpper']);
+        }
+    } else {
+        $rect('Body', 4.75, 0.0);
+        $add('solid.extrude', ['distance' => $mm($H - 4.75), 'name' => 'Body', 'body_name' => $body]);
+    }
 
     // Gridfinity feet (same profile as milwaukee-2235-20-gridfinity).
     $cx0 = -$gx * 42 / 2 + 21;
@@ -644,16 +816,51 @@ function cad_bin_script(array $s): array {
     }
 
     // Interior cavity, open through the top.
-    $rect('Cavity', $floorZ, $wall);
-    $add('solid.extrude', ['distance' => $mm($s['top'] - $floorZ + 1.0), 'operation' => 'cut', 'targets' => [$body], 'name' => 'Cavity']);
+    if ($ov !== null) {
+        $ovEnd = (float)$s['overhang_end'];
+        $innerStart = (float)$s['overhang_straight'];
+        if ((float)$s['overhang_initial'] < 1.0) {
+            // Open the upper cavity first, then cut downward.
+            if ((float)$s['overhang_inner_end'] > $innerStart + 1e-6) {
+                $innerEnd = (float)$s['overhang_inner_end'];
+                $orect('CavityOverhangUpper', $innerEnd, $wall);
+                $add('solid.extrude', ['distance' => $mm($s['top'] - $innerEnd + 1.0), 'operation' => 'cut', 'targets' => [$body], 'name' => 'CavityOverhangUpper']);
+                $orect('CavityOverhangBottom', $innerStart, $wall, (float)$s['overhang_initial']);
+                $orect('CavityOverhangTop', $innerEnd, $wall);
+                $add('solid.loft', ['sections' => [['sketch' => 'CavityOverhangBottom'], ['sketch' => 'CavityOverhangTop']], 'operation' => 'cut', 'targets' => [$body], 'name' => 'CavityOverhang']);
+            } else {
+                $orect('CavityOverhangUpper', $innerStart, $wall);
+                $add('solid.extrude', ['distance' => $mm($s['top'] - $innerStart + 1.0), 'operation' => 'cut', 'targets' => [$body], 'name' => 'CavityOverhangUpper']);
+            }
+            // Straight walls at the bottom let the inside bottom fillet be applied normally.
+            if ($innerStart - $floorZ > 1e-6) {
+                $orect('Cavity', $floorZ, $wall, (float)$s['overhang_initial']);
+                $add('solid.extrude', ['distance' => $mm($innerStart - $floorZ), 'operation' => 'cut', 'targets' => [$body], 'name' => 'Cavity']);
+            }
+        } else {
+            $orect('Cavity', $floorZ, $wall);
+            $add('solid.extrude', ['distance' => $mm($s['top'] - $floorZ + 1.0), 'operation' => 'cut', 'targets' => [$body], 'name' => 'Cavity']);
+        }
+    } else {
+        $rect('Cavity', $floorZ, $wall);
+        $add('solid.extrude', ['distance' => $mm($s['top'] - $floorZ + 1.0), 'operation' => 'cut', 'targets' => [$body], 'name' => 'Cavity']);
+    }
 
     if ($s['lip']) {
         // Standard Gridfinity stacking lip, 4.4 mm above the rim.
-        $rect('LipBlock', $H, 0.0);
+        if ($ov !== null) {
+            $orect('LipBlock', $H, 0.0);
+        } else {
+            $rect('LipBlock', $H, 0.0);
+        }
         $add('solid.extrude', ['distance' => '4.4 mm', 'operation' => 'join', 'targets' => [$body], 'name' => 'StackingLip']);
         $secs = [[$H - 2.6, $wall], [$H, 2.6], [$H + 0.7, 1.9], [$H + 2.5, 1.9], [$H + 4.4, 0.0], [$H + 5.4, 0.0]];
         foreach ($secs as $i => [$z, $ins]) {
-            $rect('Lip' . $i, $z, $ins);
+            if ($ov !== null) {
+                $orect('Lip' . $i, $z, $ins);
+            } else {
+                $rect('Lip' . $i, $z, $ins);
+            }
         }
         for ($i = 0; $i < count($secs) - 1; $i++) {
             $add('solid.loft', ['sections' => [['sketch' => 'Lip' . $i], ['sketch' => 'Lip' . ($i + 1)]], 'operation' => 'cut', 'targets' => [$body], 'name' => 'LipProfile' . $i]);
@@ -662,6 +869,93 @@ function cad_bin_script(array $s): array {
 
     // Dividers: all bands in one sketch, one join.
     $bands = $s['bands'];
+    if ($ov !== null && $s['bands']) {
+        // Overhang bins: dividers follow the expanding interior in proportion,
+        // keeping the same placement at the floor and at the rim.
+        $bands = [];
+        $t = (float)$s['divider'] / 2;
+        $items = [];
+        foreach ($s['v'] as $pos) {
+            $items[] = ['v', ($pos - $s['inner'][0]) / ($s['inner'][2] - $s['inner'][0])];
+        }
+        foreach ($s['h'] as $pos) {
+            $items[] = ['h', ($pos - $s['inner'][1]) / ($s['inner'][3] - $s['inner'][1])];
+        }
+        foreach ($s['diags'] as $kind) {
+            $items[] = [$kind, 0.0];
+        }
+        $shape = function (array $b, array $item) use ($t): array {
+            [$x0, $y0, $x1, $y1] = $b;
+            [$kind, $frac] = $item;
+            $e = 0.3;
+            if ($kind === 'v') {
+                $x = $x0 + ($x1 - $x0) * $frac;
+                return [[$x - $t, $y0 - $e], [$x + $t, $y0 - $e], [$x + $t, $y1 + $e], [$x - $t, $y1 + $e]];
+            }
+            if ($kind === 'h') {
+                $y = $y0 + ($y1 - $y0) * $frac;
+                return [[$x0 - $e, $y - $t], [$x1 + $e, $y - $t], [$x1 + $e, $y + $t], [$x0 - $e, $y + $t]];
+            }
+            if ($kind === 'rising') {
+                $ax = $x0; $ay = $y0; $bx = $x1; $by = $y1;
+            } else {
+                $ax = $x0; $ay = $y1; $bx = $x1; $by = $y0;
+            }
+            $len = hypot($bx - $ax, $by - $ay);
+            $ux = ($bx - $ax) / $len; $uy = ($by - $ay) / $len;
+            $nx = -$uy; $ny = $ux;
+            $e = 0.3 / max(0.1, min(abs($ux), abs($uy)));
+            return cad_bin_ccw([
+                [$ax - $ux * $e + $nx * $t, $ay - $uy * $e + $ny * $t],
+                [$bx + $ux * $e + $nx * $t, $by + $uy * $e + $ny * $t],
+                [$bx + $ux * $e - $nx * $t, $by + $uy * $e - $ny * $t],
+                [$ax - $ux * $e - $nx * $t, $ay - $uy * $e - $ny * $t],
+            ]);
+        };
+        $zA = (float)$s['overhang_straight'];
+        $zB = (float)$s['overhang_inner_end'];
+        $lower = $s['overhang_floor_inner'];
+        $upper = $s['inner'];
+        $topD = (float)$s['div_top'];
+        $at = function (float $z) use ($zA, $zB, $lower, $upper): array {
+            if ($z <= $zA + 1e-9) {
+                return $lower;
+            }
+            if ($z >= $zB - 1e-9) {
+                return $upper;
+            }
+            $t = ($z - $zA) / ($zB - $zA);
+            return array_map(fn($a, $b) => $a + ($b - $a) * $t, $lower, $upper);
+        };
+        $levels = array_map(fn($z) => min((float)$z, $topD), [$floorZ - 0.2, $zA, $zB, $topD]);
+        sort($levels);
+        $clean = [];
+        foreach ($levels as $z) {
+            if (!$clean || $z - end($clean) > 1e-6) {
+                $clean[] = $z;
+            }
+        }
+        for ($j = 0; $j < count($clean) - 1; $j++) {
+            $za = $clean[$j]; $zb = $clean[$j + 1];
+            $ba = $at($za); $bb = $at($zb);
+            $nm = 'OverhangDividers' . $j;
+            if ($ba == $bb) {
+                $add('sketch.create', ['plane' => 'XY', 'name' => $nm, 'offset' => $mm($za)]);
+                foreach ($items as $item) {
+                    $add('sketch.line', ['points' => array_map(fn($pt) => [$mm($pt[0]), $mm($pt[1])], $shape($ba, $item)), 'closed' => true]);
+                }
+                $add('sketch.finish', new stdClass());
+                $add('solid.extrude', ['distance' => $mm($zb - $za), 'operation' => 'join', 'targets' => [$body], 'name' => $nm]);
+            } else {
+                foreach ($items as $di => $item) {
+                    $n = $nm . '_' . $di;
+                    $poly($n . '_a', $za, $shape($ba, $item));
+                    $poly($n . '_b', $zb, $shape($bb, $item));
+                    $add('solid.loft', ['sections' => [['sketch' => $n . '_a'], ['sketch' => $n . '_b']], 'operation' => 'join', 'targets' => [$body], 'name' => $n]);
+                }
+            }
+        }
+    }
     if ($bands) {
         $add('sketch.create', ['plane' => 'XY', 'name' => 'Dividers', 'offset' => $mm($floorZ - 0.2)]);
         foreach ($bands as $b) {
@@ -681,7 +975,7 @@ function cad_bin_script(array $s): array {
     // follows a quarter-round profile from the floor up.
     if ($s['fillet'] > 0 && !$s['diags']) {
         $picks = [];
-        foreach ($s['compartments'] as $c) {
+        foreach (($s['overhang_floor_compartments'] ?? $s['compartments']) as $c) {
             $n = count($c);
             for ($i = 0; $i < $n; $i++) {
                 $a = $c[$i];
@@ -698,7 +992,7 @@ function cad_bin_script(array $s): array {
     } elseif ($s['fillet'] > 0) {
         $r = $s['fillet'];
         $steps = 6;
-        foreach ($s['compartments'] as $ci => $c) {
+        foreach (($s['overhang_floor_compartments'] ?? $s['compartments']) as $ci => $c) {
             $names = [];
             for ($k = 0; $k <= $steps; $k++) {
                 $th = $k / $steps * M_PI / 2;
@@ -860,14 +1154,46 @@ function cad_bin_script(array $s): array {
             $cx = ($xa + $xb) / 2;
             // Cut a notch down from the top through the front wall and a little into the compartment.
             $add('sketch.create', ['plane' => 'XY', 'name' => 'Scoop' . $k, 'offset' => $mm($H - $depth)]);
-            $add('sketch.rectangle.rounded', ['p0' => [$mm($cx - $sw / 2), $mm(-$D / 2 - 1.0)], 'p1' => [$mm($cx + $sw / 2), $mm($iy0 + min(4.0, $wall + 2.0))], 'radius' => $mm(min(3.0, $sw / 4))]);
+            $add('sketch.rectangle.rounded', ['p0' => [$mm($cx - $sw / 2), $mm(-$D / 2 - 1.0 - (float)($ov['front'] ?? 0.0))], 'p1' => [$mm($cx + $sw / 2), $mm($iy0 + min(4.0, $wall + 2.0))], 'radius' => $mm(min(3.0, $sw / 4))]);
             $add('sketch.finish', new stdClass());
             $add('solid.extrude', ['distance' => $mm($s['top'] - ($H - $depth) + 1.0), 'operation' => 'cut', 'targets' => [$body], 'name' => 'Scoop' . $k]);
             $k++;
         }
     }
 
-    $add('document.metadata.set', ['key' => 'com.fullcircle.cad_repo', 'value' => [
+    if ($ov !== null) {
+        // Remove divider, fillet and corner material that extends past the sloped underside.
+        // These cuts stay at or above the top of the feet.
+        $ovEnd = (float)$s['overhang_end'];
+        $farX = $W / 2 + 40.0;
+        $farY = $D / 2 + 40.0;
+        $trimOverhang = $s['bands'] || $s['corner_r'] > 0;
+        foreach ($trimOverhang ? ['front', 'back', 'left', 'right'] : [] as $side) {
+            $amount = (float)$ov[$side];
+            if ($amount <= 0.0) {
+                continue;
+            }
+            $names = [];
+            foreach ([0, 1] as $j) {
+                $a = $j === 0 ? 0.0 : $amount;
+                $nm = 'OverhangTrim_' . $side . '_' . $j;
+                if ($side === 'left') {
+                    $a0 = -$farX; $b0 = -$farY; $a1 = -$W / 2 - $a; $b1 = $farY;
+                } elseif ($side === 'right') {
+                    $a0 = $W / 2 + $a; $b0 = -$farY; $a1 = $farX; $b1 = $farY;
+                } elseif ($side === 'front') {
+                    $a0 = -$farX; $b0 = -$farY; $a1 = $farX; $b1 = -$D / 2 - $a;
+                } else {
+                    $a0 = -$farX; $b0 = $D / 2 + $a; $a1 = $farX; $b1 = $farY;
+                }
+                $poly($nm, $j === 0 ? 4.75 : $ovEnd, [[$a0, $b0], [$a1, $b0], [$a1, $b1], [$a0, $b1]]);
+                $names[] = ['sketch' => $nm];
+            }
+            $add('solid.loft', ['sections' => $names, 'operation' => 'cut', 'targets' => [$body], 'name' => 'OverhangTrim_' . $side]);
+        }
+    }
+
+    $metadata = [
         'generator' => 'gridfinity-bin',
         'grid' => [$gx, $gy],
         'height_mm' => $H,
@@ -876,7 +1202,11 @@ function cad_bin_script(array $s): array {
         'layout' => $s['layout'],
         'compartments' => $s['count'],
         'bottom_fillet_mm' => $s['fillet'],
-    ]]);
+    ];
+    if ($ov !== null) {
+        $metadata['overhang_mm'] = $ov;
+    }
+    $add('document.metadata.set', ['key' => 'com.fullcircle.cad_repo', 'value' => $metadata]);
     return $cmds;
 }
 
@@ -885,7 +1215,16 @@ function cad_bin_json(array $s): string {
 }
 
 function cad_bin_basename(array $s): string {
-    return 'gridfinity-bin-' . $s['grid_x'] . 'x' . $s['grid_y'] . '-' . cad_bin_fmt($s['height_u'], 1) . 'u-' . $s['count'] . 'comp';
+    $name = 'gridfinity-bin-' . $s['grid_x'] . 'x' . $s['grid_y'] . '-' . cad_bin_fmt($s['height_u'], 1) . 'u-' . $s['count'] . 'comp';
+    if (!empty($s['overhang'])) {
+        $name .= '-overhang';
+        foreach (['front' => 'f', 'back' => 'b', 'left' => 'l', 'right' => 'r'] as $side => $short) {
+            if ($s['overhang'][$side] > 0) {
+                $name .= '-' . $short . str_replace('.', 'p', cad_bin_fmt((float)$s['overhang'][$side]));
+            }
+        }
+    }
+    return $name;
 }
 
 function cad_bin_stage(array $spec, string $base): array {
@@ -955,6 +1294,11 @@ function cad_bin_description(array $s): string {
     if ($s['scoop']) {
         $t .= 'Finger scoops on the front compartments. ';
     }
+    if (!empty($s['overhang'])) {
+        $o = $s['overhang'];
+        $t .= 'Overhang above the standard Gridfinity feet: ' . cad_bin_overhang_label($o) . '. Upper body '
+            . cad_bin_fmt($s['W'] + $o['left'] + $o['right']) . ' × ' . cad_bin_fmt($s['D'] + $o['front'] + $o['back']) . ' mm. ';
+    }
     if ($s['magnets'] !== 'none') {
         $t .= $s['magnet_count'] . ' foot magnet holes, 6 × 2 mm (' . ($s['magnets'] === 'four' ? '4 per unit' : 'bin corners only') . ').';
     }
@@ -982,6 +1326,7 @@ function cad_bin_params(array $s): array {
         'grid_x', 'grid_y', 'height_mode', 'height_u', 'height_mm', 'lip', 'wall', 'floor', 'divider',
         'layout', 'cols', 'rows', 'vdivs', 'hdivs', 'diag', 'divider_height', 'fillet', 'corner_r',
         'label_tab', 'scoop', 'magnets', 'count',
+        'overhang_enabled', 'overhang_front', 'overhang_back', 'overhang_left', 'overhang_right',
     ]));
 }
 
@@ -1336,6 +1681,19 @@ function cad_bin_page(array $user): void {
     $h .= cad_3mf_gridfinity_brim_field($in);
     $h .= '</div></section>';
 
+    $ovOn = !empty($spec['overhang_enabled']);
+    $h .= '<details class="panel bin-overhang" id="bin-overhang"' . ($ovOn ? ' open' : '') . '><summary style="cursor:pointer"><strong>Overhang</strong> <span class="small muted">(optional, off by default)</span></summary>';
+    $h .= '<p class="small muted">Extend the floor, walls and stacking lip on any side to fill the margin outside a baseplate. The Gridfinity feet stay standard. The underside slopes outward above the feet so it prints without supports.</p>';
+    $h .= '<label class="check"><input type="hidden" name="overhang_enabled" value="0"><input type="checkbox" name="overhang_enabled" id="bin-overhang-enabled" value="1"' . $chk($ovOn) . '> Enable overhang</label>';
+    $h .= '<div id="bin-overhang-fields" style="margin-top:12px' . ($ovOn ? '' : ';display:none') . '"><div class="bracket-fields">';
+    foreach (['front' => 'Front', 'back' => 'Back', 'left' => 'Left', 'right' => 'Right'] as $side => $lab) {
+        $h .= '<label>' . $lab . ' overhang (mm)<input type="number" step="any" min="0" max="30" name="overhang_' . $side . '" value="' . cad_h(cad_bin_fmt((float)($spec['overhang_' . $side] ?? 0.0))) . '"' . ($ovOn ? '' : ' disabled') . '></label>';
+    }
+    $h .= '</div><p class="small muted">0 to 30 mm per side; 0 = no overhang. Each side can be different, for example a corner bin with front 16 mm and left 10 mm. Left and right are as seen with the front at the bottom of the top view.</p></div>';
+    $h .= '<p class="small muted">Reference: the Milwaukee PACKOUT 4-drawer has a grid margin of about 18 mm at the front and back and about 11.75 mm on each side, so practical overhangs there are about 16 mm front/back and 10 mm left/right. Place an overhang bin at an edge or corner, facing the margin.</p>';
+    $h .= '<p class="small muted">This bin stacks into a standard Gridfinity bin below it. The top stacking lip follows the extended body, so a bin placed on top of this one will have extra room on the extended sides.</p>';
+    $h .= '</details>';
+
     $h .= '<section class="panel"><h2>4. Generate</h2>';
     $h .= '<div class="actions preview-actions"><button class="btn secondary" type="submit" name="action" value="render">Preview</button></div>';
     $h .= '<p class="small muted">Preview builds the bin from the options above and shows an isometric picture in the preview panel. Nothing is downloaded.</p>';
@@ -1392,6 +1750,12 @@ function cad_bin_spec_rows(array $r): array {
         ['Vertical corner radius', $s['corner_r'] > 0 ? cad_bin_fmt((float)$s['corner_r'], 1) . ' mm' : 'off'],
         ['Approx. capacity', cad_bin_fmt($vol, $vol < 10.0 ? 1 : 0) . ' ml'],
     ];
+    if (!empty($s['overhang'])) {
+        $o = $s['overhang'];
+        $rows[] = ['Overhang', ucfirst(cad_bin_overhang_label($o))];
+        $rows[] = ['Upper size with overhang', cad_bin_fmt($s['W'] + $o['left'] + $o['right'], 1) . ' × ' . cad_bin_fmt($s['D'] + $o['front'] + $o['back'], 1) . ' mm'];
+        $rows[] = ['Overhang underside', 'Slopes from 4.75 mm to ' . cad_bin_fmt((float)$s['overhang_end'], 1) . ' mm above the bottom'];
+    }
     $sizes = $s['sizes'] ?? [];
     $limit = 12;
     foreach (array_slice($sizes, 0, $limit) as $i => $z) {
@@ -1408,7 +1772,7 @@ function cad_bin_spec_rows(array $r): array {
 
 function cad_bin_preview_payload(array $r): array {
     $s = $r['spec'];
-    $keep = ['grid_x', 'grid_y', 'W', 'D', 'H', 'top', 'lip', 'lip_h', 'wall', 'floor', 'floor_z', 'inner_h', 'divider', 'div_top', 'divider_height', 'fillet', 'corner_r', 'compartments', 'bands', 'count', 'sizes', 'volume_ml', 'inner', 'layout', 'magnet_count', 'magnets', 'label_tab', 'scoop', 'height_u', 'min_width'];
+    $keep = ['grid_x', 'grid_y', 'W', 'D', 'H', 'top', 'lip', 'lip_h', 'wall', 'floor', 'floor_z', 'inner_h', 'divider', 'div_top', 'divider_height', 'fillet', 'corner_r', 'compartments', 'bands', 'count', 'sizes', 'volume_ml', 'inner', 'layout', 'magnet_count', 'magnets', 'label_tab', 'scoop', 'height_u', 'min_width', 'overhang', 'overhang_end', 'overhang_inner_end', 'overhang_straight'];
     return ['ok' => $r['ok'], 'errors' => $r['errors'], 'warnings' => $r['warnings'], 'spec' => array_intersect_key($s, array_flip($keep)), 'layout_label' => cad_bin_layout_label($s), 'spec_rows' => cad_bin_spec_rows($r), 'autoname' => cad_autoname_payload(cad_bin_autoname($s))];
 }
 
@@ -1427,16 +1791,22 @@ function cad_bin_page_js(): string {
     var svg = document.getElementById('bin-svg');
     if (!svg || !s) return;
     var W = s.W, D = s.D;
-    var k = Math.min(300 / W, 300 / D);
+    var ov = s.overhang || { front: 0, back: 0, left: 0, right: 0 };
+    var OW = W + ov.left + ov.right, OD = D + ov.front + ov.back;
+    var k = s.overhang ? Math.min(300 / OW, 300 / OD) : Math.min(300 / W, 300 / D);
     var pad = 16;
-    var topW = W * k + pad * 2;
+    var topW = (s.overhang ? OW : W) * k + pad * 2;
     var secW = 300;
     var width = topW + secW + 20;
-    var height = Math.max(D * k + pad * 2, 260);
-    function TX(x) { return pad + (x + W / 2) * k; }
-    function TY(y) { return pad + (D / 2 - y) * k; }
+    var height = Math.max((s.overhang ? OD : D) * k + pad * 2, 260);
+    function TX(x) { return pad + (x + W / 2 + ov.left) * k; }
+    function TY(y) { return pad + (D / 2 + ov.back - y) * k; }
     var out = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + width + ' ' + height + '" width="100%" style="max-width:' + width + 'px">';
-    out += '<rect x="' + TX(-W / 2) + '" y="' + TY(D / 2) + '" width="' + W * k + '" height="' + D * k + '" rx="' + 3.75 * k + '" fill="#d9dde3" stroke="#333"/>';
+    if (s.overhang) {
+      out += '<rect x="' + TX(-W / 2 - ov.left) + '" y="' + TY(D / 2 + ov.back) + '" width="' + OW * k + '" height="' + OD * k + '" rx="' + 3.75 * k + '" fill="#d9dde3" stroke="#333"/>';
+    } else {
+      out += '<rect x="' + TX(-W / 2) + '" y="' + TY(D / 2) + '" width="' + W * k + '" height="' + D * k + '" rx="' + 3.75 * k + '" fill="#d9dde3" stroke="#333"/>';
+    }
     var inner = s.inner;
     (s.compartments || []).forEach(function (c, i) {
       var pts = c.map(function (q) { return TX(q[0]) + ',' + TY(q[1]); }).join(' ');
@@ -1446,21 +1816,38 @@ function cad_bin_page_js(): string {
       var pts = b.poly.map(function (q) { return TX(q[0]) + ',' + TY(q[1]); }).join(' ');
       out += '<polygon points="' + pts + '" fill="#6b7280"/>';
     });
+    if (s.overhang) {
+      out += '<rect x="' + TX(-W / 2) + '" y="' + TY(D / 2) + '" width="' + W * k + '" height="' + D * k + '" rx="' + 3.75 * k + '" fill="none" stroke="#c2410c" stroke-width="1.2" stroke-dasharray="4 3"><title>Standard Gridfinity footprint</title></rect>';
+    }
     out += '<text x="' + (topW / 2) + '" y="' + (height - 2) + '" text-anchor="middle" font-size="11" fill="#444">Top view, front at bottom</text>';
     // side section
     var sx = topW + 20;
     var total = s.top;
-    var ks = Math.min(260 / W, 200 / Math.max(total, 10));
+    var ks = Math.min(260 / (s.overhang ? OW : W), 200 / Math.max(total, 10));
     var base = height - 36;
-    function SX(x) { return sx + 16 + (x + W / 2) * ks; }
+    function SX(x) { return sx + 16 + (x + W / 2 + ov.left) * ks; }
     function SZ(z) { return base - z * ks; }
-    out += '<polygon points="' + SX(-W / 2) + ',' + SZ(4.75) + ' ' + SX(W / 2) + ',' + SZ(4.75) + ' ' + SX(W / 2) + ',' + SZ(s.H) + ' ' + SX(-W / 2) + ',' + SZ(s.H) + '" fill="#d9dde3" stroke="#333"/>';
+    if (s.overhang) {
+      var oe = s.overhang_end;
+      out += '<polygon points="' + [[-W / 2, 4.75], [W / 2, 4.75], [W / 2 + ov.right, oe], [W / 2 + ov.right, s.H], [-W / 2 - ov.left, s.H], [-W / 2 - ov.left, oe]].map(function (q) { return SX(q[0]) + ',' + SZ(q[1]); }).join(' ') + '" fill="#d9dde3" stroke="#333"/>';
+    } else {
+      out += '<polygon points="' + SX(-W / 2) + ',' + SZ(4.75) + ' ' + SX(W / 2) + ',' + SZ(4.75) + ' ' + SX(W / 2) + ',' + SZ(s.H) + ' ' + SX(-W / 2) + ',' + SZ(s.H) + '" fill="#d9dde3" stroke="#333"/>';
+    }
     out += '<rect x="' + SX(-W / 2 + 3) + '" y="' + SZ(4.75) + '" width="' + (W - 6) * ks + '" height="' + 4.75 * ks + '" fill="#c3c9d2" stroke="#333"/>';
     var iw = s.wall;
-    out += '<rect x="' + SX(-W / 2 + iw) + '" y="' + SZ(s.top) + '" width="' + (W - 2 * iw) * ks + '" height="' + (s.top - s.floor_z) * ks + '" fill="#fff" stroke="#8aa"/>';
+    if (s.overhang) {
+      var maxOv = Math.max(ov.front, ov.back, ov.left, ov.right);
+      var f0 = Math.min(1, (s.floor_z - 4.75) / maxOv);
+      var endZ = s.overhang_inner_end;
+      var straightZ = s.overhang_straight;
+      var cavity = [[-W / 2 + iw - ov.left * f0, s.floor_z], [W / 2 - iw + ov.right * f0, s.floor_z], [W / 2 - iw + ov.right * f0, straightZ], [W / 2 - iw + ov.right, endZ], [W / 2 - iw + ov.right, s.top], [-W / 2 + iw - ov.left, s.top], [-W / 2 + iw - ov.left, endZ], [-W / 2 + iw - ov.left * f0, straightZ]];
+      out += '<polygon points="' + cavity.map(function (q) { return SX(q[0]) + ',' + SZ(q[1]); }).join(' ') + '" fill="#fff" stroke="#8aa"/>';
+    } else {
+      out += '<rect x="' + SX(-W / 2 + iw) + '" y="' + SZ(s.top) + '" width="' + (W - 2 * iw) * ks + '" height="' + (s.top - s.floor_z) * ks + '" fill="#fff" stroke="#8aa"/>';
+    }
     if (s.lip) {
-      out += '<rect x="' + SX(-W / 2) + '" y="' + SZ(s.top) + '" width="' + iw * ks + '" height="' + 4.4 * ks + '" fill="#b8c0cc" stroke="#333"/>';
-      out += '<rect x="' + SX(W / 2 - iw) + '" y="' + SZ(s.top) + '" width="' + iw * ks + '" height="' + 4.4 * ks + '" fill="#b8c0cc" stroke="#333"/>';
+      out += '<rect x="' + SX(-W / 2 - ov.left) + '" y="' + SZ(s.top) + '" width="' + iw * ks + '" height="' + 4.4 * ks + '" fill="#b8c0cc" stroke="#333"/>';
+      out += '<rect x="' + SX(W / 2 - iw + ov.right) + '" y="' + SZ(s.top) + '" width="' + iw * ks + '" height="' + 4.4 * ks + '" fill="#b8c0cc" stroke="#333"/>';
     }
     // dividers crossed by the section line y = 0, drawn as vertical bars if a vertical divider... show horizontal divider cut: draw bands that cross y=0
     (s.bands || []).forEach(function (b) {
@@ -1476,7 +1863,7 @@ function cad_bin_page_js(): string {
       if (b.kind === 'h') { xs = [Math.min.apply(null, poly.map(function (q) { return q[0]; })), Math.max.apply(null, poly.map(function (q) { return q[0]; }))]; }
       if (xs.length >= 2) {
         var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs);
-        if (b.kind === 'h') { x0 = -W / 2 + iw; x1 = W / 2 - iw; }
+        if (b.kind === 'h') { x0 = -W / 2 + iw - ov.left; x1 = W / 2 - iw + ov.right; }
         out += '<rect x="' + SX(x0) + '" y="' + SZ(s.div_top) + '" width="' + Math.max(1, (x1 - x0) * ks) + '" height="' + (s.div_top - s.floor_z) * ks + '" fill="#6b7280"/>';
       }
     });
@@ -1485,6 +1872,10 @@ function cad_bin_page_js(): string {
       var r = s.fillet;
       var fz = s.floor_z;
       var xl = -W / 2 + iw, xr = W / 2 - iw;
+      if (s.overhang) {
+        var ff = Math.min(1, (s.floor_z - 4.75) / Math.max(ov.front, ov.back, ov.left, ov.right));
+        xl -= ov.left * ff; xr += ov.right * ff;
+      }
       out += '<path d="M ' + SX(xl) + ' ' + SZ(fz + r) + ' Q ' + SX(xl) + ' ' + SZ(fz) + ' ' + SX(xl + r) + ' ' + SZ(fz) + '" fill="none" stroke="#c2410c" stroke-width="2"/>';
       out += '<path d="M ' + SX(xr) + ' ' + SZ(fz + r) + ' Q ' + SX(xr) + ' ' + SZ(fz) + ' ' + SX(xr - r) + ' ' + SZ(fz) + '" fill="none" stroke="#c2410c" stroke-width="2"/>';
     }
@@ -1565,6 +1956,18 @@ function cad_bin_page_js(): string {
     if (hint) hint.hidden = true;
     rendered = true;
   });
+  var ovToggle = document.getElementById('bin-overhang-enabled');
+  var ovFields = document.getElementById('bin-overhang-fields');
+  function syncOverhang() {
+    if (!ovToggle || !ovFields) return;
+    ovFields.style.display = ovToggle.checked ? '' : 'none';
+    Array.prototype.forEach.call(ovFields.querySelectorAll('input'), function (input) {
+      input.disabled = !ovToggle.checked;
+    });
+  }
+  if (ovToggle) ovToggle.addEventListener('change', syncOverhang);
+  syncOverhang();
+
   form.addEventListener('input', function () { markStale(); clearTimeout(timer); timer = setTimeout(refresh, 250); });
   form.addEventListener('change', function () { markStale(); clearTimeout(timer); timer = setTimeout(refresh, 100); });
   draw(state);

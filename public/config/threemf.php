@@ -319,6 +319,9 @@ function cad_3mf_apply_filament_profile(string $json, string $presetId): array {
         if (isset($doc['different_settings_to_system']) && is_array($doc['different_settings_to_system'])) {
             // Filament values now come from the PETG system profile.
             $doc['different_settings_to_system'][1] = '';
+            if (!empty($preset['filament_overrides']) && is_array($preset['filament_overrides'])) {
+                $doc['different_settings_to_system'][1] = implode(';', $preset['filament_overrides']);
+            }
         }
     }
     if ($changedPrint && isset($doc['different_settings_to_system'][0])) {

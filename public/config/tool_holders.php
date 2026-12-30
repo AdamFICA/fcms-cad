@@ -787,6 +787,7 @@ function cad_th_handle_post(array $user): string {
     $presets=cad_3mf_presets();
     $presetId=is_string($_POST['print_preset']??null)?$_POST['print_preset']:'x2d-08-asa-fast';
     if(!isset($presets[$presetId]))$presetId='x2d-08-asa-fast';
+    $presetId=cad_print_material_preset($_POST,$presetId);
     $base=cad_th_names($s)['slug'];
     $id='.tool-gen-'.bin2hex(random_bytes(5));
     $tmp=CAD_DESIGNS.'/'.$id;
@@ -820,7 +821,7 @@ function cad_th_handle_post(array $user): string {
         $dest=$tmp.'/'.$base.'.3mf';
         $built=cad_build_multiplate_3mf($id,[['rel'=>$id.'/'.$base.'.json','name'=>cad_th_names($s)['title'],'gridfinity_base'=>true]],$dest,['preset'=>$presetId,'brim'=>$brim]);
         if(!$built['ok']||!is_file($dest))return 'Could not build the .3mf: '.(string)($built['error']??'unknown error');
-        if($action==='3mf'){cad_job_deliver($dest,$base.'.3mf','model/3mf');return '';}
+        if($action==='3mf'){cad_job_deliver($dest,cad_print_material_filename($base,$presetId),'model/3mf');return '';}
 
         $names=cad_th_save_names($s,$_POST);
         if(!$names['ok'])return $names['error'];
@@ -864,6 +865,7 @@ function cad_th_handle_post(array $user): string {
         $meta['visibility']=$visibility;
         $meta['owner']=cad_owner_identity($user);
         cad_project_meta_write($slug,$meta);
+        cad_print_material_save($slug, $dir, $base, $presetId);
         cad_project_stamp_creator($slug,$user);
         cad_stamp_solidcraft_version($slug);
         if(function_exists('cad_thumb_auto')){cad_job_stage_safe('Rendering thumbnail',92);cad_thumb_auto($slug);}
@@ -910,6 +912,7 @@ function cad_th_page(array $user): void {
     $presets=cad_th_presets();
     $printPresets=cad_3mf_presets();
     $printId=is_string($in['print_preset']??null)&&isset($printPresets[$in['print_preset']])?$in['print_preset']:'x2d-08-asa-fast';
+    $printId = cad_print_material_preset($in, $printId);
     $h='<div class="bracket-page tool-holder-page"><h1>Tool Holder Generator</h1>'
       .'<p class="muted">Parametric Gridfinity holders for pliers and combination wrenches. Tools stand on edge and lean together, like books on a shelf. Load a preset, then edit the tools to match yours.</p>';
     if($error!=='')$h.='<p class="flash err">'.cad_h($error).'</p>';
@@ -974,6 +977,7 @@ main.wrap:has(.tool-holder-page){max-width:1400px}
     $h.=$check('alternate','Alternate direction (head to tail)');
     $h.=$check('sort','Sort tools from small to large');
     $h.=$check('stepped','Step fin heights to expose smaller tools');
+    $h.=cad_print_material_field($in,$printId);
     $h.=$select('print_preset','Print preset',array_map(static fn($p)=>(string)$p['label'],$printPresets),$printId);
     $h.=cad_3mf_gridfinity_brim_field($in);
     $h.='</div></section>';

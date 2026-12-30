@@ -666,6 +666,12 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     $body .= '<div class="print-toolbar">';
     if ($files) {
         $body .= '<button type="button" id="open-3mf-dialog">Generate .3MF</button>';
+        $reopenGen = cad_project_meta($slug)['generator'] ?? null;
+        if (is_array($reopenGen) && isset(cad_print_generator_routes()[(string)($reopenGen['name'] ?? '')])
+            && ($reopenGen['print_material'] ?? '') === 'petg') {
+            $reopenPath = cad_print_generator_routes()[(string)$reopenGen['name']];
+            $body .= ' <a class="btn secondary" href="' . cad_h(cad_url($reopenPath . '?from_project=' . rawurlencode($slug))) . '">Open in Generator</a>';
+        }
     } else {
         $body .= '<button type="button" disabled title="Add a CAD design first">Generate .3MF</button> <span class="muted">Add a CAD design first.</span>';
     }
@@ -1624,6 +1630,10 @@ if ($path === '/generator-job' && $method === 'GET') {
     exit;
 }
 
+if (in_array($path, cad_print_generator_routes(), true) && isset($_GET['from_project'])) {
+    cad_print_restore_project($path, $user);
+}
+
 if ($path === '/brackets') {
     cad_bracket_page($user);
     exit;
@@ -1785,6 +1795,17 @@ function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf)
             $default = $p;
         }
     }
+    $savedGenerator = cad_project_meta($slug)['generator'] ?? null;
+    $savedPetg = '';
+    if (is_array($savedGenerator) && ($savedGenerator['print_material'] ?? '') === 'petg'
+        && is_string($savedGenerator['print_preset'] ?? null)) {
+        foreach ($presets as $p) {
+            if ($p['id'] === $savedGenerator['print_preset']) {
+                $default = $p;
+                $savedPetg = $p['id'];
+            }
+        }
+    }
     $default = $default ?? $presets[0];
 
     $hasTiles = false;
@@ -1793,7 +1814,7 @@ function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf)
             $hasTiles = true;
         }
     }
-    $outName = $slug . '-x2d-asa.3mf';
+    $outName = $savedPetg !== '' ? $slug . '-x2d-petg.3mf' : $slug . '-x2d-asa.3mf';
     if ($prints) {
         $names = array_column($prints, 'name');
         if (!in_array($outName, $names, true)) {

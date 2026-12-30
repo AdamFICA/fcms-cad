@@ -1304,6 +1304,7 @@ function cad_bit_handle_post(array $user): string {
     if (!isset($presets[$presetId])) {
         $presetId = 'x2d-08-asa-fast';
     }
+    $presetId = cad_print_material_preset($_POST, $presetId);
     $base = cad_bit_basename($spec);
     $stage = cad_bit_stage($spec, $base);
     if (!$stage['ok']) {
@@ -1346,7 +1347,7 @@ function cad_bit_handle_post(array $user): string {
         }
         cad_job_stage_safe('Packing .3mf', 85, ['pack']);
         if ($action === '3mf') {
-            cad_job_deliver($dest, $base . '.3mf', 'model/3mf');
+            cad_job_deliver($dest, cad_print_material_filename($base, $presetId), 'model/3mf');
             cad_bit_unstage($id);
             exit;
         }
@@ -1417,6 +1418,7 @@ function cad_bit_handle_post(array $user): string {
         $meta['visibility'] = $visibility;
         $meta['owner'] = cad_owner_identity($user);
         cad_project_meta_write($slug, $meta);
+        cad_print_material_save($slug, $dir, $base, $presetId);
         cad_project_stamp_creator($slug, $user);
         cad_stamp_solidcraft_version($slug);
         $message = $naming['message'];
@@ -1473,6 +1475,7 @@ function cad_bit_page(array $user): void {
     }
     $printPresets = cad_3mf_presets();
     $printId = is_string($in['print_preset'] ?? null) && isset($printPresets[$in['print_preset']]) ? $in['print_preset'] : 'x2d-08-asa-fast';
+    $printId = cad_print_material_preset($in, $printId);
     $f = static fn(string $k, int $d = 2): string => cad_h(cad_bit_fmt((float)$spec[$k], $d));
     $presets = cad_bit_presets();
 
@@ -1536,6 +1539,7 @@ function cad_bit_page(array $user): void {
     $h .= '<label class="check"><input type="hidden" name="label" value="0"><input type="checkbox" name="label" value="1"' . ($spec['label'] ? ' checked' : '') . '> Debossed front label</label>';
     $h .= '<label>Label text<input type="text" name="label_text" maxlength="18" value="' . cad_h($spec['label_text']) . '"></label>';
     $h .= '<label>Label depth (mm)<input type="number" step="0.01" name="label_depth" data-field="label_depth" value="' . $f('label_depth') . '"></label>';
+    $h .= cad_print_material_field($in, $printId);
     $h .= '<label>Print preset<select name="print_preset">';
     foreach ($printPresets as $pid => $pp) {
         $h .= '<option value="' . cad_h($pid) . '"' . ($pid === $printId ? ' selected' : '') . '>' . cad_h((string)$pp['label']) . '</option>';

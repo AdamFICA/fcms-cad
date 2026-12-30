@@ -516,6 +516,7 @@ function cad_gbase_handle_post(array $user): string {
     if (!isset($presets[$presetId])) {
         $presetId = 'x2d-08-asa-fast';
     }
+    $presetId = cad_print_material_preset($_POST, $presetId);
     $base = cad_gbase_basename($spec);
     $stage = cad_gbase_stage($spec, $base);
     if (!$stage['ok']) {
@@ -617,7 +618,7 @@ function cad_gbase_handle_post(array $user): string {
         }
         cad_job_stage_safe('Packing .3mf', 85, ['pack']);
         if ($action === '3mf') {
-            cad_job_deliver($dest, $base . '.3mf', 'model/3mf');
+            cad_job_deliver($dest, cad_print_material_filename($base, $presetId), 'model/3mf');
             cad_gbase_unstage($id);
             exit;
         }
@@ -710,6 +711,7 @@ function cad_gbase_handle_post(array $user): string {
         $meta['visibility'] = $visibility;
         $meta['owner'] = cad_owner_identity($user);
         cad_project_meta_write($slug, $meta);
+        cad_print_material_save($slug, $pdir, $base, $presetId);
         cad_project_stamp_creator($slug, $user);
         cad_stamp_solidcraft_version($slug);
         if (function_exists('cad_thumb_auto')) {
@@ -766,6 +768,7 @@ function cad_gbase_page(array $user): void {
     }
     $printPresets = cad_3mf_presets();
     $printId = is_string($in['print_preset'] ?? null) && isset($printPresets[$in['print_preset']]) ? $in['print_preset'] : 'x2d-08-asa-fast';
+    $printId = cad_print_material_preset($in, $printId);
     $f = static fn(string $k, int $d = 2): string => cad_h(cad_gbase_fmt((float)$spec[$k], $d));
     $sel = static fn(string $a, string $b): string => $a === $b ? ' selected' : '';
     $chk = static fn(bool $b): string => $b ? ' checked' : '';
@@ -817,6 +820,7 @@ function cad_gbase_page(array $user): void {
     $h .= '<label class="check"><input type="hidden" name="shell" value="0"><input type="checkbox" name="shell" value="1"' . $chk($spec['shell']) . '> Hollow shell instead of a solid block (bin-like starting point)</label>';
     $h .= '<label>Shell wall thickness (mm)<input type="number" step="0.1" min="0.8" max="6" name="wall" value="' . $f('wall') . '"></label>';
     $h .= '<label>Shell floor thickness (mm)<input type="number" step="0.05" min="0.8" max="20" name="floor" value="' . $f('floor') . '"><span class="small muted">Above the feet.</span></label>';
+    $h .= cad_print_material_field($in, $printId);
     $h .= '<label>Print preset (.3MF)<select name="print_preset">';
     foreach ($printPresets as $pid => $pp) {
         $h .= '<option value="' . cad_h($pid) . '"' . ($pid === $printId ? ' selected' : '') . '>' . cad_h((string)$pp['label']) . '</option>';

@@ -97,6 +97,100 @@ function cad_3mf_presets(): array {
                 'outer_wall_speed' => ['120', '120', '120', '50', '50', '50'],
             ],
         ],
+        'x2d-08-petg-fast' => [
+            'label' => 'X2D 0.8mm PETG — Fast Tool Bin',
+            'process_inherits' => '0.32mm Balanced Quality @BBL X2D 0.8 nozzle',
+            'process_name' => '0.32mm Balanced Quality @BBL X2D 0.8 nozzle - CAD Repo PETG fast',
+            'summary' => '0.8 mm nozzle, 0.32 mm layers, PETG HF, 2 walls, 3 top / 3 bottom, 8% gyroid, chamber off, 2 mm outer brim.',
+            'template' => 'bambu-x2d-asa.3mf',
+            'settings' => ['layer_height' => '0.32', 'wall_loops' => '2', 'top_shell_layers' => '3', 'bottom_shell_layers' => '3', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '8%', 'brim_width' => '2'] + ['chamber_temperature' => '0'] + $common,
+            // Filament: Bambu system profile "Bambu PETG HF @BBL X2D 0.8 nozzle" (filament_id GFG02).
+            // Values below are that profile's resolved system values, except tool-bin temperatures and chamber (off).
+            'filament_profile' => 'Bambu PETG HF @BBL X2D 0.8 nozzle',
+            'filament_settings' => [
+                'filament_settings_id' => ['Bambu PETG HF @BBL X2D 0.8 nozzle'],
+                'filament_ids' => ['GFG02'],
+                'filament_type' => ['PETG'],
+                'filament_vendor' => ['Bambu Lab'],
+                'nozzle_temperature' => ['240'],
+                'nozzle_temperature_initial_layer' => ['245'],
+                'nozzle_temperature_range_low' => ['230'],
+                'nozzle_temperature_range_high' => ['270'],
+                'textured_plate_temp' => ['70'],
+                'textured_plate_temp_initial_layer' => ['70'],
+                'hot_plate_temp' => ['70'],
+                'hot_plate_temp_initial_layer' => ['70'],
+                'eng_plate_temp' => ['70'],
+                'eng_plate_temp_initial_layer' => ['70'],
+                'cool_plate_temp' => ['0'],
+                'cool_plate_temp_initial_layer' => ['0'],
+                'supertack_plate_temp' => ['60'],
+                'supertack_plate_temp_initial_layer' => ['60'],
+                'chamber_temperatures' => ['0'],
+                'temperature_vitrification' => ['55'],
+                'filament_flow_ratio' => ['0.95'],
+                'filament_density' => ['1.28'],
+                'filament_max_volumetric_speed' => ['21', '35', '35', '21', '21', '21'],
+                'filament_shrink' => ['100%'],
+                'fan_min_speed' => ['30'],
+                'fan_max_speed' => ['60'],
+                'fan_cooling_layer_time' => ['20'],
+                'overhang_fan_speed' => ['100'],
+                'overhang_fan_threshold' => ['10%'],
+                'first_x_layer_fan_speed' => ['40'],
+                'close_fan_the_first_x_layers' => ['3'],
+                'filament_tower_interface_print_temp' => ['245'],
+            ],
+            // Print speeds stay the same as the matching ASA preset.
+            'filament_overrides' => ['nozzle_temperature', 'nozzle_temperature_initial_layer'],
+        ],
+        'x2d-08-petg-heavy' => [
+            'label' => 'X2D 0.8mm PETG — Heavy Duty / Structural',
+            'process_inherits' => '0.32mm Balanced Quality @BBL X2D 0.8 nozzle',
+            'process_name' => '0.32mm Balanced Quality @BBL X2D 0.8 nozzle - CAD Repo PETG heavy',
+            'summary' => '0.8 mm nozzle, 0.32 mm layers, PETG HF, 3 walls, 4 top / 4 bottom, 15% gyroid, chamber off, 3 mm outer brim.',
+            'template' => 'bambu-x2d-asa.3mf',
+            'settings' => ['layer_height' => '0.32', 'wall_loops' => '3', 'top_shell_layers' => '4', 'bottom_shell_layers' => '4', 'sparse_infill_pattern' => 'gyroid', 'sparse_infill_density' => '15%', 'brim_width' => '3'] + ['chamber_temperature' => '0'] + $common,
+            // Filament: Bambu system profile "Bambu PETG HF @BBL X2D 0.8 nozzle" (filament_id GFG02).
+            // Values below are that profile's resolved system values, except tool-bin temperatures and chamber (off).
+            'filament_profile' => 'Bambu PETG HF @BBL X2D 0.8 nozzle',
+            'filament_settings' => [
+                'filament_settings_id' => ['Bambu PETG HF @BBL X2D 0.8 nozzle'],
+                'filament_ids' => ['GFG02'],
+                'filament_type' => ['PETG'],
+                'filament_vendor' => ['Bambu Lab'],
+                'nozzle_temperature' => ['240'],
+                'nozzle_temperature_initial_layer' => ['245'],
+                'nozzle_temperature_range_low' => ['230'],
+                'nozzle_temperature_range_high' => ['270'],
+                'textured_plate_temp' => ['70'],
+                'textured_plate_temp_initial_layer' => ['70'],
+                'hot_plate_temp' => ['70'],
+                'hot_plate_temp_initial_layer' => ['70'],
+                'eng_plate_temp' => ['70'],
+                'eng_plate_temp_initial_layer' => ['70'],
+                'cool_plate_temp' => ['0'],
+                'cool_plate_temp_initial_layer' => ['0'],
+                'supertack_plate_temp' => ['60'],
+                'supertack_plate_temp_initial_layer' => ['60'],
+                'chamber_temperatures' => ['0'],
+                'temperature_vitrification' => ['55'],
+                'filament_flow_ratio' => ['0.95'],
+                'filament_density' => ['1.28'],
+                'filament_max_volumetric_speed' => ['21', '35', '35', '21', '21', '21'],
+                'filament_shrink' => ['100%'],
+                'fan_min_speed' => ['30'],
+                'fan_max_speed' => ['60'],
+                'fan_cooling_layer_time' => ['20'],
+                'overhang_fan_speed' => ['100'],
+                'overhang_fan_threshold' => ['10%'],
+                'first_x_layer_fan_speed' => ['40'],
+                'close_fan_the_first_x_layers' => ['3'],
+                'filament_tower_interface_print_temp' => ['245'],
+            ],
+            // Print speeds stay the same as the matching ASA preset.
+            'filament_overrides' => ['nozzle_temperature', 'nozzle_temperature_initial_layer'],
+        ],
         'x2d-08-petg-light' => [
             'label' => 'X2D 0.8mm PETG — Light',
             'process_inherits' => '0.32mm Balanced Quality @BBL X2D 0.8 nozzle',
@@ -537,4 +631,158 @@ function cad_3mf_project_flip_z(string $slug): bool {
     }
     $generator = is_array($doc['generator'] ?? null) ? (string)($doc['generator']['name'] ?? '') : '';
     return $generator === 'bracket-generator';
+}
+
+/**
+ * Generator material choice. ASA (the default) leaves the chosen preset as it is;
+ * PETG maps the fast and heavy ASA presets to their PETG counterparts.
+ */
+function cad_print_petg_map(): array {
+    return [
+        'x2d-08-asa-fast' => 'x2d-08-petg-fast',
+        'x2d-08-asa-heavy' => 'x2d-08-petg-heavy',
+        // No separate PETG draft or detail presets: use the nearest strength.
+        'x2d-08-asa-draft' => 'x2d-08-petg-fast',
+        'x2d-04-asa-detail' => 'x2d-08-petg-heavy',
+    ];
+}
+
+function cad_print_preset_is_petg(string $presetId): bool {
+    $p = cad_3mf_presets()[$presetId] ?? [];
+    return ($p['filament_settings']['filament_type'][0] ?? '') === 'PETG';
+}
+
+/** Apply the generator's material choice to an already validated preset id. */
+function cad_print_material_preset(array $in, string $presetId): string {
+    if (($in['print_material'] ?? null) === 'petg') {
+        return cad_print_petg_map()[$presetId] ?? $presetId;
+    }
+    return $presetId;
+}
+
+function cad_print_material_field(array $in, string $printId): string {
+    $petg = ($in['print_material'] ?? null) === 'petg' || cad_print_preset_is_petg($printId);
+    $petgs = [];
+    foreach (cad_3mf_presets() as $id => $p) {
+        if (cad_print_preset_is_petg($id)) {
+            $petgs[] = $id;
+        }
+    }
+    $flags = JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP;
+    $map = json_encode(cad_print_petg_map(), $flags);
+    $list = json_encode($petgs, $flags);
+    $h = '<label>Material<select name="print_material" id="gen-print-material">'
+        . '<option value="asa"' . ($petg ? '' : ' selected') . '>ASA (default)</option>'
+        . '<option value="petg"' . ($petg ? ' selected' : '') . '>PETG (Bambu PETG HF)</option>'
+        . '</select></label>';
+    $h .= '<script>(function(){
+  function init(){
+    var m=document.getElementById("gen-print-material");
+    if(!m)return;
+    var f=m.closest("form");
+    var p=f?f.elements.namedItem("print_preset"):null;
+    if(!p)return;
+    var map=' . $map . ', petg=' . $list . ';
+    var toAsa={"x2d-08-petg-fast":"x2d-08-asa-fast","x2d-08-petg-heavy":"x2d-08-asa-heavy","x2d-08-petg-light":"x2d-08-asa-heavy","x2d-08-petg-airtight":"x2d-08-asa-heavy"};
+    m.addEventListener("change",function(){
+      if(m.value==="petg"&&Object.prototype.hasOwnProperty.call(map,p.value))p.value=map[p.value];
+      else if(m.value==="asa"&&Object.prototype.hasOwnProperty.call(toAsa,p.value))p.value=toAsa[p.value];
+    });
+    p.addEventListener("change",function(){
+      m.value=petg.indexOf(p.value)>=0?"petg":"asa";
+    });
+  }
+  if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init);else init();
+})();</script>';
+    return $h;
+}
+
+/** Whether this generator result should be recorded and named as PETG. */
+function cad_print_material_new_petg(string $presetId): bool {
+    if (!cad_print_preset_is_petg($presetId)) {
+        return false;
+    }
+    return in_array($presetId, ['x2d-08-petg-fast', 'x2d-08-petg-heavy'], true)
+        || ($_POST['print_material'] ?? null) === 'petg';
+}
+
+/** PETG print filename. ASA keeps the existing filename exactly. */
+function cad_print_material_filename(string $base, string $presetId): string {
+    if (cad_print_material_new_petg($presetId)) {
+        if (preg_match('/-asa$/i', $base)) {
+            return (string)preg_replace('/-asa$/i', '-petg', $base) . '.3mf';
+        }
+        return $base . '-petg.3mf';
+    }
+    return $base . '.3mf';
+}
+
+/** Record the actual print material on a newly saved generator project. */
+function cad_print_material_save(string $slug, string $dir, string $base, string $presetId): void {
+    if (!cad_print_material_new_petg($presetId)) {
+        return;
+    }
+    $meta = cad_project_meta($slug);
+    $meta['material'] = 'PETG';
+    $tags = is_array($meta['tags'] ?? null) ? $meta['tags'] : [];
+    $tags = in_array('asa', $tags, true)
+        ? array_map(static fn($t) => $t === 'asa' ? 'petg' : $t, $tags)
+        : array_merge($tags, ['petg']);
+    $meta['tags'] = array_values(array_unique($tags));
+    if (isset($meta['generator']) && is_array($meta['generator'])) {
+        $meta['generator']['print_material'] = 'petg';
+    }
+    $name = cad_print_material_filename($base, $presetId);
+    if ($name !== $base . '.3mf' && is_file($dir . '/print-files/' . $base . '.3mf')) {
+        if (!rename($dir . '/print-files/' . $base . '.3mf', $dir . '/print-files/' . $name)) {
+            throw new RuntimeException('Could not rename the saved PETG print file.');
+        }
+    }
+    cad_project_meta_write($slug, $meta);
+}
+
+function cad_print_generator_routes(): array {
+    return [
+        'gridfinity-bin' => '/bin',
+        'gridfinity-base' => '/gridfinity-base',
+        'bit-holder' => '/bit-holder',
+        'tool-holder' => '/tool-holder',
+        'bracket-generator' => '/brackets',
+    ];
+}
+
+/** Load a saved generator project's parameters for /generator?from_project=slug. */
+function cad_print_restore_project(string $path, array $user): void {
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET' || !isset($_GET['from_project'])) {
+        return;
+    }
+    $slug = $_GET['from_project'];
+    if (!is_string($slug) || !cad_can_view_project($slug, $user)) {
+        cad_access_not_found();
+    }
+    $meta = cad_project_meta($slug);
+    $g = $meta['generator'] ?? null;
+    $routes = cad_print_generator_routes();
+    if (!is_array($g) || ($routes[(string)($g['name'] ?? '')] ?? null) !== $path) {
+        cad_access_not_found();
+    }
+    $in = is_array($g['parameters'] ?? null) ? $g['parameters'] : [];
+    if (($g['name'] ?? '') === 'bracket-generator' && isset($g['preset'])) {
+        $in['preset'] = $g['preset'];
+    }
+    foreach ($in as $k => $v) {
+        if (is_bool($v)) {
+            $in[$k] = $v ? '1' : '0';
+        }
+    }
+    $fallback = $path === '/brackets' ? 'x2d-08-asa-heavy' : CAD_3MF_DEFAULT_PRESET;
+    $preset = is_string($g['print_preset'] ?? null) ? $g['print_preset'] : $fallback;
+    $in['print_preset'] = $preset;
+    $in['print_material'] = (($g['print_material'] ?? '') === 'petg' || cad_print_preset_is_petg($preset)) ? 'petg' : 'asa';
+    foreach (cad_3mf_project_file_settings($slug) as $cfg) {
+        if (is_array($cfg) && ($cfg['brim'] ?? false) === true) {
+            $in['print_brim'] = '1';
+        }
+    }
+    $_GET = $in;
 }

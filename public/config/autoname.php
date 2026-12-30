@@ -116,8 +116,28 @@ function cad_bin_autoname(array $s): array {
     if (($s['magnets'] ?? 'none') !== 'none') {
         $parts[] = (int)$s['magnet_count'] . ' magnet holes';
     }
+    $slug = cad_autoname_slugify('Gridfinity Bin ' . $grid . ' ' . $hu . 'U') . '-' . $laySlug;
+    if (!empty($s['overhang_enabled']) && !empty($s['overhang'])) {
+        $titleParts = [];
+        $slugParts = [];
+        foreach (['front' => 'f', 'back' => 'b', 'left' => 'l', 'right' => 'r'] as $side => $short) {
+            $value = (float)($s['overhang'][$side] ?? 0.0);
+            if ($value > 0) {
+                $compact = cad_bin_fmt($value);
+                $titleParts[] = $short . $compact;
+                // Project slugs cannot contain a dot; use p as the decimal separator.
+                $slugParts[] = $short . str_replace('.', 'p', $compact);
+            }
+        }
+        if ($titleParts) {
+            $suffix = '-oh-' . implode('-', $slugParts);
+            $title .= ' -oh-' . implode('-', $titleParts);
+            // Keep the overhang suffix even when the slug reaches the 63-character limit.
+            $slug = rtrim(substr($slug, 0, 63 - strlen($suffix)), '-_') . $suffix;
+        }
+    }
     return [
-        'slug' => cad_autoname_slugify('Gridfinity Bin ' . $grid . ' ' . $hu . 'U') . '-' . $laySlug,
+        'slug' => $slug,
         'title' => $title,
         'message' => mb_substr('Generate Gridfinity bin: ' . implode(', ', $parts), 0, 200),
     ];

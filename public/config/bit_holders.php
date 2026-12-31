@@ -1312,31 +1312,34 @@ function cad_bit_bom(array $s): array {
     $bom = [[
         'qty' => (int)$s['strip_count'],
         'name' => 'Low-carbon steel flat bar, ' . cad_bit_fmt($s['strip_t']) . ' mm × ' . cad_bit_fmt($s['strip_w']) . ' mm (1/16 in × 1/2 in), cut to ' . cad_bit_fmt($s['strip_len'], 1) . ' mm',
-        'spec' => '1018 low-carbon (mild) steel, ASTM A108. Not 300-series stainless: the strip must be magnetic. McMaster-Carr 7702N126 is 1/16 in × 1/2 in × 6 ft.',
+        'spec' => '1018 low-carbon (mild) steel, ASTM A108. Use magnetic steel only: aluminum, brass and 300-series stainless will not hold the bits. McMaster-Carr 7702N126 is 1/16 in × 1/2 in × 6 ft.',
         'usage' => 'One strip per row, slid in from the left side slot so every bit tip seats on the steel',
         'links' => [
             ['label' => 'McMaster-Carr', 'url' => 'https://www.mcmaster.com/7702N126/'],
-            ['label' => 'Amazon', 'url' => 'https://www.amazon.com/s?k=1%2F2+x+1%2F16+steel+flat+bar+1018'],
         ],
     ]];
     $magName = abs($s['magnet_d'] - 6.35) < 0.05 && abs($s['magnet_t'] - 3.175) < 0.05
         ? 'N52 neodymium disc magnet, 1/4 in OD × 1/8 in thick (6.35 × 3.175 mm), nickel plated'
         : 'N52 neodymium disc magnet, Ø' . cad_bit_fmt($s['magnet_d']) . ' × ' . cad_bit_fmt($s['magnet_t']) . ' mm';
     $mc = 'https://www.mcmaster.com/5862K103/';
+    $magSpec = 'Magnetized through thickness. McMaster-Carr 5862K103 is the 1/4 in × 1/8 in N52 disc (max pull 2.8 lbf).';
+    $magAmazon = 'https://www.amazon.com/s?k=1%2F4+x+1%2F8+N52+neodymium+disc+magnets';
     if (abs($s['magnet_d'] - 9.525) < 0.05 && abs($s['magnet_t'] - 3.175) < 0.05) {
         $magName = 'N52 neodymium disc magnet, 3/8 in OD × 1/8 in thick (9.525 × 3.175 mm), nickel plated';
         $mc = 'https://www.mcmaster.com/5862K104/';
+        $magSpec = 'Magnetized through thickness. McMaster-Carr 5862K104 is the 3/8 in × 1/8 in N52 disc (max pull 5 lbf).';
+        $magAmazon = 'https://www.amazon.com/s?k=3%2F8+x+1%2F8+N52+neodymium+disc+magnets';
     }
     $bom[] = [
         'qty' => (int)$s['magnet_count'],
         'name' => $magName,
-        'spec' => 'Magnetized through thickness. McMaster-Carr 5862K103 is the 1/4 in × 1/8 in N52 disc (max pull 2.8 lbf).',
+        'spec' => $magSpec,
         'usage' => ($s['magnets_per_row_max'] ?? 0) <= 1
             ? 'One magnet per strip, centered behind the strip'
             : ((($s['magnets_per_row_min'] ?? 0) === ($s['magnets_per_row_max'] ?? 0) ? (int)$s['magnets_per_row_max'] : ((int)$s['magnets_per_row_min'] . '–' . (int)$s['magnets_per_row_max'])) . ' magnets per strip, centered in equal segments and snapped to interior bits behind the strip'),
         'links' => [
             ['label' => 'McMaster-Carr', 'url' => $mc],
-            ['label' => 'Amazon', 'url' => 'https://www.amazon.com/s?k=1%2F4+x+1%2F8+N52+neodymium+disc+magnets'],
+            ['label' => 'Amazon', 'url' => $magAmazon],
         ],
     ];
     return $bom;

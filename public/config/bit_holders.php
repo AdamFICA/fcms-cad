@@ -661,6 +661,62 @@ function cad_bit_resolve(array $in): array {
             $prof = $clipped;
         }
     }
+    // The sawtooth valley in front of every row behind the first follows the
+    // bit-axis direction and cuts off that row's front lip. The pocket is cut
+    // perpendicular to the seat, so the missing lip leaves only the lower part
+    // of the front wall. Raise a lip in front of every row, including the first,
+    // up to the seat plane at the front of the hex, plus a short flat so the
+    // lip has thickness. The pocket mouth stays on the seat, so the set pocket
+    // depth is the usable full-size hex depth on every row.
+    if ($th > deg2rad(1) && $prof && count($rowS) >= 1) {
+        $lipExtra = 1.6;
+        $seatPt = function (float $sr, float $zcRow, float $a) use ($s, $c, $sn): array {
+            return [$s['yf'] + $a * $c, $zcRow - ($a - $sr) * $sn];
+        };
+        $rebuilt = [];
+        $frontLip0 = $seatPt($rowS[0], $zc[0], $rowS[0] - $R - $lipExtra);
+        if ($frontLip0[0] < $s['yf'] + 0.2) {
+            $frontLip0 = [$s['yf'], $frontLip0[1]];
+        }
+        $rebuilt[] = [$s['yf'], $frontLip0[1]];
+        if ($frontLip0[0] > $s['yf'] + 0.05) {
+            $rebuilt[] = $frontLip0;
+        }
+        $rebuilt[] = $seatPt($rowS[0], $zc[0], $rowS[0] - $R);
+        $rebuilt[] = $seatPt($rowS[0], $zc[0], $rowS[0]);
+        $lastIdx = count($rowS) - 1;
+        for ($j = 1; $j <= $lastIdx; $j++) {
+            $rebuilt[] = $seatPt($rowS[$j - 1], $zc[$j - 1], $rowS[$j - 1] + $R);
+            $ext = $seatPt($rowS[$j], $zc[$j], $rowS[$j] - $R - $lipExtra);
+            $prevBack = $rebuilt[count($rebuilt) - 1];
+            if ($ext[0] > $prevBack[0] + 0.05) {
+                $rebuilt[] = $ext;
+            }
+            $rebuilt[] = $seatPt($rowS[$j], $zc[$j], $rowS[$j] - $R);
+            $rebuilt[] = $seatPt($rowS[$j], $zc[$j], $rowS[$j]);
+        }
+        $lastCenterY = $s['yf'] + $rowS[$lastIdx] * $c;
+        $tail = [];
+        $seen = false;
+        foreach ($prof as $pt) {
+            if (!$seen) {
+                if (abs($pt[0] - $lastCenterY) < 0.05) {
+                    $seen = true;
+                }
+                continue;
+            }
+            $tail[] = $pt;
+        }
+        if (!$tail) {
+            $tail[] = $seatPt($rowS[$lastIdx], $zc[$lastIdx], $rowS[$lastIdx] + $R);
+            $tail[] = [$s['yb'], $tail[0][1]];
+        }
+        foreach ($tail as $pt) {
+            $rebuilt[] = $pt;
+        }
+        $prof = $rebuilt;
+    }
+
     $s['prof'] = $prof;
     $s['zf'] = $prof ? $prof[0][1] : $foot + 10;
     $s['zb'] = $prof ? $prof[count($prof) - 1][1] : $foot + 10;
@@ -1508,7 +1564,7 @@ function cad_bit_page(array $user): void {
     $h .= '<label>Bit length (mm)<input type="number" step="0.5" name="bit_length" data-field="bit_length" value="' . $f('bit_length') . '"></label>';
     $h .= '<label>Hex across flats, nominal (mm)<input type="number" step="0.01" name="hex_af" data-field="hex_af" value="' . $f('hex_af') . '"><span class="small muted">1/4 in hex is 6.35 mm.</span></label>';
     $h .= '<label>Fit clearance (mm)<input type="number" step="0.05" name="fit_clearance" data-field="fit_clearance" value="' . $f('fit_clearance') . '"><span class="small muted">Added across flats. Default 0.40 mm for a snug 0.8 mm ASA fit.</span></label>';
-    $h .= '<label>Pocket depth (mm)<input type="number" step="0.5" name="pocket_depth" data-field="pocket_depth" value="' . $f('pocket_depth') . '"><span class="small muted">How far the bit shank enters. Default 12 mm.</span></label>';
+    $h .= '<label>Pocket depth (mm)<input type="number" step="0.5" name="pocket_depth" data-field="pocket_depth" value="' . $f('pocket_depth') . '"><span class="small muted">Usable full-size hex depth along the bit, on every row. Default 12 mm.</span></label>';
     $h .= '</div></section>';
 
     $h .= '<section class="panel"><h2>3. Layout</h2><div class="bracket-fields">';

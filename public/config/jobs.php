@@ -374,11 +374,11 @@ function cad_job_handle_generator_post(string $generator, array $user): ?string 
     if ($action === 'save' && cad_requested_visibility($_POST) === null) {
         return 'Visibility must be public or private.';
     }
+    cad_session_release();
     $resolve = $generator === 'gridfinity-base' ? cad_gbase_resolve($_POST) : ($generator === 'tool-outline' ? cad_to_resolve($_POST) : ($generator === 'tool-holder' ? cad_th_resolve($_POST) : ($generator === 'bin' ? cad_bin_resolve($_POST) : ($generator === 'bit-holder' ? cad_bit_resolve($_POST) : cad_bracket_resolve($_POST)))));
     if (!$resolve['ok']) {
         return implode(' ', $resolve['errors']);
     }
-    cad_session_release();
     $res = cad_job_start($generator, $user, $_POST);
     $wantsJson = str_contains((string)($_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json')
         || strtolower((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) === 'fetch';

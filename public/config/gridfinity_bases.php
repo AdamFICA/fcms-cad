@@ -740,10 +740,12 @@ function cad_gbase_page(array $user): void {
     if ($method === 'POST' && in_array((string)($_POST['action'] ?? ''), ['preview', 'autoname'], true)) {
         header('Content-Type: application/json');
         if (!cad_csrf_ok()) {
+            cad_session_release();
             http_response_code(400);
             echo json_encode(['ok' => false, 'errors' => ['The form expired. Reload the page and try again.']]);
             exit;
         }
+        cad_session_release();
         $pr = cad_gbase_resolve($_POST);
         if ((string)$_POST['action'] === 'autoname') {
             $auto = cad_gbase_autoname($pr['spec']);

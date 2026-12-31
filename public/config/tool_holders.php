@@ -888,10 +888,12 @@ function cad_th_page(array $user): void {
     if($action==='preview'||$action==='autoname'){
         header('Content-Type: application/json');
         if(!cad_csrf_ok()){
+            cad_session_release();
             http_response_code(400);
             echo json_encode(['ok'=>false,'errors'=>['The form expired. Reload the page and try again.']]);
             exit;
         }
+        cad_session_release();
         $r=cad_th_resolve($_POST);
         if($action==='autoname'){
             $auto=cad_th_names($r['spec']);

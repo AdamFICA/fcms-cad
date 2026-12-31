@@ -1974,20 +1974,24 @@ function cad_bin_page(array $user): void {
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && (string)($_POST['action'] ?? '') === 'autoname') {
         header('Content-Type: application/json');
         if (!cad_csrf_ok()) {
+            cad_session_release();
             http_response_code(400);
             echo json_encode(['ok' => false]);
             exit;
         }
+        cad_session_release();
         echo json_encode(['ok' => true, 'autoname' => cad_autoname_payload(cad_bin_autoname(cad_bin_resolve($_POST)['spec']))], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         exit;
     }
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && (string)($_POST['action'] ?? '') === 'preview') {
         header('Content-Type: application/json');
         if (!cad_csrf_ok()) {
+            cad_session_release();
             http_response_code(400);
             echo json_encode(['ok' => false, 'errors' => ['The form expired. Reload the page and try again.']]);
             exit;
         }
+        cad_session_release();
         $pr = cad_bin_resolve($_POST);
         echo json_encode(cad_bin_preview_payload($pr), JSON_UNESCAPED_SLASHES);
         exit;

@@ -1000,10 +1000,12 @@ function cad_bracket_page(array $user): void {
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && (string)($_POST['action'] ?? '') === 'autoname') {
         header('Content-Type: application/json');
         if (!cad_csrf_ok()) {
+            cad_session_release();
             http_response_code(400);
             echo json_encode(['ok' => false]);
             exit;
         }
+        cad_session_release();
         echo json_encode(['ok' => true, 'autoname' => cad_autoname_payload(cad_bracket_autoname(cad_bracket_resolve($_POST)['spec']))], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         exit;
     }

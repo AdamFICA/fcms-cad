@@ -186,34 +186,51 @@ function cad_to_point_in(array $poly, float $x, float $y): bool {
  * Returns ['poly' => [...], 'res' => float] or null.
  */
 
-/** Separable square morphology on a byte mask string. */
+/** Separable square morphology on a byte mask string, O(w*h) via sliding window. */
 function cad_to_mask_morph(string $mask, int $w, int $h, int $r, bool $dilate): string {
     if ($r < 1) return $mask;
+    $win = 2 * $r + 1;
     $tmp = str_repeat("\0", $w * $h);
     for ($y = 0; $y < $h; $y++) {
         $row = $y * $w;
+        $cnt = 0;
+        $hi0 = min($w - 1, $r);
+        for ($xx = 0; $xx <= $hi0; $xx++) {
+            if ($mask[$row + $xx] === "\1") $cnt++;
+        }
         for ($x = 0; $x < $w; $x++) {
-            $v = $dilate ? "\0" : "\1";
-            for ($k = -$r; $k <= $r; $k++) {
-                $xx = $x + $k;
-                $m = ($xx < 0 || $xx >= $w) ? "\0" : $mask[$row + $xx];
-                if ($dilate) { if ($m === "\1") { $v = "\1"; break; } }
-                else { if ($m !== "\1") { $v = "\0"; break; } }
+            if ($x > 0) {
+                $rem = $x - $r - 1;
+                if ($rem >= 0 && $mask[$row + $rem] === "\1") $cnt--;
+                $add = $x + $r;
+                if ($add < $w && $mask[$row + $add] === "\1") $cnt++;
             }
-            $tmp[$row + $x] = $v;
+            if ($dilate) {
+                if ($cnt > 0) $tmp[$row + $x] = "\1";
+            } else {
+                if ($cnt === $win) $tmp[$row + $x] = "\1";
+            }
         }
     }
     $out = str_repeat("\0", $w * $h);
-    for ($y = 0; $y < $h; $y++) {
-        for ($x = 0; $x < $w; $x++) {
-            $v = $dilate ? "\0" : "\1";
-            for ($k = -$r; $k <= $r; $k++) {
-                $yy = $y + $k;
-                $m = ($yy < 0 || $yy >= $h) ? "\0" : $tmp[$yy * $w + $x];
-                if ($dilate) { if ($m === "\1") { $v = "\1"; break; } }
-                else { if ($m !== "\1") { $v = "\0"; break; } }
+    for ($x = 0; $x < $w; $x++) {
+        $cnt = 0;
+        $hi0 = min($h - 1, $r);
+        for ($yy = 0; $yy <= $hi0; $yy++) {
+            if ($tmp[$yy * $w + $x] === "\1") $cnt++;
+        }
+        for ($y = 0; $y < $h; $y++) {
+            if ($y > 0) {
+                $rem = $y - $r - 1;
+                if ($rem >= 0 && $tmp[$rem * $w + $x] === "\1") $cnt--;
+                $add = $y + $r;
+                if ($add < $h && $tmp[$add * $w + $x] === "\1") $cnt++;
             }
-            $out[$y * $w + $x] = $v;
+            if ($dilate) {
+                if ($cnt > 0) $out[$y * $w + $x] = "\1";
+            } else {
+                if ($cnt === $win) $out[$y * $w + $x] = "\1";
+            }
         }
     }
     return $out;
@@ -1092,14 +1109,17 @@ function cad_to_page(array $user): void {
     if ($action === 'preview' || $action === 'autoname') {
         header('Content-Type: application/json');
         if (!cad_csrf_ok()) {
+            cad_session_release();
             http_response_code(400);
             echo json_encode(['ok' => false, 'errors' => ['The form expired. Reload the page and try again.']]);
             exit;
         }
+        cad_session_release();
         $r = cad_to_resolve($_POST);
+        $auto = cad_to_names($r['spec']);
+        $autoPayload = function_exists('cad_autoname_payload') ? cad_autoname_payload($auto) : $auto;
         if ($action === 'autoname') {
-            $auto = cad_to_names($r['spec']);
-            echo json_encode(['autoname' => function_exists('cad_autoname_payload') ? cad_autoname_payload($auto) : $auto], JSON_UNESCAPED_SLASHES);
+            echo json_encode(['autoname' => $autoPayload], JSON_UNESCAPED_SLASHES);
         } else {
             $s = $r['spec'];
             $rows = '';
@@ -1109,6 +1129,7 @@ function cad_to_page(array $user): void {
                 'svg' => cad_to_svg($s), 'rows' => $rows,
                 'grid_x' => $s['grid_x'], 'grid_y' => $s['grid_y'], 'rotation_used' => $s['rotation_used'],
                 'pocket' => $s['pocket'], 'outline_placed' => $s['outline_placed'],
+                'autoname' => $autoPayload,
             ], JSON_UNESCAPED_SLASHES);
         }
         exit;

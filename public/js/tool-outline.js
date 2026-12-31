@@ -695,13 +695,40 @@
     detailField.value = detailEl.value;
   }
   var refreshTimer = null;
+  var previewAbort = null;
+  var previewSeq = 0;
+  var lastPreviewHash = '';
+  var previewRecent = [];
+  function formParamHash(fd) {
+    var parts = [];
+    fd.forEach(function (v, k) {
+      if (k === 'csrf' || k === 'image' || k === 'project_slug' || k === 'commit_message' || k === 'action') return;
+      if (typeof v === 'string') parts.push(k + '=' + v);
+    });
+    parts.sort();
+    return parts.join('&');
+  }
+  function previewRateOk() {
+    var now = Date.now();
+    previewRecent = previewRecent.filter(function (t) { return now - t < 60000; });
+    if (previewRecent.length >= 20) return false;
+    previewRecent.push(now);
+    return true;
+  }
+  function applyAutoname(an) {
+    if (!an) return;
+    var nameEl = form.querySelector('[name="project_slug"]'), msgEl = form.querySelector('[name="commit_message"]');
+    if (!nameEl || !msgEl) return;
+    if (nameEl.getAttribute('data-auto') === '1' && an.slug) nameEl.value = an.slug;
+    if (msgEl.getAttribute('data-auto') === '1' && an.message) msgEl.value = an.message;
+  }
   function changed(serverToo) {
     pocketPreview();
     drawEdit();
     syncFields();
     if (serverToo !== false) {
       clearTimeout(refreshTimer);
-      refreshTimer = setTimeout(serverPreview, 250);
+      refreshTimer = setTimeout(serverPreview, 500);
     }
     if (outline.length) {
       var bb = bbox(outline);
@@ -716,35 +743,35 @@
 
   function serverPreview() {
     if (outline.length < 3) return;
+    var modeEl = $('to-layout-mode');
+    if (modeEl && modeEl.value === 'multi') return;
     var fd = new FormData(form);
     fd.set('action', 'preview');
-    fetch(form.getAttribute('action') || window.location.pathname, { method: 'POST', body: fd, credentials: 'same-origin' })
+    var hash = formParamHash(fd);
+    if (hash === lastPreviewHash) return;
+    if (!previewRateOk()) return;
+    lastPreviewHash = hash;
+    if (previewAbort) { try { previewAbort.abort(); } catch (e) {} }
+    var ac = typeof AbortController === 'function' ? new AbortController() : null;
+    previewAbort = ac;
+    var mine = ++previewSeq;
+    var opts = { method: 'POST', body: fd, credentials: 'same-origin' };
+    if (ac) opts.signal = ac.signal;
+    fetch(form.getAttribute('action') || window.location.pathname, opts)
       .then(function (r) { return r.json(); })
       .then(function (o) {
+        if (mine !== previewSeq) return;
+        previewAbort = null;
         if (o.svg) $('to-svg').innerHTML = o.svg;
         if (o.rows) $('to-spec').innerHTML = o.rows;
         var notes = '';
         (o.errors || []).forEach(function (e) { notes += '<p class="flash err">' + esc(e) + '</p>'; });
         (o.warnings || []).forEach(function (e) { notes += '<p class="flash warn">' + esc(e) + '</p>'; });
         $('to-live-notes').innerHTML = notes;
-        form.dispatchEvent(new Event('change', { bubbles: false }));
-        autoname();
-      }).catch(function () {});
+        if (o.autoname) applyAutoname(o.autoname);
+      }).catch(function () { if (mine === previewSeq) previewAbort = null; });
   }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
-  function autoname() {
-    var row = document.querySelector('.autoname-row');
-    if (!row) return;
-    var nameEl = form.querySelector('[name="project_slug"]'), msgEl = form.querySelector('[name="commit_message"]');
-    if (!nameEl || !msgEl) return;
-    var fd = new FormData(form); fd.set('action', 'autoname');
-    fetch(form.getAttribute('action') || window.location.pathname, { method: 'POST', body: fd, credentials: 'same-origin' })
-      .then(function (r) { return r.json(); }).then(function (o) {
-        if (!o.autoname) return;
-        if (nameEl.getAttribute('data-auto') === '1') nameEl.value = o.autoname.slug;
-        if (msgEl.getAttribute('data-auto') === '1') msgEl.value = o.autoname.message;
-      }).catch(function () {});
-  }
 
   function storeImage() {
     if (!rect) return;

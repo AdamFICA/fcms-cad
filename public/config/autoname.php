@@ -324,23 +324,57 @@ function cad_autoname_js(): string {
   });
 
   var timer = null;
+  var inflight = null;
+  var lastHash = '';
+  var recent = [];
+  function paramHash(fd) {
+    var parts = [];
+    fd.forEach(function (v, k) {
+      if (k === 'csrf' || k === 'image' || k === 'project_slug' || k === 'commit_message' || k === 'action') return;
+      if (typeof v === 'string') parts.push(k + '=' + v);
+    });
+    parts.sort();
+    return parts.join('&');
+  }
+  function rateOk() {
+    var now = Date.now();
+    recent = recent.filter(function (t) { return now - t < 60000; });
+    if (recent.length >= 20) return false;
+    recent.push(now);
+    return true;
+  }
   function refresh() {
     var fd = new FormData(form);
     fd.set('action', 'autoname');
+    var hash = paramHash(fd);
+    if (hash === lastHash) return;
+    if (!rateOk()) return;
+    lastHash = hash;
+    if (inflight) { try { inflight.abort(); } catch (e) {} }
+    var ac = typeof AbortController === 'function' ? new AbortController() : null;
+    inflight = ac;
     var mine = ++seq;
     var url = form.getAttribute('action') || window.location.pathname;
-    fetch(url, { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'Accept': 'application/json', 'X-Requested-With': 'fetch' } })
+    var opts = { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'Accept': 'application/json', 'X-Requested-With': 'fetch' } };
+    if (ac) opts.signal = ac.signal;
+    fetch(url, opts)
       .then(function (res) { return res.json(); })
       .then(function (out) {
-        if (mine !== seq || !out || !out.autoname) return;
+        if (mine !== seq) return;
+        inflight = null;
+        if (!out || !out.autoname) return;
         apply(out.autoname);
       })
-      .catch(function () {});
+      .catch(function () { if (mine === seq) inflight = null; });
   }
   function schedule(e) {
-    if (e && e.target && (e.target === nameEl || e.target === msgEl)) return;
+    if (e && e.isTrusted === false) return;
+    if (e && e.target) {
+      if (e.target === nameEl || e.target === msgEl) return;
+      if (!e.target.name && !(e.target.closest && e.target.closest('[data-preset]'))) return;
+    }
     clearTimeout(timer);
-    timer = setTimeout(refresh, 300);
+    timer = setTimeout(refresh, 500);
   }
   form.addEventListener('input', schedule);
   form.addEventListener('change', schedule);

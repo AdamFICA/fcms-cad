@@ -565,20 +565,53 @@
   }
 
   var previewTimer = null;
+  var previewAbort = null;
+  var previewSeq = 0;
+  var lastPreviewHash = '';
+  var previewRecent = [];
+  function multiParamHash(fd) {
+    var parts = [];
+    fd.forEach(function (v, k) {
+      if (k === 'csrf' || k === 'image' || k === 'project_slug' || k === 'commit_message' || k === 'action') return;
+      if (typeof v === 'string') parts.push(k + '=' + v);
+    });
+    parts.sort();
+    return parts.join('&');
+  }
+  function multiRateOk() {
+    var now = Date.now();
+    previewRecent = previewRecent.filter(function (t) { return now - t < 60000; });
+    if (previewRecent.length >= 20) return false;
+    previewRecent.push(now);
+    return true;
+  }
   function layoutChanged() {
     checkViolations();
     drawLayout();
     syncLayoutField();
     if (!isMulti()) return;
     clearTimeout(previewTimer);
-    previewTimer = setTimeout(serverPreview, 300);
+    previewTimer = setTimeout(serverPreview, 500);
   }
   function serverPreview() {
+    if (!isMulti()) return;
     var fd = new FormData(form);
     fd.set('action', 'preview');
-    fetch(form.getAttribute('action') || window.location.pathname, { method: 'POST', body: fd, credentials: 'same-origin' })
+    var hash = multiParamHash(fd);
+    if (hash === lastPreviewHash) return;
+    if (!multiRateOk()) return;
+    lastPreviewHash = hash;
+    if (previewAbort) { try { previewAbort.abort(); } catch (e) {} }
+    var ac = typeof AbortController === 'function' ? new AbortController() : null;
+    previewAbort = ac;
+    var mine = ++previewSeq;
+    var opts = { method: 'POST', body: fd, credentials: 'same-origin' };
+    if (ac) opts.signal = ac.signal;
+    fetch(form.getAttribute('action') || window.location.pathname, opts)
       .then(function (r) { return r.json(); })
       .then(function (o) {
+        if (mine !== previewSeq) return;
+        previewAbort = null;
         if (!isMulti()) return;
         if (o.svg) $('to-svg').innerHTML = o.svg;
         if (o.rows) $('to-spec').innerHTML = o.rows;
@@ -586,20 +619,12 @@
         (o.errors || []).forEach(function (e) { notes += '<p class="flash err">' + esc(e) + '</p>'; });
         (o.warnings || []).forEach(function (e) { notes += '<p class="flash warn">' + esc(e) + '</p>'; });
         $('to-live-notes').innerHTML = notes;
-        if (o.grid_x && $('tm-grid-mode').value === 'auto') { /* grid chosen by packer */ }
-        autoname();
-      }).catch(function () {});
-  }
-  function autoname() {
-    var nameEl = form.querySelector('[name="project_slug"]'), msgEl = form.querySelector('[name="commit_message"]');
-    if (!nameEl || !msgEl) return;
-    var fd = new FormData(form); fd.set('action', 'autoname');
-    fetch(form.getAttribute('action') || window.location.pathname, { method: 'POST', body: fd, credentials: 'same-origin' })
-      .then(function (r) { return r.json(); }).then(function (o) {
-        if (!o.autoname) return;
-        if (nameEl.getAttribute('data-auto') === '1') nameEl.value = o.autoname.slug;
-        if (msgEl.getAttribute('data-auto') === '1') msgEl.value = o.autoname.message;
-      }).catch(function () {});
+        if (o.autoname) {
+          var nameEl = form.querySelector('[name="project_slug"]'), msgEl = form.querySelector('[name="commit_message"]');
+          if (nameEl && nameEl.getAttribute('data-auto') === '1' && o.autoname.slug) nameEl.value = o.autoname.slug;
+          if (msgEl && msgEl.getAttribute('data-auto') === '1' && o.autoname.message) msgEl.value = o.autoname.message;
+        }
+      }).catch(function () { if (mine === previewSeq) previewAbort = null; });
   }
 
   function violations() {

@@ -177,8 +177,10 @@ function cad_to_library_api(array $user): never {
     $method = (string)($_SERVER['REQUEST_METHOD'] ?? 'GET');
     $action = (string)(($method === 'POST' ? $_POST['action'] : $_GET['action']) ?? '');
     if ($method === 'POST' && !cad_csrf_ok()) {
+        cad_session_release();
         $reply(['ok' => false, 'error' => 'The form expired. Reload the page and try again.'], 400);
     }
+    cad_session_release();
     if ($action === 'library-list') {
         $tools = [];
         foreach (cad_to_library_all() as $doc) {

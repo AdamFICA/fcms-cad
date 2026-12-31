@@ -864,9 +864,9 @@ function cad_bracket_handle_post(array $user): string {
         return 'Unknown action.';
     }
     $presets = cad_3mf_presets();
-    $presetId = is_string($_POST['print_preset'] ?? null) ? $_POST['print_preset'] : 'x2d-08-asa-fast';
+    $presetId = is_string($_POST['print_preset'] ?? null) ? $_POST['print_preset'] : cad_print_generator_default_preset($_POST);
     if (!isset($presets[$presetId])) {
-        $presetId = 'x2d-08-asa-fast';
+        $presetId = cad_print_generator_default_preset($_POST);
     }
     $presetId = cad_print_generator_preset($_POST, $presetId);
     $base = cad_bracket_basename($spec);
@@ -966,7 +966,7 @@ function cad_bracket_handle_post(array $user): string {
             'name' => 'bracket-generator',
             'preset' => $spec['preset'],
             'print_preset' => $presetId,
-            'nozzle' => cad_nozzle_request($_POST['nozzle'] ?? null),
+            'nozzle' => cad_nozzle_generator_request($_POST['nozzle'] ?? null),
             'parameters' => array_intersect_key($spec, array_flip([
                 'flange_od', 'clearance', 'pocket_diameter', 'lip_diameter', 'outer_diameter', 'pocket_height', 'lip_thickness',
                 'boss_diameter', 'boss_offset', 'screw', 'hole_diameter', 'cs_diameter', 'cs_angle', 'quantity', 'count',
@@ -1021,7 +1021,7 @@ function cad_bracket_page(array $user): void {
     $presets = cad_bracket_presets();
     $screws = cad_bracket_screws();
     $printPresets = cad_3mf_presets();
-    $printId = is_string($in['print_preset'] ?? null) && isset($printPresets[$in['print_preset']]) ? $in['print_preset'] : 'x2d-08-asa-heavy';
+    $printId = is_string($in['print_preset'] ?? null) && isset($printPresets[$in['print_preset']]) ? $in['print_preset'] : cad_print_generator_default_preset($in, true);
     $printId = cad_print_generator_preset($in, $printId);
     $f = static fn(string $k, int $d = 2): string => cad_h(cad_bracket_fmt((float)$spec[$k], $d));
 

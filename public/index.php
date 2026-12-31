@@ -1495,7 +1495,7 @@ if ($path === '/print-file/generate' && $method === 'POST') {
     $plates = $n . ' plate' . ($n === 1 ? '' : 's');
 
     if ($mode === 'download') {
-        $output = cad_nozzle_apply_generated($dest, $output);
+        $output = cad_nozzle_apply_generated($dest, $output, true);
         while (ob_get_level() > 0) {
             ob_end_clean();
         }
@@ -1966,7 +1966,7 @@ function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf)
     $h .= '<p class="modal-status" id="status-3mf" role="status" aria-live="polite"></p>';
     $h .= '<div class="modal-actions">';
     $h .= '<button type="submit" name="mode" value="save" id="save-3mf">Save to Project</button>';
-    $h .= cad_nozzle_generator_field();
+    $h .= cad_nozzle_generator_field([], true);
     $h .= '<button type="submit" name="mode" value="download" id="download-3mf" class="secondary">Download Only</button>';
     $h .= '<button type="button" class="quiet-btn" data-close-3mf>Cancel</button>';
     $h .= '<span class="busy" id="busy-3mf" hidden><span class="spinner" aria-hidden="true"></span> Generating… exporting meshes with solidcraft-cli and packing the .3mf.</span>';

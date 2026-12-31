@@ -24,7 +24,7 @@ function cad_3mf_presets(): array {
     ];
     return [
         'x2d-08-asa-fast' => [
-            'label' => 'X2D 0.8mm ASA — Fast Tool Bin (Default)',
+            'label' => 'X2D 0.8mm ASA — Fast Tool Bin',
             // Bambu system process this preset is based on (resources/profiles/BBL/process).
             'process_inherits' => '0.32mm Balanced Quality @BBL X2D 0.8 nozzle',
             'process_name' => '0.32mm Balanced Quality @BBL X2D 0.8 nozzle - CAD Repo ASA fast',
@@ -242,7 +242,7 @@ function cad_3mf_presets(): array {
         ],
 
         'x2d-06-asa-fast' => [
-            'label' => 'X2D 0.6mm ASA — Fast Tool Bin',
+            'label' => 'X2D 0.6mm ASA — Fast Tool Bin (Default)',
             'process_inherits' => '0.24mm Balanced Quality @BBL X2D 0.6 nozzle',
             'process_name' => '0.24mm Balanced Quality @BBL X2D 0.6 nozzle - CAD Repo ASA fast',
             'summary' => '0.6 mm nozzle, 0.24 mm layers, 2 walls, 4 top / 4 bottom, 8% gyroid, 2 mm outer brim.',
@@ -994,12 +994,11 @@ function cad_print_restore_project(string $path, array $user): void {
     $in['print_preset'] = $preset;
     $in['print_material'] = (($g['print_material'] ?? '') === 'petg' || cad_print_preset_is_petg($preset)) ? 'petg' : 'asa';
     $nozzle = is_string($g['nozzle'] ?? null) ? $g['nozzle'] : (is_string($in['nozzle'] ?? null) ? $in['nozzle'] : '');
-    if ($nozzle === '' && cad_print_preset_nozzle($preset) === '0.6') {
-        $nozzle = '06hf';
+    if ($nozzle === '') {
+        // Older projects without a saved nozzle used the previous generator default.
+        $nozzle = cad_print_preset_nozzle($preset) === '0.6' ? '06hf' : '08hf';
     }
-    if ($nozzle !== '') {
-        $in['nozzle'] = $nozzle;
-    }
+    $in['nozzle'] = $nozzle;
     foreach (cad_3mf_project_file_settings($slug) as $cfg) {
         if (is_array($cfg) && ($cfg['brim'] ?? false) === true) {
             $in['print_brim'] = '1';
@@ -1040,8 +1039,19 @@ function cad_print_nozzle_preset(array $in, string $presetId): string {
     return cad_print_06_map()[$presetId] ?? $presetId;
 }
 
+/** Default preset for a generator, following the selected nozzle. */
+function cad_print_generator_default_preset(array $in, bool $heavy = false): string {
+    $setup = function_exists('cad_nozzle_generator_request')
+        ? cad_nozzle_generator_request($in['nozzle'] ?? null) : '06hf';
+    $dia = function_exists('cad_nozzle_setups')
+        ? (string)(cad_nozzle_setups()[$setup]['diameter'] ?? '0.8') : '0.6';
+    return 'x2d-' . ($dia === '0.6' ? '06' : '08') . '-asa-' . ($heavy ? 'heavy' : 'fast');
+}
+
 /** Generator preset after the material choice and the nozzle choice. */
 function cad_print_generator_preset(array $in, string $presetId): string {
+    $in['nozzle'] = function_exists('cad_nozzle_generator_request')
+        ? cad_nozzle_generator_request($in['nozzle'] ?? null) : '06hf';
     return cad_print_nozzle_preset($in, cad_print_material_preset($in, $presetId));
 }
 

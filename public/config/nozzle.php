@@ -13,7 +13,11 @@
  */
 
 
+// Downloads of stored print files under this setup send the stored file unchanged.
+// Keep it so existing project downloads continue to return the file as saved.
 const CAD_NOZZLE_DEFAULT = '08hf';
+// Default for fresh generator pages: 0.6 mm High Flow left (main), 0.6 mm Standard right (aux).
+const CAD_NOZZLE_GENERATOR_DEFAULT = '06hf';
 const CAD_NOZZLE_CACHE_VERSION = 4;
 
 /**
@@ -22,9 +26,9 @@ const CAD_NOZZLE_CACHE_VERSION = 4;
  */
 function cad_nozzle_setups(): array {
     return [
-        '08hf' => ['label' => '0.8 HF main + 0.8 Std aux (default)', 'diameter' => '0.8', 'flow' => ['High Flow', 'Standard'], 'suffix' => ''],
+        '08hf' => ['label' => '0.8 HF main + 0.8 Std aux', 'diameter' => '0.8', 'flow' => ['High Flow', 'Standard'], 'suffix' => ''],
         '08std' => ['label' => '0.8 Std main + 0.8 Std aux', 'diameter' => '0.8', 'flow' => ['Standard', 'Standard'], 'suffix' => '-0.8std'],
-        '06hf' => ['label' => '0.6 HF main + 0.6 Std aux', 'diameter' => '0.6', 'flow' => ['High Flow', 'Standard'], 'suffix' => '-0.6hf'],
+        '06hf' => ['label' => '0.6 HF main + 0.6 Std aux (default)', 'diameter' => '0.6', 'flow' => ['High Flow', 'Standard'], 'suffix' => '-0.6hf'],
         '06std' => ['label' => '0.6 Std main + 0.6 Std aux', 'diameter' => '0.6', 'flow' => ['Standard', 'Standard'], 'suffix' => '-0.6std'],
         '04hf' => ['label' => '0.4 HF main + 0.4 Std aux', 'diameter' => '0.4', 'flow' => ['High Flow', 'Standard'], 'suffix' => '-0.4hf'],
         '04std' => ['label' => '0.4 Std main + 0.4 Std aux', 'diameter' => '0.4', 'flow' => ['Standard', 'Standard'], 'suffix' => '-0.4std'],
@@ -83,6 +87,15 @@ function cad_nozzle_request(mixed $raw): string {
     return isset(cad_nozzle_setups()[$raw]) ? $raw : CAD_NOZZLE_DEFAULT;
 }
 
+/** Generator nozzle setup; unknown or missing means the generator default. */
+function cad_nozzle_generator_request(mixed $raw): string {
+    if (!is_string($raw)) {
+        return CAD_NOZZLE_GENERATOR_DEFAULT;
+    }
+    $raw = strtolower(trim($raw));
+    return isset(cad_nozzle_setups()[$raw]) ? $raw : CAD_NOZZLE_GENERATOR_DEFAULT;
+}
+
 function cad_nozzle_is_default(string $setup): bool {
     return $setup === CAD_NOZZLE_DEFAULT;
 }
@@ -111,9 +124,12 @@ function cad_nozzle_selector(array $hidden, string $id): string {
     return $h;
 }
 
-/** Selector for a generator form (posted as nozzle with the Download .3MF action). */
-function cad_nozzle_generator_field(array $in = []): string {
-    $selected = cad_nozzle_request($in['nozzle'] ?? null);
+/** Selector for a generator form (posted as nozzle with the Download .3MF action).
+ *  $projectDialog: the .3mf dialog of an existing project keeps its previous default. */
+function cad_nozzle_generator_field(array $in = [], bool $projectDialog = false): string {
+    $selected = $projectDialog
+        ? cad_nozzle_request($in['nozzle'] ?? null)
+        : cad_nozzle_generator_request($in['nozzle'] ?? null);
     $h = '<label class="small nozzle-gen" for="gen-nozzle">Nozzles <select name="nozzle" id="gen-nozzle">';
     foreach (cad_nozzle_setups() as $sid => $s) {
         $h .= '<option value="' . cad_h($sid) . '"' . ($sid === $selected ? ' selected' : '') . '>' . cad_h($s['label']) . '</option>';
@@ -748,8 +764,10 @@ function cad_nozzle_send(string $src, string $name, string $setup): void {
  * Generator output: convert a built .3mf in place for the posted nozzle setup.
  * Returns the download name to use.
  */
-function cad_nozzle_apply_generated(string $path, string $name): string {
-    $setup = cad_nozzle_request($_POST['nozzle'] ?? null);
+function cad_nozzle_apply_generated(string $path, string $name, bool $projectDialog = false): string {
+    $setup = $projectDialog
+        ? cad_nozzle_request($_POST['nozzle'] ?? null)
+        : cad_nozzle_generator_request($_POST['nozzle'] ?? null);
     if (cad_nozzle_is_default($setup) || !is_file($path)) {
         return $name;
     }

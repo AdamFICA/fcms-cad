@@ -1359,9 +1359,9 @@ function cad_bit_handle_post(array $user): string {
         return 'Unknown action.';
     }
     $presets = cad_3mf_presets();
-    $presetId = is_string($_POST['print_preset'] ?? null) ? $_POST['print_preset'] : 'x2d-08-asa-fast';
+    $presetId = is_string($_POST['print_preset'] ?? null) ? $_POST['print_preset'] : cad_print_generator_default_preset($_POST);
     if (!isset($presets[$presetId])) {
-        $presetId = 'x2d-08-asa-fast';
+        $presetId = cad_print_generator_default_preset($_POST);
     }
     $presetId = cad_print_generator_preset($_POST, $presetId);
     $base = cad_bit_basename($spec);
@@ -1467,7 +1467,7 @@ function cad_bit_handle_post(array $user): string {
         $meta['generator'] = [
             'name' => 'bit-holder',
             'print_preset' => $presetId,
-            'nozzle' => cad_nozzle_request($_POST['nozzle'] ?? null),
+            'nozzle' => cad_nozzle_generator_request($_POST['nozzle'] ?? null),
             'parameters' => cad_fuzzy_skin_params(array_intersect_key($spec, array_flip([
                 'grid_x', 'grid_y', 'angle', 'bit_preset', 'bit_length', 'hex_af', 'fit_clearance', 'pocket_depth',
                 'columns', 'rows', 'pitch_x', 'pitch_row', 'margin', 'staggered', 'magnetic', 'strip_w', 'strip_t',
@@ -1534,7 +1534,7 @@ function cad_bit_page(array $user): void {
         $error = implode(' ', $r['errors']);
     }
     $printPresets = cad_3mf_presets();
-    $printId = is_string($in['print_preset'] ?? null) && isset($printPresets[$in['print_preset']]) ? $in['print_preset'] : 'x2d-08-asa-fast';
+    $printId = is_string($in['print_preset'] ?? null) && isset($printPresets[$in['print_preset']]) ? $in['print_preset'] : cad_print_generator_default_preset($in);
     $printId = cad_print_generator_preset($in, $printId);
     $f = static fn(string $k, int $d = 2): string => cad_h(cad_bit_fmt((float)$spec[$k], $d));
     $presets = cad_bit_presets();

@@ -1490,6 +1490,37 @@ function cad_bin_script(array $s): array {
         $r = min($nw / 2, $H - $nb);
         $ztop = (float)$s['top'] + 1.0;
         $ovn = $s['overhang'] ?? ['front' => 0.0, 'back' => 0.0, 'left' => 0.0, 'right' => 0.0];
+        // How far past the outer face the cut must reach. The stacking lip leans inward to a
+        // 2.6 mm inset from the outer face, past the inner wall when the wall is thinner than
+        // that, so stopping just past the inner wall left a lip ledge across the notch.
+        $reach = (float)$wall + 0.4;
+        if (!empty($s['lip'])) {
+            $reach = max($reach, 2.6 + 0.5);
+        }
+        // A label tab on the back wall hangs inward from the wall above the notch bottom;
+        // the back notch has to pass through it as well.
+        $tabReach = 0.0;
+        if (!empty($s['label_tab']) && !$sidesX) {
+            [$tx0, $ty0, $tx1, $ty1] = $s['inner'];
+            foreach ($s['compartments'] as $comp) {
+                $ys = array_column($comp, 1);
+                if (abs(max($ys) - $ty1) > 0.01) {
+                    continue;
+                }
+                $xs = [];
+                $n = count($comp);
+                for ($i = 0; $i < $n; $i++) {
+                    if (abs($comp[$i][1] - $ty1) < 0.01) {
+                        $xs[] = $comp[$i][0];
+                    }
+                }
+                if (count($xs) < 2 || $nc < min($xs) - 0.01 || $nc > max($xs) + 0.01) {
+                    continue;
+                }
+                $tabReach = (float)$wall + min(12.0, (max($ys) - min($ys)) * 0.45) + 0.5;
+                break;
+            }
+        }
         $uShape = function (string $name, string $plane, float $off) use ($add, $mm, $nw, $nb, $nc, $r, $ztop, $sidesX, $H): void {
             $add('sketch.create', ['plane' => $plane, 'name' => $name, 'offset' => $mm($off)]);
             // U shape: straight sides, rounded bottom corners (radius r), flat between them when r < width / 2.
@@ -1519,8 +1550,8 @@ function cad_bin_script(array $s): array {
         if ($sidesX) {
             $xL = -$W / 2 - (float)$ovn['left'] - 1.0;
             $xR = $W / 2 + (float)$ovn['right'] + 1.0;
-            $inL = $s['inner'][0] + 0.4;
-            $inR = $s['inner'][2] - 0.4;
+            $inL = -$W / 2 - (float)$ovn['left'] + $reach;
+            $inR = $W / 2 + (float)$ovn['right'] - $reach;
             $uShape('LiftNotchLeft', 'YZ', $xL);
             $add('solid.extrude', ['distance' => $mm($inL - $xL), 'operation' => 'cut', 'targets' => [$body], 'name' => 'LiftNotchLeft']);
             $uShape('LiftNotchRight', 'YZ', $xR);
@@ -1529,8 +1560,8 @@ function cad_bin_script(array $s): array {
             // XZ normal is +Y.
             $yF = -$D / 2 - (float)$ovn['front'] - 1.0;
             $yB = $D / 2 + (float)$ovn['back'] + 1.0;
-            $inF = $s['inner'][1] + 0.4;
-            $inB = $s['inner'][3] - 0.4;
+            $inF = -$D / 2 - (float)$ovn['front'] + $reach;
+            $inB = $D / 2 + (float)$ovn['back'] - max($reach, $tabReach);
             $uShape('LiftNotchFront', 'XZ', $yF);
             $add('solid.extrude', ['distance' => $mm($inF - $yF), 'operation' => 'cut', 'targets' => [$body], 'name' => 'LiftNotchFront']);
             $uShape('LiftNotchBack', 'XZ', $yB);

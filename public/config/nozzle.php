@@ -112,10 +112,11 @@ function cad_nozzle_selector(array $hidden, string $id): string {
 }
 
 /** Selector for a generator form (posted as nozzle with the Download .3MF action). */
-function cad_nozzle_generator_field(): string {
+function cad_nozzle_generator_field(array $in = []): string {
+    $selected = cad_nozzle_request($in['nozzle'] ?? null);
     $h = '<label class="small nozzle-gen" for="gen-nozzle">Nozzles <select name="nozzle" id="gen-nozzle">';
     foreach (cad_nozzle_setups() as $sid => $s) {
-        $h .= '<option value="' . cad_h($sid) . '"' . ($sid === CAD_NOZZLE_DEFAULT ? ' selected' : '') . '>' . cad_h($s['label']) . '</option>';
+        $h .= '<option value="' . cad_h($sid) . '"' . ($sid === $selected ? ' selected' : '') . '>' . cad_h($s['label']) . '</option>';
     }
     $h .= '</select></label> ';
     return $h;

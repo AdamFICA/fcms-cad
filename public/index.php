@@ -469,6 +469,11 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         $body .= '<p class="muted created-by">' . implode(' · ', $bits) . '</p>';
     }
 
+    $reopenUrl = cad_print_generator_url($slug, $meta);
+    if ($reopenUrl !== null) {
+        $body .= '<p class="project-actions"><a class="btn" href="' . cad_h($reopenUrl) . '">Open in Generator</a></p>';
+    }
+
     $body .= cad_visibility_panel($slug);
 
     // ---- SolidCraft version record and "Update files" ----
@@ -681,11 +686,8 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     $body .= '<div class="print-toolbar">';
     if ($files) {
         $body .= '<button type="button" id="open-3mf-dialog">Generate .3MF</button>';
-        $reopenGen = cad_project_meta($slug)['generator'] ?? null;
-        if (is_array($reopenGen) && isset(cad_print_generator_routes()[(string)($reopenGen['name'] ?? '')])
-            && ($reopenGen['print_material'] ?? '') === 'petg') {
-            $reopenPath = cad_print_generator_routes()[(string)$reopenGen['name']];
-            $body .= ' <a class="btn secondary" href="' . cad_h(cad_url($reopenPath . '?from_project=' . rawurlencode($slug))) . '">Open in Generator</a>';
+        if ($reopenUrl !== null) {
+            $body .= ' <a class="btn secondary" href="' . cad_h($reopenUrl) . '">Open in Generator</a>';
         }
     } else {
         $body .= '<button type="button" disabled title="Add a CAD design first">Generate .3MF</button> <span class="muted">Add a CAD design first.</span>';

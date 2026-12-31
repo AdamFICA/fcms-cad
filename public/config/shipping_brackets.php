@@ -966,6 +966,7 @@ function cad_bracket_handle_post(array $user): string {
             'name' => 'bracket-generator',
             'preset' => $spec['preset'],
             'print_preset' => $presetId,
+            'nozzle' => cad_nozzle_request($_POST['nozzle'] ?? null),
             'parameters' => array_intersect_key($spec, array_flip([
                 'flange_od', 'clearance', 'pocket_diameter', 'lip_diameter', 'outer_diameter', 'pocket_height', 'lip_thickness',
                 'boss_diameter', 'boss_offset', 'screw', 'hole_diameter', 'cs_diameter', 'cs_angle', 'quantity', 'count',
@@ -1109,7 +1110,7 @@ function cad_bracket_page(array $user): void {
     $h .= '</div></section>';
 
     $h .= '<section class="panel"><h2>4. Generate</h2><div class="actions">';
-    $h .= '' . cad_nozzle_generator_field() . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
+    $h .= '' . cad_nozzle_generator_field($in) . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="sc">Download .SC (SolidCraft)</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button>';
     $h .= '</div>';

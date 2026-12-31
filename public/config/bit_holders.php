@@ -1464,6 +1464,7 @@ function cad_bit_handle_post(array $user): string {
         $meta['generator'] = [
             'name' => 'bit-holder',
             'print_preset' => $presetId,
+            'nozzle' => cad_nozzle_request($_POST['nozzle'] ?? null),
             'parameters' => cad_fuzzy_skin_params(array_intersect_key($spec, array_flip([
                 'grid_x', 'grid_y', 'angle', 'bit_preset', 'bit_length', 'hex_af', 'fit_clearance', 'pocket_depth',
                 'columns', 'rows', 'pitch_x', 'pitch_row', 'margin', 'staggered', 'magnetic', 'strip_w', 'strip_t',
@@ -1606,7 +1607,7 @@ function cad_bit_page(array $user): void {
     $h .= '</div></section>';
 
     $h .= '<section class="panel"><h2>6. Generate</h2><div class="actions">';
-    $h .= '' . cad_nozzle_generator_field() . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
+    $h .= '' . cad_nozzle_generator_field($in) . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="sc">Download .SC (SolidCraft)</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button>';
     $h .= '</div>';

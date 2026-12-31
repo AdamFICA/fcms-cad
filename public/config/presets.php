@@ -944,6 +944,25 @@ function cad_print_generator_routes(): array {
     ];
 }
 
+/** URL to reopen a saved generator project in its generator, or null if not recoverable. */
+function cad_print_generator_url(string $slug, ?array $meta = null): ?string {
+    $meta = $meta ?? cad_project_meta($slug);
+    $g = $meta['generator'] ?? null;
+    if (!is_array($g)) {
+        return null;
+    }
+    $routes = cad_print_generator_routes();
+    $name = (string)($g['name'] ?? '');
+    if (!isset($routes[$name])) {
+        return null;
+    }
+    $params = $g['parameters'] ?? null;
+    if (!is_array($params) || !$params) {
+        return null;
+    }
+    return cad_url($routes[$name] . '?from_project=' . rawurlencode($slug));
+}
+
 /** Load a saved generator project's parameters for /generator?from_project=slug. */
 function cad_print_restore_project(string $path, array $user): void {
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET' || !isset($_GET['from_project'])) {
@@ -956,10 +975,11 @@ function cad_print_restore_project(string $path, array $user): void {
     $meta = cad_project_meta($slug);
     $g = $meta['generator'] ?? null;
     $routes = cad_print_generator_routes();
-    if (!is_array($g) || ($routes[(string)($g['name'] ?? '')] ?? null) !== $path) {
+    if (!is_array($g) || ($routes[(string)($g['name'] ?? '')] ?? null) !== $path
+        || !is_array($g['parameters'] ?? null) || !$g['parameters']) {
         cad_access_not_found();
     }
-    $in = is_array($g['parameters'] ?? null) ? $g['parameters'] : [];
+    $in = $g['parameters'];
     if (($g['name'] ?? '') === 'bracket-generator' && isset($g['preset'])) {
         $in['preset'] = $g['preset'];
     }
@@ -972,6 +992,13 @@ function cad_print_restore_project(string $path, array $user): void {
     $preset = is_string($g['print_preset'] ?? null) ? $g['print_preset'] : $fallback;
     $in['print_preset'] = $preset;
     $in['print_material'] = (($g['print_material'] ?? '') === 'petg' || cad_print_preset_is_petg($preset)) ? 'petg' : 'asa';
+    $nozzle = is_string($g['nozzle'] ?? null) ? $g['nozzle'] : (is_string($in['nozzle'] ?? null) ? $in['nozzle'] : '');
+    if ($nozzle === '' && cad_print_preset_nozzle($preset) === '0.6') {
+        $nozzle = '06hf';
+    }
+    if ($nozzle !== '') {
+        $in['nozzle'] = $nozzle;
+    }
     foreach (cad_3mf_project_file_settings($slug) as $cfg) {
         if (is_array($cfg) && ($cfg['brim'] ?? false) === true) {
             $in['print_brim'] = '1';

@@ -699,6 +699,21 @@ function cad_revision_download(): void {
     $tree = cad_rev_tree($slug, $commit);
     $name = basename($rel);
     $prefix = $slug . '-rev-' . $rev['label'] . '-';
+    if (($_GET['as'] ?? '') === 'sc') {
+        if (str_contains($rel, '/') || !preg_match('/\.json$/i', $rel) || !array_key_exists($rel, $tree)
+            || !cad_rev_source_is_design($slug, $commit, $rel)) {
+            cad_rev_not_found();
+        }
+        cad_session_release();
+        $built = cad_rev_build_sc($slug, $commit, $tree, $rel);
+        cad_session_resume();
+        if ($built === null) {
+            cad_rev_not_found();
+        }
+        header('Cache-Control: private, no-store');
+        cad_send_sc($built, $prefix . pathinfo($rel, PATHINFO_FILENAME) . '.sc', true);
+        exit;
+    }
     if (array_key_exists($rel, $tree)) {
         if (str_starts_with($rel, 'photos/') && !preg_match('/\.(png|jpe?g|webp)$/i', $rel)) {
             cad_rev_not_found();
@@ -876,6 +891,29 @@ function cad_rev_files_table(string $slug, array $rev, array $tree, string $comm
         }
         $by[$k][] = ['name' => $rel, 'rel' => $rel, 'generated' => false, 'source' => '', 'size' => $size];
     }
+    if (!empty($by['source'])) {
+        $grouped = [];
+        foreach (cad_group_design_files($by['source']) as $group) {
+            $scFile = $group['sc'];
+            $jsonFile = $group['json'];
+            $f = $scFile ?? $jsonFile;
+            $f['source_json'] = $jsonFile;
+            $f['grouped'] = true;
+            $f['can_sc'] = $scFile !== null;
+            if ($scFile === null && $jsonFile !== null) {
+                if ($commit !== '') {
+                    $full = cad_rev_full_commit($commit);
+                    $r = $full !== '' ? cad_git(['show', $full . ':' . $slug . '/' . $jsonFile['rel']]) : ['code' => 1, 'stdout' => ''];
+                    $text = $r['code'] === 0 ? (string)$r['stdout'] : null;
+                } else {
+                    $text = @file_get_contents(CAD_DESIGNS . '/' . $slug . '/' . $jsonFile['rel']);
+                }
+                $f['can_sc'] = cad_json_can_build_sc(is_string($text) ? $text : null);
+            }
+            $grouped[] = $f;
+        }
+        $by['source'] = $grouped;
+    }
     foreach ($groups as $k => $title) {
         if (empty($by[$k])) {
             continue;
@@ -885,11 +923,25 @@ function cad_rev_files_table(string $slug, array $rev, array $tree, string $comm
             $size = isset($f['size']) ? ' <span class="muted">' . cad_h(cad_human_size((int)$f['size'])) . '</span>' : '';
             $extra = !empty($f['generated']) ? ' <span class="muted small">(exported from ' . cad_h($f['source']) . ' at this revision)</span>' : '';
             $h .= '<li><a href="' . cad_h(cad_rev_file_url($slug, $label, $f['rel'])) . '">' . cad_h($f['name']) . '</a>' . $size . $extra;
+            if ($k === 'source' && !empty($f['grouped']) && !empty($f['source_json']) && $f['source_json']['rel'] === $f['rel']) {
+                $h .= ' <span class="muted small">(source only)</span>';
+            }
             if ($k === 'print' && preg_match('/\.3mf$/i', $f['rel'])) {
                 $h .= ' ' . cad_nozzle_selector(['kind' => 'revision', 'project' => $slug, 'rev' => $label, 'path' => $f['rel']], 'nozzle-rev-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $f['rel']));
             }
-            if ($k === 'source' && ($editorLink = cad_rev_editor_link($slug, $label, $f['name'])) !== '') {
+            if ($k === 'source' && !empty($f['can_sc']) && ($editorLink = cad_rev_editor_link($slug, $label, $f['name'])) !== '') {
+                if (str_ends_with(strtolower($f['rel']), '.sc')) {
+                    $h .= ' <a class="small" href="' . cad_h(cad_rev_file_url($slug, $label, $f['rel'])) . '">Download .sc</a>';
+                } else {
+                    $base = pathinfo($f['rel'], PATHINFO_FILENAME);
+                    if (preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/', $base)) {
+                        $h .= ' <a class="small" href="' . cad_h(cad_url('/download?kind=revision&project=' . rawurlencode($slug) . '&rev=' . rawurlencode($label) . '&path=' . rawurlencode($f['rel']) . '&as=sc')) . '">Download .sc</a>';
+                    }
+                }
                 $h .= ' ' . $editorLink;
+            }
+            if ($k === 'source' && !empty($f['grouped']) && !empty($f['source_json'])) {
+                $h .= ' <a class="quiet small" href="' . cad_h(cad_rev_file_url($slug, $label, $f['source_json']['rel'])) . '">Download source (.json)</a>';
             }
             if (($k === 'photo' || $k === 'image') && preg_match('/\.(png|jpe?g|webp)$/i', $f['rel'])) {
                 $h .= ' <a class="muted small" href="' . cad_h(cad_rev_file_url($slug, $label, $f['rel'], true)) . '">view</a>';

@@ -612,27 +612,42 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
 
     // ---- 1. CAD Sources ----
     $body .= '<section class="panel" id="cad-sources"><h2>CAD Sources <span class="muted">(.sc / .json)</span></h2>';
-    $body .= '<p class="note">Desktop first: click <strong>Download .sc</strong> to edit in SolidCraft Desktop, save, then upload the file here to commit it. Or open <strong>Web Editor</strong> on that row to load the same design in the browser.</p>';
+    $body .= '<p class="note">Desktop first: click <strong>Download .sc</strong> to edit in SolidCraft Desktop, save, then upload the file here to commit it. Or open <strong>Web Editor</strong> on that row to load the same design in the browser. Each design has one row. If only a source .json has been saved, Download .sc builds the SolidCraft file from it. <strong>Download source (.json)</strong> downloads the original source, when there is one.</p>';
     if (!$files) {
         $body .= '<p>No design files in this project.</p>';
     } else {
         $body .= '<table><thead><tr><th>File</th><th>Size</th><th>Modified</th><th></th></tr></thead><tbody>';
-        foreach ($files as $f) {
+        foreach (cad_group_design_files($files) as $group) {
+            $scFile = $group['sc'];
+            $jsonFile = $group['json'];
+            $f = $scFile ?? $jsonFile;
             $rel = $slug . '/' . $f['rel'];
             $qq = rawurlencode($rel);
             $baseName = pathinfo($f['name'], PATHINFO_FILENAME);
             $scPath = cad_url('/sc/' . rawurlencode($slug) . '/' . rawurlencode($baseName) . '.sc');
             $editorOpen = cad_url('/editor/?open=' . rawurlencode($scPath));
-            $body .= '<tr><td>' . cad_h($f['rel']) . '</td><td>' . cad_h(cad_human_size((int)$f['size'])) . '</td><td>' . cad_time((int)$f['mtime']) . '</td><td class="actions">';
-            $body .= '<a class="btn" href="' . cad_h(cad_url('/download?kind=sc&path=' . $qq)) . '">Download .sc</a>';
-            $body .= '<a class="btn secondary" href="' . cad_h($editorOpen) . '" target="_blank" rel="noopener">Web Editor</a>';
-            if (str_ends_with(strtolower($f['name']), '.json')) {
-                $body .= '<a class="quiet" href="' . cad_h(cad_url('/download?kind=design&path=' . $qq)) . '">Download source</a>';
+            $canSc = $scFile !== null;
+            if (!$canSc && $jsonFile !== null) {
+                $jsonText = @file_get_contents(CAD_DESIGNS . '/' . $slug . '/' . $jsonFile['rel']);
+                $canSc = cad_json_can_build_sc(is_string($jsonText) ? $jsonText : null);
             }
-            $body .= '<form class="inline" method="post" action="' . cad_h(cad_url('/build')) . '">';
-            $body .= '<input type="hidden" name="csrf" value="' . $csrf . '">';
-            $body .= '<input type="hidden" name="path" value="' . cad_h($rel) . '">';
-            $body .= '<button class="secondary" type="submit">Build &amp; Export</button></form>';
+            $note = '';
+            if ($scFile === null) {
+                $note = $canSc ? ' <span class="muted small">(source only; downloading .sc builds it)</span>' : ' <span class="muted small">(source only; no .sc file can be built from it)</span>';
+            }
+            $body .= '<tr><td>' . cad_h($f['rel']) . $note . '</td><td>' . cad_h(cad_human_size((int)$f['size'])) . '</td><td>' . cad_time((int)$f['mtime']) . '</td><td class="actions">';
+            if ($canSc) {
+                $body .= '<a class="btn" href="' . cad_h(cad_url('/download?kind=sc&path=' . $qq)) . '">Download .sc</a>';
+                $body .= '<a class="btn secondary" href="' . cad_h($editorOpen) . '" target="_blank" rel="noopener">Web Editor</a>';
+                $body .= '<form class="inline" method="post" action="' . cad_h(cad_url('/build')) . '">';
+                $body .= '<input type="hidden" name="csrf" value="' . $csrf . '">';
+                $body .= '<input type="hidden" name="path" value="' . cad_h($rel) . '">';
+                $body .= '<button class="secondary" type="submit">Build &amp; Export</button></form>';
+            }
+            if ($jsonFile !== null) {
+                $jq = rawurlencode($slug . '/' . $jsonFile['rel']);
+                $body .= ' <a class="quiet small" href="' . cad_h(cad_url('/download?kind=design&path=' . $jq)) . '">Download source (.json)</a>';
+            }
             $body .= '</td></tr>';
         }
         $body .= '</tbody></table>';

@@ -477,6 +477,42 @@ function cad_design_files(string $slug): array {
     return $files;
 }
 
+/** Group CAD design files into one entry per directory and basename. */
+function cad_group_design_files(array $files): array {
+    $groups = [];
+    foreach ($files as $f) {
+        $rel = str_replace('\\', '/', (string)$f['rel']);
+        $dot = strrpos($rel, '.');
+        $ext = $dot === false ? '' : strtolower(substr($rel, $dot + 1));
+        $key = $dot === false ? $rel : substr($rel, 0, $dot);
+        if ($ext !== 'json' && $ext !== 'sc') {
+            $key = $rel;
+        }
+        // Prefix keeps numeric basenames from being cast to integer keys.
+        $key = '_' . $key;
+        if (!isset($groups[$key])) {
+            $groups[$key] = ['sc' => null, 'json' => null];
+        }
+        if ($ext === 'sc' || $ext === 'json') {
+            $groups[$key][$ext] = $f;
+        }
+    }
+    return array_values($groups);
+}
+
+/** An object-form CAD source can have an empty commands list, which cannot produce a .sc file. */
+function cad_json_can_build_sc(?string $text): bool {
+    if ($text === null || !cad_json_is_design($text)) {
+        return false;
+    }
+    if (str_starts_with($text, "\xEF\xBB\xBF")) {
+        $text = substr($text, 3);
+    }
+    $data = json_decode($text, true);
+    $commands = array_is_list($data) ? $data : $data['commands'];
+    return $commands !== [];
+}
+
 function cad_log(string $pathspec = '', int $limit = 30): array {
     // One git invocation: each commit starts with RS (\x1e), header fields are split by US (\x1f),
     // followed by the --name-only file list. Control separators cannot appear in subjects or paths

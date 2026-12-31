@@ -91,6 +91,7 @@ function cad_to_library_public(array $doc, array $user, bool $withShape = true):
         'id' => (string)$doc['id'],
         'name' => (string)($doc['name'] ?? ''),
         'clearance' => (float)($doc['clearance'] ?? 1.5),
+        'fill_gaps' => (float)($doc['fill_gaps'] ?? 0),
         'pocket_depth' => (float)($doc['pocket_depth'] ?? 10),
         'visibility' => ($doc['visibility'] ?? 'private') === 'public' ? 'public' : 'private',
         'owner_name' => (string)($doc['owner_name'] ?? ''),
@@ -255,6 +256,7 @@ function cad_to_library_api(array $user): never {
         $doc['outline'] = $outline;
         $doc['scoops'] = $scoops;
         $doc['clearance'] = round($clear, 3);
+        $doc['fill_gaps'] = round(max(0.0, min(40.0, cad_to_num($_POST['fill_gaps'] ?? null, (float)($doc['fill_gaps'] ?? 0)))), 3);
         $doc['pocket_depth'] = round($depth, 3);
         $doc['visibility'] = $vis;
         $doc['thumb'] = $thumb;
@@ -432,6 +434,7 @@ function cad_to_resolve_multi(array $in): array {
             'outline' => $outline,
             'scoops' => $scoops,
             'clearance' => round($ic, 3),
+            'fill_gaps' => round(max(0.0, min(40.0, cad_to_num($raw['fill_gaps'] ?? null, 0.0))), 3),
             'depth' => round($depth, 3),
             'x' => round(cad_to_num($raw['x'] ?? null, 0.0), 3),
             'y' => round(cad_to_num($raw['y'] ?? null, 0.0), 3),
@@ -448,7 +451,7 @@ function cad_to_resolve_multi(array $in): array {
         $it['scoops'] = array_map(static fn($c) => ['x' => round($c['x'], 3), 'y' => round($c['y'], 3), 'r' => $c['r']], $localScoops);
         $flip = array_map(static fn($p) => [$p[0], -$p[1]], $local);
         $flipScoops = array_map(static fn($c) => ['x' => $c['x'], 'y' => -$c['y'], 'r' => $c['r']], $localScoops);
-        $pk = cad_to_pocket_polygon($flip, $ic, $flipScoops);
+        $pk = cad_to_pocket_polygon($flip, $ic, $flipScoops, (float)($raw['fill_gaps'] ?? 0));
         if ($pk === null) {
             $errors[] = 'The pocket for ' . $label . ' could not be computed.';
             continue;

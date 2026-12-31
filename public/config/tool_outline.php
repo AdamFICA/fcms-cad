@@ -63,6 +63,7 @@ function cad_to_defaults(): array {
         'wall_margin' => 3.0,
         'tool_name' => '',
         'detail' => 50,
+        'fill_gaps' => 0.0,
         'paper_corners' => [],
         'image' => '',
     ];
@@ -184,7 +185,41 @@ function cad_to_point_in(array $poly, float $x, float $y): bool {
  * Works for concave outlines. $outline and $scoops are in the same mm frame.
  * Returns ['poly' => [...], 'res' => float] or null.
  */
-function cad_to_pocket_polygon(array $outline, float $clearance, array $scoops): ?array {
+
+/** Separable square morphology on a byte mask string. */
+function cad_to_mask_morph(string $mask, int $w, int $h, int $r, bool $dilate): string {
+    if ($r < 1) return $mask;
+    $tmp = str_repeat("\0", $w * $h);
+    for ($y = 0; $y < $h; $y++) {
+        $row = $y * $w;
+        for ($x = 0; $x < $w; $x++) {
+            $v = $dilate ? "\0" : "\1";
+            for ($k = -$r; $k <= $r; $k++) {
+                $xx = $x + $k;
+                $m = ($xx < 0 || $xx >= $w) ? "\0" : $mask[$row + $xx];
+                if ($dilate) { if ($m === "\1") { $v = "\1"; break; } }
+                else { if ($m !== "\1") { $v = "\0"; break; } }
+            }
+            $tmp[$row + $x] = $v;
+        }
+    }
+    $out = str_repeat("\0", $w * $h);
+    for ($y = 0; $y < $h; $y++) {
+        for ($x = 0; $x < $w; $x++) {
+            $v = $dilate ? "\0" : "\1";
+            for ($k = -$r; $k <= $r; $k++) {
+                $yy = $y + $k;
+                $m = ($yy < 0 || $yy >= $h) ? "\0" : $tmp[$yy * $w + $x];
+                if ($dilate) { if ($m === "\1") { $v = "\1"; break; } }
+                else { if ($m !== "\1") { $v = "\0"; break; } }
+            }
+            $out[$y * $w + $x] = $v;
+        }
+    }
+    return $out;
+}
+
+function cad_to_pocket_polygon(array $outline, float $clearance, array $scoops, float $fillGaps = 0.0): ?array {
     $res = 0.1; // mm per pixel
     $minX = INF; $minY = INF; $maxX = -INF; $maxY = -INF;
     foreach ($outline as [$x, $y]) {
@@ -290,6 +325,12 @@ function cad_to_pocket_polygon(array $outline, float $clearance, array $scoops):
             }
         }
         unset($d);
+    }
+    // Morphological close on the offset outline: fill gaps narrower than $fillGaps.
+    if ($fillGaps > 0.05) {
+        $rad = max(1, (int)round(($fillGaps / 2.0) / $res));
+        $mask = cad_to_mask_morph($mask, $w, $h, $rad, true);
+        $mask = cad_to_mask_morph($mask, $w, $h, $rad, false);
     }
     foreach ($scoops as $c) {
         $cx = ($c['x'] - $ox) / $res;
@@ -561,6 +602,12 @@ function cad_to_resolve(array $in): array {
         $clear = max(0.0, min(10.0, $clear));
     }
     $s['clearance'] = $clear;
+    $fill = cad_to_num($in['fill_gaps'] ?? null, (float)($d['fill_gaps'] ?? 0));
+    if ($fill < 0.0 || $fill > 40.0) {
+        $errors[] = 'Fill gaps must be 0 to 40 mm.';
+        $fill = max(0.0, min(40.0, $fill));
+    }
+    $s['fill_gaps'] = $fill;
     $depth = cad_to_num($in['pocket_depth'] ?? null, $d['pocket_depth']);
     if ($depth < 1.0 || $depth > 200.0) {
         $errors[] = 'Pocket depth must be 1 to 200 mm.';
@@ -638,7 +685,7 @@ function cad_to_resolve(array $in): array {
     if (count($outline) >= 3 && abs(cad_to_area($outline)) >= 4.0) {
         $flip = array_map(static fn($p) => [$p[0], -$p[1]], $outline);
         $flipScoops = array_map(static fn($c) => ['x' => $c['x'], 'y' => -$c['y'], 'r' => $c['r']], $scoops);
-        $pk = cad_to_pocket_polygon($flip, $clear, $flipScoops);
+        $pk = cad_to_pocket_polygon($flip, $clear, $flipScoops, (float)($s['fill_gaps'] ?? 0));
         if ($pk === null) {
             $errors[] = 'The pocket outline could not be computed.';
         } else {
@@ -1165,7 +1212,11 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
     $h .= '<p class="to-status small" id="to-photo-status">No photo loaded.</p>';
     $h .= '<div id="to-detected-box" hidden><p class="small" id="to-detected-status"></p><div class="to-detected" id="to-detected"></div>'
         . '<div class="to-tools"><label class="small">Minimum tool area (mm²) <input type="number" id="to-min-area" min="5" max="5000" step="5" value="40" style="width:80px"></label>'
-        . '<button type="button" class="btn secondary" id="to-redetect-tools">Detect tools again</button></div></div>';
+        . '<label class="small">Merge gap (mm) <input type="number" id="to-merge-gap" min="0" max="30" step="0.5" value="3" style="width:70px"></label>'
+        . '<label class="small">Edge margin (mm) <input type="number" id="to-edge-margin" min="0" max="20" step="0.5" value="4" style="width:70px"></label>'
+        . '<button type="button" class="btn secondary" id="to-redetect-tools">Detect tools again</button>'
+        . '<button type="button" class="btn secondary" id="to-merge-detected">Merge selected</button>'
+        . '<button type="button" class="btn secondary" id="to-delete-detected">Delete selected</button></div></div>';
     $h .= '</section>';
 
     $h .= '<section class="panel"><h2>3. Pocket and bin</h2><div class="bracket-fields">';
@@ -1209,7 +1260,11 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '<button type="button" class="btn secondary" id="to-reset">Reset to auto trace</button>'
       . '<button type="button" class="btn secondary" id="to-scoop-add">Add finger scoop</button>'
       . '<button type="button" class="btn secondary" id="to-scoop-auto">Auto scoop at widest point</button>'
-      . '<button type="button" class="btn secondary" id="to-scoop-clear">Remove scoops</button></div>'
+      . '<button type="button" class="btn secondary" id="to-scoop-clear">Remove scoops</button>'
+      . '<label class="small">Finger scoop diameter (mm) <input type="number" id="to-scoop-diameter" min="4" max="60" step="0.5" value="16" style="width:70px"></label>'
+      . '<span class="small muted">New scoops use this size. Click a scoop to select it, then change the diameter or drag its square handle.</span></div>'
+      . '<div class="to-tools"><label class="small">Fill gaps narrower than (mm) <input type="number" name="fill_gaps" id="to-fill-gaps" min="0" max="40" step="0.5" value="' . cad_h(cad_to_fmt((float)($s['fill_gaps'] ?? 0), 2)) . '" style="width:70px"></label>'
+      . '<span class="small muted">0 = off. Closes narrow gaps in the pocket, for example between the keys of a hex key set. Shown live in the editor.</span></div>'
       . '<div class="to-canvas-wrap" id="to-edit-wrap"><canvas id="to-edit" width="800" height="1000"></canvas></div>'
       . '<p class="to-status small" id="to-edit-status" style="clear:both">Flatten a photo to trace the tool, or reopen a saved project.</p>'
       . '<p class="small muted to-legend"><span><i style="border-color:#111827;border-top-style:dashed"></i>Traced outline</span><span><i style="border-color:#1d4ed8"></i>Pocket with clearance</span><span><i style="border-color:#dc2626"></i>Finger scoop</span></p>'

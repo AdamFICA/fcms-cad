@@ -416,6 +416,12 @@
       var lim = clear / res * 5 + 0.6;
       for (i = 0; i < w * h; i++) if (d[i] <= lim) mask[i] = 1;
     }
+    var fill = parseFloat(($('to-fill-gaps') || {}).value) || 0;
+    if (fill > 0.05) {
+      var fr = Math.max(1, Math.round((fill / 2) / res));
+      mask = morph(mask, w, h, fr, true);
+      mask = morph(mask, w, h, fr, false);
+    }
     scoops.forEach(function (c) {
       var cx = (c.x - ox) / step, cy = (c.y - oy) / step, rr = c.r / step;
       for (var yy = Math.max(0, Math.floor(cy - rr)); yy <= Math.min(h - 1, Math.ceil(cy + rr)); yy++) {
@@ -498,11 +504,16 @@
       ctx.fillStyle = 'rgba(59,130,246,0.18)'; ctx.fill();
       ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = 2; ctx.stroke();
     }
-    scoops.forEach(function (c) {
+    scoops.forEach(function (c, si) {
       ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
-      ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.strokeStyle = si === selectedScoop ? '#9f1239' : '#dc2626'; ctx.lineWidth = si === selectedScoop ? 3 : 2; ctx.stroke();
       ctx.fillStyle = 'rgba(220,38,38,0.12)'; ctx.fill();
       ctx.beginPath(); ctx.arc(c.x, c.y, 4, 0, Math.PI * 2); ctx.fillStyle = '#dc2626'; ctx.fill();
+      if (si === selectedScoop) {
+        var hx = c.x + c.r, hy = c.y;
+        ctx.fillStyle = '#fff'; ctx.strokeStyle = '#9f1239'; ctx.lineWidth = 2;
+        ctx.fillRect(hx - 6, hy - 6, 12, 12); ctx.strokeRect(hx - 6, hy - 6, 12, 12);
+      }
     });
     if (outline.length) {
       poly(outline, true);
@@ -672,7 +683,13 @@
   });
 
   // scoops
-  function scoopRadiusPx() { return 8 * PPM; }
+  var selectedScoop = -1;
+  function scoopDiameterMm() {
+    var v = parseFloat(($('to-scoop-diameter') || {}).value);
+    if (!isFinite(v)) v = 16;
+    return Math.max(4, Math.min(60, v));
+  }
+  function scoopRadiusPx() { return scoopDiameterMm() / 2 * PPM; }
   $('to-scoop-add').addEventListener('click', function () {
     if (!rect || outline.length < 3) return;
     snapshot();
@@ -708,7 +725,7 @@
     }
     chords(true); chords(false);
     if (best) {
-      var r = Math.max(6 * PPM, Math.min(10 * PPM, best.w * 0.6));
+      var r = scoopRadiusPx();
       if (best.horizontal) scoops.push({ x: best.b, y: best.t, r: r });
       else scoops.push({ x: best.t, y: best.b, r: r });
     }
@@ -769,18 +786,24 @@
     var s = hitScoop(p);
     if (s >= 0) {
       snapshot();
+      selectedScoop = s;
       var c = scoops[s];
       var d = Math.hypot(c.x - p[0], c.y - p[1]);
-      drag = { type: Math.abs(d - c.r) < 6 && d > 12 ? 'scoop-r' : 'scoop', i: s };
+      var onHandle = selectedScoop === s && Math.hypot(p[0] - (c.x + c.r), p[1] - c.y) < 12;
+      drag = { type: (onHandle || (Math.abs(d - c.r) < 6 && d > 12)) ? 'scoop-r' : 'scoop', i: s };
+      if ($('to-scoop-diameter')) $('to-scoop-diameter').value = (c.r / PPM * 2).toFixed(1);
+      drawEdit();
       editCanvas.setPointerCapture(ev.pointerId); ev.preventDefault();
+      return;
     }
+    if (selectedScoop >= 0) { selectedScoop = -1; drawEdit(); }
   });
   editCanvas.addEventListener('pointermove', function (ev) {
     if (!drag) return;
     var p = canvasPoint(editCanvas, ev);
     if (drag.type === 'pt') outline[drag.i] = p;
     else if (drag.type === 'scoop') { scoops[drag.i].x = p[0]; scoops[drag.i].y = p[1]; }
-    else if (drag.type === 'scoop-r') { var c = scoops[drag.i]; c.r = Math.max(2 * PPM, Math.min(30 * PPM, Math.hypot(c.x - p[0], c.y - p[1]))); }
+    else if (drag.type === 'scoop-r') { var c = scoops[drag.i]; c.r = Math.max(2 * PPM, Math.min(30 * PPM, Math.hypot(c.x - p[0], c.y - p[1]))); if ($('to-scoop-diameter')) $('to-scoop-diameter').value = (c.r / PPM * 2).toFixed(1); }
     pocketPreview(); drawEdit();
   });
   editCanvas.addEventListener('pointerup', function () { if (drag) { drag = null; changed(); } });
@@ -796,7 +819,12 @@
     ev.preventDefault();
   });
 
-  ['to-clearance'].forEach(function (id) { $(id).addEventListener('input', function () { pocketPreview(); drawEdit(); }); });
+  ['to-clearance', 'to-fill-gaps'].forEach(function (id) { if ($(id)) $(id).addEventListener('input', function () { pocketPreview(); drawEdit(); }); });
+  if ($('to-scoop-diameter')) $('to-scoop-diameter').addEventListener('input', function () {
+    if (selectedScoop < 0 || !scoops[selectedScoop]) return;
+    scoops[selectedScoop].r = scoopRadiusPx();
+    changed();
+  });
   form.addEventListener('change', function (ev) {
     if (ev.target && ev.target.id === 'to-detail') return;
   });
@@ -843,66 +871,224 @@
   }
 
   // Hooks for the multi-tool script (tool-outline-multi.js).
-  function components() {
-    if (!rect) return null;
-    var w = rect.w, h = rect.h;
-    var gray = grayOf(rect.data);
-    var m = Math.round(3 * PPM);
-    var inner = new Uint8Array(w * h);
-    for (var y = m; y < h - m; y++) for (var x = m; x < w - m; x++) inner[y * w + x] = 1;
-    var thr = otsu(gray, inner);
-    var vals = [];
-    for (var i = 0; i < w * h; i += 7) if (inner[i] && gray[i] > thr) vals.push(gray[i]);
-    vals.sort(function (a, b) { return a - b; });
-    var paperLevel = vals.length ? vals[Math.floor(vals.length / 2)] : 230;
-    var dark = [];
-    for (i = 0; i < w * h; i += 5) if (inner[i] && gray[i] <= thr) dark.push(gray[i]);
-    dark.sort(function (a, b) { return a - b; });
-    var toolLevel = dark.length ? dark[Math.floor(dark.length / 2)] : 40;
-    var t2 = Math.min(thr + 0.15 * (paperLevel - thr), paperLevel - 0.35 * (paperLevel - toolLevel));
-    t2 = Math.max(t2, thr - 10);
-    var mask = new Uint8Array(w * h);
-    for (i = 0; i < w * h; i++) mask[i] = (inner[i] && gray[i] <= t2) ? 1 : 0;
-    var r = Math.max(1, Math.round(0.6 * PPM));
-    mask = morph(mask, w, h, r, false);
-    mask = morph(mask, w, h, r, true);
-    mask = morph(mask, w, h, r + 1, true);
-    mask = morph(mask, w, h, r + 1, false);
+  function numInput(id, d) {
+    var el = $(id);
+    if (!el) return d;
+    var v = parseFloat(el.value);
+    return isFinite(v) ? v : d;
+  }
+
+  // Separable grayscale max (dilate) / min (erode) with edge replication.
+  function grayMorph(src, w, h, r, dilate) {
+    if (r < 1) return src;
+    var tmp = new Float32Array(w * h), out = new Float32Array(w * h);
+    var x, y, k, xx, yy, v, m;
+    for (y = 0; y < h; y++) {
+      for (x = 0; x < w; x++) {
+        v = src[y * w + x];
+        for (k = -r; k <= r; k++) {
+          xx = x + k; if (xx < 0) xx = 0; else if (xx >= w) xx = w - 1;
+          m = src[y * w + xx];
+          if (dilate ? m > v : m < v) v = m;
+        }
+        tmp[y * w + x] = v;
+      }
+    }
+    for (y = 0; y < h; y++) {
+      for (x = 0; x < w; x++) {
+        v = tmp[y * w + x];
+        for (k = -r; k <= r; k++) {
+          yy = y + k; if (yy < 0) yy = 0; else if (yy >= h) yy = h - 1;
+          m = tmp[yy * w + x];
+          if (dilate ? m > v : m < v) v = m;
+        }
+        out[y * w + x] = v;
+      }
+    }
+    return out;
+  }
+
+  /** Paper brightness estimate: grayscale closing on a downsampled image, scaled back up.
+   *  Dark tools smaller than the kernel are filled with nearby paper; slow shading stays. */
+  function backgroundEstimate(gray, w, h, radiusMm) {
+    var f = 4;
+    var sw = Math.ceil(w / f), sh = Math.ceil(h / f);
+    var small = new Float32Array(sw * sh);
+    for (var y = 0; y < sh; y++) {
+      for (var x = 0; x < sw; x++) {
+        var sum = 0, n = 0;
+        for (var yy = y * f; yy < Math.min(h, (y + 1) * f); yy++) {
+          for (var xx = x * f; xx < Math.min(w, (x + 1) * f); xx++) { sum += gray[yy * w + xx]; n++; }
+        }
+        small[y * sw + x] = sum / Math.max(1, n);
+      }
+    }
+    var r = Math.max(2, Math.round(radiusMm * PPM / f));
+    var closed = grayMorph(grayMorph(small, sw, sh, r, true), sw, sh, r, false);
+    var out = new Float32Array(w * h);
+    for (y = 0; y < h; y++) {
+      var fy = Math.min(sh - 1, Math.max(0, (y + 0.5) / f - 0.5));
+      var y0 = Math.floor(fy), y1 = Math.min(sh - 1, y0 + 1), ty = fy - y0;
+      for (x = 0; x < w; x++) {
+        var fx = Math.min(sw - 1, Math.max(0, (x + 0.5) / f - 0.5));
+        var x0 = Math.floor(fx), x1 = Math.min(sw - 1, x0 + 1), tx = fx - x0;
+        var a = closed[y0 * sw + x0] * (1 - tx) + closed[y0 * sw + x1] * tx;
+        var b = closed[y1 * sw + x0] * (1 - tx) + closed[y1 * sw + x1] * tx;
+        out[y * w + x] = a * (1 - ty) + b * ty;
+      }
+    }
+    return out;
+  }
+
+  function labelComponents(mask, w, h) {
     var labels = new Int32Array(w * h), cur = 0, comps = [];
     var stack = new Int32Array(w * h);
-    var minArea = parseFloat(($('to-min-area') || {}).value) || 40;
-    var minPx = minArea * PPM * PPM;
-    for (i = 0; i < w * h; i++) {
+    for (var i = 0; i < w * h; i++) {
       if (!mask[i] || labels[i]) continue;
       cur++;
       var sp = 0, count = 0, sx = 0, sy = 0;
+      var minX = w, minY = h, maxX = 0, maxY = 0, touch = false;
       stack[sp++] = i; labels[i] = cur;
       while (sp) {
         var p = stack[--sp];
         count++;
         var px = p % w, py = (p - px) / w;
         sx += px; sy += py;
+        if (px < minX) minX = px; if (px > maxX) maxX = px;
+        if (py < minY) minY = py; if (py > maxY) maxY = py;
+        if (px === 0 || py === 0 || px === w - 1 || py === h - 1) touch = true;
         if (px > 0 && mask[p - 1] && !labels[p - 1]) { labels[p - 1] = cur; stack[sp++] = p - 1; }
         if (px < w - 1 && mask[p + 1] && !labels[p + 1]) { labels[p + 1] = cur; stack[sp++] = p + 1; }
         if (py > 0 && mask[p - w] && !labels[p - w]) { labels[p - w] = cur; stack[sp++] = p - w; }
         if (py < h - 1 && mask[p + w] && !labels[p + w]) { labels[p + w] = cur; stack[sp++] = p + w; }
       }
-      if (count >= minPx) comps.push({ label: cur, count: count, cx: sx / count, cy: sy / count });
+      comps.push({ label: cur, count: count, cx: sx / count, cy: sy / count, box: [minX, minY, maxX, maxY], touch: touch });
     }
-    comps.sort(function (a, b) { return b.count - a.count; });
+    return { labels: labels, comps: comps };
+  }
+
+  function boxGap(a, b) {
+    var dx = Math.max(0, Math.max(a[0] - b[2], b[0] - a[2]));
+    var dy = Math.max(0, Math.max(a[1] - b[3], b[1] - a[3]));
+    return Math.hypot(dx, dy);
+  }
+
+  function simplifyContour(cont) {
+    var eps = detailEpsilon();
+    var pts = simplifyClosed(cont, eps), tries = 0;
+    while (pts.length > 80 && tries++ < 16) { eps *= 1.25; pts = simplifyClosed(cont, eps); }
+    tries = 0;
+    while (pts.length < 8 && eps > 0.2 && tries++ < 12) { eps *= 0.75; pts = simplifyClosed(cont, eps); }
+    return pts;
+  }
+
+  function components() {
+    if (!rect) return null;
+    var w = rect.w, h = rect.h;
+    var gray = grayOf(rect.data);
+    var bg = backgroundEstimate(gray, w, h, 28);
+    var norm = new Uint8Array(w * h);
+    for (var i = 0; i < w * h; i++) {
+      var v = gray[i] / Math.max(8, bg[i]) * 255;
+      norm[i] = v > 255 ? 255 : Math.round(v);
+    }
+    // Tools are clearly darker than the normalised paper (about 255). Shading stays near 255.
+    var thr = 0.72 * 255;
+    var mask = new Uint8Array(w * h);
+    for (i = 0; i < w * h; i++) mask[i] = norm[i] < thr ? 1 : 0;
+    // Light close joins thin broken features; small open removes specks.
+    var rc = Math.max(1, Math.round(0.35 * PPM));
+    mask = morph(mask, w, h, rc, true);
+    mask = morph(mask, w, h, rc, false);
+    var ro = Math.max(1, Math.round(0.25 * PPM));
+    mask = morph(mask, w, h, ro, false);
+    mask = morph(mask, w, h, ro, true);
+
+    var lab = labelComponents(mask, w, h);
+    var labels = lab.labels;
+    var minArea = numInput('to-min-area', 40);
+    var minPx = minArea * PPM * PPM;
+    var smallPx = Math.max(4, minArea * 0.15) * PPM * PPM;
+    var margin = numInput('to-edge-margin', 4) * PPM;
+    var mergeGap = numInput('to-merge-gap', 3) * PPM;
+
+    var kept = [];
+    lab.comps.forEach(function (c) {
+      var b = c.box;
+      var edgeDist = Math.min(b[0], b[1], w - 1 - b[2], h - 1 - b[3]);
+      var bw = b[2] - b[0] + 1, bh = b[3] - b[1] + 1;
+      var thin = Math.min(bw, bh) <= 3 * PPM;
+      if (c.touch) return;
+      if (edgeDist <= margin && (c.count < minPx * 4 || thin)) return;
+      if (edgeDist <= margin && thin) return;
+      if (c.count < smallPx) return;
+      c.area = c.count / (PPM * PPM);
+      kept.push(c);
+    });
+
+    // Union-find groups: merge when bounding boxes are closer than the merge gap,
+    // then confirm with a dilated overlap so distant diagonal boxes do not join.
+    var parent = kept.map(function (_, i) { return i; });
+    function find(i) { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; }
+    function unite(a, b) { a = find(a); b = find(b); if (a !== b) parent[b] = a; }
+
+    function dilatedTouches(a, b, gap) {
+      var pad = Math.ceil(gap) + 2;
+      var x0 = Math.max(0, Math.min(a.box[0], b.box[0]) - pad);
+      var y0 = Math.max(0, Math.min(a.box[1], b.box[1]) - pad);
+      var x1 = Math.min(w - 1, Math.max(a.box[2], b.box[2]) + pad);
+      var y1 = Math.min(h - 1, Math.max(a.box[3], b.box[3]) + pad);
+      var ww = x1 - x0 + 1, hh = y1 - y0 + 1;
+      var ma = new Uint8Array(ww * hh), mb = new Uint8Array(ww * hh);
+      for (var y = y0; y <= y1; y++) {
+        for (var x = x0; x <= x1; x++) {
+          var L = labels[y * w + x];
+          if (L === a.label) ma[(y - y0) * ww + (x - x0)] = 1;
+          else if (L === b.label) mb[(y - y0) * ww + (x - x0)] = 1;
+        }
+      }
+      var rr = Math.max(1, Math.round(gap / 2));
+      ma = morph(ma, ww, hh, rr, true);
+      for (var k = 0; k < ww * hh; k++) if (ma[k] && mb[k]) return true;
+      mb = morph(mb, ww, hh, rr, true);
+      for (k = 0; k < ww * hh; k++) if (mb[k] && ma[k]) return true;
+      return false;
+    }
+
+    for (var i1 = 0; i1 < kept.length; i1++) {
+      for (var j1 = i1 + 1; j1 < kept.length; j1++) {
+        if (mergeGap <= 0) continue;
+        if (boxGap(kept[i1].box, kept[j1].box) > mergeGap) continue;
+        if (dilatedTouches(kept[i1], kept[j1], mergeGap)) unite(i1, j1);
+      }
+    }
+
+    var groups = {};
+    kept.forEach(function (c, i) {
+      var g = find(i);
+      if (!groups[g]) groups[g] = [];
+      groups[g].push(c);
+    });
     var out = [];
-    comps.forEach(function (c) {
+    Object.keys(groups).forEach(function (g) {
+      var members = groups[g];
+      var big = members.some(function (c) { return c.count >= minPx; });
+      if (!big) return;
       var blob = new Uint8Array(w * h);
-      for (var k = 0; k < w * h; k++) blob[k] = labels[k] === c.label ? 1 : 0;
+      var set = {};
+      members.forEach(function (c) { set[c.label] = true; });
+      var count = 0;
+      for (var k = 0; k < w * h; k++) if (set[labels[k]]) { blob[k] = 1; count++; }
+      if (members.length > 1 && mergeGap > 0) {
+        var rr = Math.max(1, Math.round(mergeGap / 2));
+        blob = morph(blob, w, h, rr, true);
+        blob = morph(blob, w, h, rr, false);
+      }
       var cont = traceOuter(blob, w, h);
       if (!cont) return;
-      var eps = detailEpsilon();
-      var pts = simplifyClosed(cont, eps), tries = 0;
-      while (pts.length > 80 && tries++ < 16) { eps *= 1.25; pts = simplifyClosed(cont, eps); }
-      tries = 0;
-      while (pts.length < 8 && eps > 0.2 && tries++ < 12) { eps *= 0.75; pts = simplifyClosed(cont, eps); }
-      out.push({ contour: cont, outline: pts, area: c.count / (PPM * PPM), cx: c.cx, cy: c.cy });
+      out.push({ contour: cont, outline: simplifyContour(cont), area: count / (PPM * PPM), parts: members.length });
     });
+    out.sort(function (a, b) { return b.area - a.area; });
     return out;
   }
 
@@ -916,7 +1102,8 @@
     current: function () {
       return {
         outline: outline.map(function (p) { return [+(p[0] / PPM).toFixed(3), +(p[1] / PPM).toFixed(3)]; }),
-        scoops: scoops.map(function (c) { return { x: +(c.x / PPM).toFixed(3), y: +(c.y / PPM).toFixed(3), r: +(c.r / PPM).toFixed(3) }; })
+        scoops: scoops.map(function (c) { return { x: +(c.x / PPM).toFixed(3), y: +(c.y / PPM).toFixed(3), r: +(c.r / PPM).toFixed(3) }; }),
+        fill_gaps: parseFloat(($('to-fill-gaps') || {}).value) || 0
       };
     },
     /** Load a shape (mm) into the point editor. */

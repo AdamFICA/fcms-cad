@@ -136,6 +136,17 @@ function cad_bin_autoname(array $s): array {
             $slug = rtrim(substr($slug, 0, 63 - strlen($suffix)), '-_') . $suffix;
         }
     }
+    $lift = '';
+    if (!empty($s['lift_handle'])) {
+        $lift .= '-handle';
+    }
+    if (!empty($s['lift_notch'])) {
+        $lift .= '-notch';
+    }
+    if ($lift !== '') {
+        $title .= $lift;
+        $slug = rtrim(substr($slug, 0, 63 - strlen($lift)), '-_') . $lift;
+    }
     return [
         'slug' => $slug,
         'title' => $title,

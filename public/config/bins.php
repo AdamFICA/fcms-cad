@@ -701,7 +701,223 @@ function cad_bin_resolve(array $in): array {
     $s['sizes'] = $sizes;
     $s['volume_ml'] = $vol / 1000.0;
 
+    cad_bin_lift_resolve($in, $s, $errors, $warnings);
     return ['ok' => $errors === [], 'errors' => $errors, 'warnings' => $warnings, 'spec' => $s];
+}
+
+
+/** Lift options: center handle and finger notches. Both off by default. */
+function cad_bin_lift_enabled(array $in, string $key): bool {
+    $v = $in[$key] ?? false;
+    if (is_array($v)) {
+        $v = end($v);
+    }
+    return in_array($v, [true, 1, '1', 'true', 'on'], true);
+}
+
+function cad_bin_lift_num(array $in, string $key, float $default, float $lo, float $hi, string $label, array &$errors): float {
+    $v = $in[$key] ?? null;
+    if (is_string($v)) {
+        $v = trim($v);
+    }
+    if ($v === null || $v === '') {
+        return $default;
+    }
+    if (is_array($v) || !is_numeric($v) || !is_finite((float)$v)) {
+        $errors[] = $label . ' must be a number.';
+        return $default;
+    }
+    $v = (float)$v;
+    if ($v < $lo || $v > $hi) {
+        $errors[] = $label . ' must be from ' . cad_bin_fmt($lo) . ' to ' . cad_bin_fmt($hi) . ' mm.';
+        $v = max($lo, min($hi, $v));
+    }
+    return round($v, 2);
+}
+
+function cad_bin_lift_axis(array $in, string $key): string {
+    $axis = cad_bin_str($in, $key, 'auto');
+    return in_array($axis, ['auto', 'x', 'y'], true) ? $axis : 'auto';
+}
+
+/** Resolve the Lift options into $s['lift']. Nothing is added when both are off. */
+function cad_bin_lift_resolve(array $in, array &$s, array &$errors, array &$warnings): void {
+    $handle = cad_bin_lift_enabled($in, 'lift_handle');
+    $notch = cad_bin_lift_enabled($in, 'lift_notch');
+    if (!$handle && !$notch) {
+        return;
+    }
+    [$ix0, $iy0, $ix1, $iy1] = $s['inner'];
+    $H = (float)$s['H'];
+    $floorZ = (float)$s['floor_z'];
+    $div = (float)$s['divider'];
+    $lift = [];
+
+    if ($handle) {
+        $axisIn = cad_bin_lift_axis($in, 'lift_handle_axis');
+        $t = cad_bin_lift_num($in, 'lift_handle_thickness', 6.0, 3.0, 16.0, 'Handle thickness', $errors);
+        $below = cad_bin_lift_num($in, 'lift_handle_below_rim', 0.0, 0.0, 10.0, 'Handle top below the rim', $errors);
+        $gap = cad_bin_lift_num($in, 'lift_handle_gap', 25.0, 10.0, 60.0, 'Handle finger gap', $errors);
+        $cx = ($ix0 + $ix1) / 2;
+        $cy = ($iy0 + $iy1) / 2;
+        // A divider along the middle line is merged with the handle.
+        $near = function (array $ps, float $c) use ($t, $div): ?float {
+            $best = null;
+            foreach ($ps as $p) {
+                if (abs($p - $c) <= $t / 2 + $div / 2 + 0.5 && ($best === null || abs($p - $c) < abs($best - $c))) {
+                    $best = (float)$p;
+                }
+            }
+            return $best;
+        };
+        $mv = $near($s['v'], $cx); // vertical divider, runs along Y
+        $mh = $near($s['h'], $cy); // horizontal divider, runs along X
+        $axis = $axisIn;
+        if ($axis === 'auto') {
+            if ($mv !== null && $mh === null) {
+                $axis = 'y';
+            } elseif ($mh !== null && $mv === null) {
+                $axis = 'x';
+            } else {
+                // Along the longer inside side; X when square, which keeps the handle off the front scoop and back label tabs.
+                $axis = ($ix1 - $ix0) >= ($iy1 - $iy0) - 1e-6 ? 'x' : 'y';
+            }
+        }
+        $m = $axis === 'x' ? $mh : $mv;
+        $pos = $m !== null ? $m : ($axis === 'x' ? $cy : $cx);
+        $merged = $m !== null;
+        $width = $merged ? max($t, $div) : $t;
+        $top = $H - $below;
+        $under = $top - $t;
+        $divTop = (float)$s['div_top'];
+        // Supports: the two outer walls, plus crossing dividers that reach the underside of the bar.
+        $lo = $axis === 'x' ? $ix0 : $iy0;
+        $hi = $axis === 'x' ? $ix1 : $iy1;
+        $cross = [];
+        if ($divTop >= $under - 0.01) {
+            foreach (($axis === 'x' ? $s['v'] : $s['h']) as $p) {
+                $cross[] = [(float)$p - $div / 2, (float)$p + $div / 2];
+            }
+        }
+        usort($cross, fn($a, $b) => $a[0] <=> $b[0]);
+        $spans = [];
+        $cursor = $lo;
+        foreach ($cross as [$a, $b]) {
+            if ($a - $cursor >= 6.0) {
+                $spans[] = [$cursor, $a];
+            }
+            $cursor = max($cursor, $b);
+        }
+        if ($hi - $cursor >= 6.0) {
+            $spans[] = [$cursor, $hi];
+        }
+        if (!$spans) {
+            $spans[] = [$lo, $hi];
+        }
+        // Circular arch with a 45° tangent at each support: rise = 0.2071 × span.
+        $riseMax = max(0.0, $under - ($floorZ + 1.5));
+        $arch = [];
+        $shallow = false;
+        foreach ($spans as [$a, $b]) {
+            $rise = 0.2071 * ($b - $a);
+            if ($rise > $riseMax) {
+                $rise = $riseMax;
+                $shallow = true;
+            }
+            $window = null;
+            if ($merged && $divTop > $under - $gap + 0.5) {
+                $ww = min(80.0, ($b - $a) - 8.0);
+                if ($ww >= 8.0) {
+                    $window = [($a + $b) / 2 - $ww / 2, ($a + $b) / 2 + $ww / 2];
+                }
+            }
+            $arch[] = ['a' => $a, 'b' => $b, 'rise' => $rise, 'window' => $window];
+        }
+        if ($under - $floorZ < 15.0) {
+            $warnings[] = 'The bin is too short for a ' . cad_bin_fmt($gap) . ' mm finger gap under the handle: only ' . cad_bin_fmt(max(0.0, $under - $floorZ)) . ' mm is available between the handle underside and the floor. Increase the height or reduce the finger gap or handle thickness.';
+        }
+        if ($shallow) {
+            $warnings[] = 'The arched underside of the handle was flattened because the bin is short; the handle may need support or bridging when printed.';
+        }
+        if ($s['diags']) {
+            $warnings[] = 'The center handle crosses the diagonal dividers, so the finger space under the handle is interrupted where they meet it.';
+        }
+        if ($merged) {
+            $warnings[] = 'The center handle is merged with the divider along the same line; a finger opening is cut through that divider under the handle.';
+        }
+        $lift['handle'] = [
+            'axis' => $axis, 'pos' => $pos, 'thickness' => $t, 'width' => $width, 'below' => $below, 'gap' => $gap,
+            'top' => $top, 'under' => $under, 'merged' => $merged, 'spans' => $arch,
+            'gap_bottom' => max($under - $gap, $floorZ + 1.0),
+        ];
+        $s['lift_handle_axis'] = $axisIn;
+        $s['lift_handle_thickness'] = $t;
+        $s['lift_handle_below_rim'] = $below;
+        $s['lift_handle_gap'] = $gap;
+    }
+
+    if ($notch) {
+        $axisIn = cad_bin_lift_axis($in, 'lift_notch_axis');
+        $axis = $axisIn;
+        if ($axis === 'auto') {
+            // Short sides: left/right walls when the bin is deeper than wide, otherwise front/back.
+            $axis = ($iy1 - $iy0) > ($ix1 - $ix0) + 1e-6 ? 'x' : 'y';
+        }
+        $w = cad_bin_lift_num($in, 'lift_notch_width', 20.0, 8.0, 80.0, 'Notch width', $errors);
+        $depth = cad_bin_lift_num($in, 'lift_notch_depth', 15.0, 4.0, 60.0, 'Notch depth', $errors);
+        $c = $axis === 'x' ? ($iy0 + $iy1) / 2 : ($ix0 + $ix1) / 2;
+        $coord = $axis === 'x' ? 1 : 0;
+        $limit = $w / 2;
+        $blocked = false;
+        // Compartment walls that meet the notched outer walls: keep the notch inside the compartment at the centre.
+        $walls = $axis === 'x' ? [[$ix0, $c], [$ix1, $c]] : [[$c, $iy0], [$c, $iy1]];
+        foreach ($walls as [$px, $py]) {
+            $found = false;
+            foreach ($s['compartments'] as $comp) {
+                if (!cad_bin_point_in($comp, $px + ($px === $ix0 ? 0.05 : ($px === $ix1 ? -0.05 : 0.0)), $py + ($py === $iy0 ? 0.05 : ($py === $iy1 ? -0.05 : 0.0)))) {
+                    continue;
+                }
+                $found = true;
+                $vals = [];
+                foreach ($comp as $pt) {
+                    $onWall = $axis === 'x' ? (abs($pt[0] - $ix0) < 0.01 || abs($pt[0] - $ix1) < 0.01) : (abs($pt[1] - $iy0) < 0.01 || abs($pt[1] - $iy1) < 0.01);
+                    if ($onWall) {
+                        $vals[] = $pt[$coord];
+                    }
+                }
+                if (count($vals) >= 2) {
+                    $limit = min($limit, $c - min($vals) - 1.0, max($vals) - $c - 1.0);
+                }
+                break;
+            }
+            if (!$found) {
+                $blocked = true;
+            }
+        }
+        if ($blocked || $limit < 4.0) {
+            $errors[] = 'A divider meets the wall at the centre of the finger notches, so a notch there would open into the next compartment. Move the divider or choose the other notch sides.';
+        } elseif ($limit < $w / 2 - 1e-6) {
+            $warnings[] = 'Finger notch width reduced from ' . cad_bin_fmt($w) . ' to ' . cad_bin_fmt(2 * $limit) . ' mm so each notch stays inside one compartment.';
+            $w = round(2 * $limit, 2);
+        }
+        $bottom = $H - $depth;
+        $minBottom = $floorZ + 1.5;
+        if ($bottom < $minBottom) {
+            $warnings[] = 'Finger notch depth reduced from ' . cad_bin_fmt($depth) . ' to ' . cad_bin_fmt(max(0.0, $H - $minBottom)) . ' mm so the notches stay above the floor.';
+            $bottom = $minBottom;
+            $depth = $H - $bottom;
+        }
+        if ($depth < 3.0) {
+            $errors[] = 'The bin is too short for finger notches above the floor.';
+        }
+        $lift['notch'] = ['axis' => $axis, 'width' => $w, 'depth' => $depth, 'bottom' => $bottom, 'center' => $c];
+        $s['lift_notch_axis'] = $axisIn;
+        $s['lift_notch_width'] = $w;
+        $s['lift_notch_depth'] = $depth;
+    }
+    $s['lift'] = $lift;
+    $s['lift_handle'] = $handle;
+    $s['lift_notch'] = $notch;
 }
 
 function cad_bin_script(array $s): array {
@@ -1193,6 +1409,135 @@ function cad_bin_script(array $s): array {
         }
     }
 
+
+    // Lift options: center handle and finger notches (both off by default).
+    if (!empty($s['lift']['handle'])) {
+        $hd = $s['lift']['handle'];
+        $alongX = $hd['axis'] === 'x';
+        $pos = (float)$hd['pos'];
+        $bw = (float)$hd['width'];
+        $hTop = (float)$hd['top'];
+        $under = (float)$hd['under'];
+        $low = $under;
+        foreach ($hd['spans'] as $sp) {
+            $low = min($low, $under - (float)$sp['rise']);
+        }
+        $first = $hd['spans'][0];
+        $last = $hd['spans'][count($hd['spans']) - 1];
+        $a0 = (float)$first['a'] - 0.6;
+        $b0 = (float)$last['b'] + 0.6;
+        // Side profile of the bar in the vertical plane along its span.
+        $prof = function (string $name, float $off, array $pts) use ($add, $mm, $alongX): void {
+            $add('sketch.create', ['plane' => $alongX ? 'XZ' : 'YZ', 'name' => $name, 'offset' => $mm($off)]);
+            $add('sketch.line', ['points' => array_map(fn($p) => $alongX ? [$mm($p[0]), $mm(-$p[1])] : [$mm($p[0]), $mm($p[1])], $pts), 'closed' => true]);
+            $add('sketch.finish', new stdClass());
+        };
+        $prof('LiftHandle', $pos, [[$a0, $low], [$b0, $low], [$b0, $hTop], [$a0, $hTop]]);
+        $add('solid.extrude', ['distance' => $mm($bw), 'direction' => 'symmetric', 'operation' => 'join', 'targets' => [$body], 'name' => 'LiftHandle']);
+        // Arch sampler: circular arc, highest (under) in the middle of the span.
+        $arcZ = function (array $sp, float $u) use ($under): float {
+            $a = (float)$sp['a']; $b = (float)$sp['b']; $rise = (float)$sp['rise'];
+            if ($rise < 0.05) {
+                return $under;
+            }
+            $half = ($b - $a) / 2;
+            $R = ($half * $half + $rise * $rise) / (2 * $rise);
+            $zc = $under - $R;
+            $d = $u - ($a + $b) / 2;
+            return $zc + sqrt(max(0.0, $R * $R - $d * $d));
+        };
+        $k = 0;
+        foreach ($hd['spans'] as $sp) {
+            $k++;
+            if ($hd['merged']) {
+                if ($sp['window'] === null) {
+                    continue;
+                }
+                [$wa, $wb] = $sp['window'];
+                $zb = (float)$hd['gap_bottom'];
+            } else {
+                $wa = (float)$sp['a'] - 0.01;
+                $wb = (float)$sp['b'] + 0.01;
+                $zb = $low - 1.0;
+            }
+            $pts = [[$wa, $zb]];
+            $n = 24;
+            for ($i = 0; $i <= $n; $i++) {
+                $u = $wa + ($wb - $wa) * $i / $n;
+                $pts[] = [$u, $arcZ($sp, $u)];
+            }
+            $pts[] = [$wb, $zb];
+            $prof('LiftHandleGap' . $k, $pos, $pts);
+            $add('solid.extrude', ['distance' => $mm($bw + 0.6), 'direction' => 'symmetric', 'operation' => 'cut', 'targets' => [$body], 'name' => 'LiftHandleGap' . $k]);
+        }
+        // Rounded top edges of the bar.
+        $fr = min(1.6, (float)$hd['thickness'] / 3);
+        $mid = ((float)$first['a'] + (float)$first['b']) / 2;
+        if ($alongX) {
+            $picks = [[$mid, $pos - $bw / 2, $hTop], [$mid, $pos + $bw / 2, $hTop]];
+        } else {
+            $picks = [[$pos - $bw / 2, $mid, $hTop], [$pos + $bw / 2, $mid, $hTop]];
+        }
+        $add('solid.fillet', ['edges' => array_map(fn($p) => array_map(fn($v) => round($v, 4), $p), $picks), 'radius' => $mm($fr), 'tangent_chain' => true, 'name' => 'LiftHandleRound']);
+    }
+
+    if (!empty($s['lift']['notch'])) {
+        $nd = $s['lift']['notch'];
+        $sidesX = $nd['axis'] === 'x';
+        $nw = (float)$nd['width'];
+        $nb = (float)$nd['bottom'];
+        $nc = (float)$nd['center'];
+        $r = min($nw / 2, $H - $nb);
+        $ztop = (float)$s['top'] + 1.0;
+        $ovn = $s['overhang'] ?? ['front' => 0.0, 'back' => 0.0, 'left' => 0.0, 'right' => 0.0];
+        $uShape = function (string $name, string $plane, float $off) use ($add, $mm, $nw, $nb, $nc, $r, $ztop, $sidesX, $H): void {
+            $add('sketch.create', ['plane' => $plane, 'name' => $name, 'offset' => $mm($off)]);
+            // U shape: straight sides, rounded bottom corners (radius r), flat between them when r < width / 2.
+            $rc = min($nw / 2, max(2.0, ($H - $nb) * 0.6));
+            $pts = [[$nc - $nw / 2, $ztop], [$nc - $nw / 2, $nb + $rc]];
+            $steps = 8;
+            for ($i = 1; $i <= $steps; $i++) {
+                $ang = M_PI + (M_PI / 2) * $i / $steps;
+                $pts[] = [$nc - $nw / 2 + $rc + $rc * cos($ang), $nb + $rc + $rc * sin($ang)];
+            }
+            for ($i = 0; $i <= $steps; $i++) {
+                $ang = 1.5 * M_PI + (M_PI / 2) * $i / $steps;
+                $pts[] = [$nc + $nw / 2 - $rc + $rc * cos($ang), $nb + $rc + $rc * sin($ang)];
+            }
+            $pts[] = [$nc + $nw / 2, $ztop];
+            $clean = [];
+            foreach ($pts as $pt) {
+                if (!$clean || hypot($pt[0] - $clean[count($clean) - 1][0], $pt[1] - $clean[count($clean) - 1][1]) > 1e-4) {
+                    $clean[] = $pt;
+                }
+            }
+            $pts = $clean;
+            // XZ sketch y is -Z.
+            $add('sketch.line', ['points' => array_map(fn($p) => $plane === 'XZ' ? [$mm($p[0]), $mm(-$p[1])] : [$mm($p[0]), $mm($p[1])], $pts), 'closed' => true]);
+            $add('sketch.finish', new stdClass());
+        };
+        if ($sidesX) {
+            $xL = -$W / 2 - (float)$ovn['left'] - 1.0;
+            $xR = $W / 2 + (float)$ovn['right'] + 1.0;
+            $inL = $s['inner'][0] + 0.4;
+            $inR = $s['inner'][2] - 0.4;
+            $uShape('LiftNotchLeft', 'YZ', $xL);
+            $add('solid.extrude', ['distance' => $mm($inL - $xL), 'operation' => 'cut', 'targets' => [$body], 'name' => 'LiftNotchLeft']);
+            $uShape('LiftNotchRight', 'YZ', $xR);
+            $add('solid.extrude', ['distance' => $mm($xR - $inR), 'direction' => 'negative', 'operation' => 'cut', 'targets' => [$body], 'name' => 'LiftNotchRight']);
+        } else {
+            // XZ normal is +Y.
+            $yF = -$D / 2 - (float)$ovn['front'] - 1.0;
+            $yB = $D / 2 + (float)$ovn['back'] + 1.0;
+            $inF = $s['inner'][1] + 0.4;
+            $inB = $s['inner'][3] - 0.4;
+            $uShape('LiftNotchFront', 'XZ', $yF);
+            $add('solid.extrude', ['distance' => $mm($inF - $yF), 'operation' => 'cut', 'targets' => [$body], 'name' => 'LiftNotchFront']);
+            $uShape('LiftNotchBack', 'XZ', $yB);
+            $add('solid.extrude', ['distance' => $mm($yB - $inB), 'direction' => 'negative', 'operation' => 'cut', 'targets' => [$body], 'name' => 'LiftNotchBack']);
+        }
+    }
+
     $metadata = [
         'generator' => 'gridfinity-bin',
         'grid' => [$gx, $gy],
@@ -1223,6 +1568,12 @@ function cad_bin_basename(array $s): string {
                 $name .= '-' . $short . str_replace('.', 'p', cad_bin_fmt((float)$s['overhang'][$side]));
             }
         }
+    }
+    if (!empty($s['lift_handle'])) {
+        $name .= '-handle';
+    }
+    if (!empty($s['lift_notch'])) {
+        $name .= '-notch';
     }
     return $name;
 }
@@ -1299,6 +1650,17 @@ function cad_bin_description(array $s): string {
         $t .= 'Overhang above the standard Gridfinity feet: ' . cad_bin_overhang_label($o) . '. Upper body '
             . cad_bin_fmt($s['W'] + $o['left'] + $o['right']) . ' × ' . cad_bin_fmt($s['D'] + $o['front'] + $o['back']) . ' mm. ';
     }
+    if (!empty($s['lift']['handle'])) {
+        $hd = $s['lift']['handle'];
+        $t .= 'Center handle along ' . strtoupper($hd['axis']) . ', ' . cad_bin_fmt((float)$hd['thickness']) . ' mm thick, top '
+            . ((float)$hd['below'] > 0 ? cad_bin_fmt((float)$hd['below']) . ' mm below the rim' : 'flush with the rim')
+            . ', ' . cad_bin_fmt((float)$hd['gap']) . ' mm finger gap under an arched underside. ';
+    }
+    if (!empty($s['lift']['notch'])) {
+        $nd = $s['lift']['notch'];
+        $t .= 'Finger notches ' . cad_bin_fmt((float)$nd['width']) . ' mm wide × ' . cad_bin_fmt((float)$nd['depth']) . ' mm deep on the '
+            . ($nd['axis'] === 'x' ? 'left and right' : 'front and back') . ' walls' . ($s['lip'] ? ' (cut through the stacking lip)' : '') . '. ';
+    }
     if ($s['magnets'] !== 'none') {
         $t .= $s['magnet_count'] . ' foot magnet holes, 6 × 2 mm (' . ($s['magnets'] === 'four' ? '4 per unit' : 'bin corners only') . ').';
     }
@@ -1327,6 +1689,8 @@ function cad_bin_params(array $s): array {
         'layout', 'cols', 'rows', 'vdivs', 'hdivs', 'diag', 'divider_height', 'fillet', 'corner_r',
         'label_tab', 'scoop', 'magnets', 'count',
         'overhang_enabled', 'overhang_front', 'overhang_back', 'overhang_left', 'overhang_right',
+        'lift_handle', 'lift_handle_axis', 'lift_handle_thickness', 'lift_handle_below_rim', 'lift_handle_gap',
+        'lift_notch', 'lift_notch_axis', 'lift_notch_width', 'lift_notch_depth',
     ]));
 }
 
@@ -1700,6 +2064,34 @@ function cad_bin_page(array $user): void {
     $h .= '<p class="small muted">This bin stacks into a standard Gridfinity bin below it. The top stacking lip follows the extended body, so a bin placed on top of this one will have extra room on the extended sides.</p>';
     $h .= '</details>';
 
+    $liftH = !empty($spec['lift_handle']);
+    $liftN = !empty($spec['lift_notch']);
+    $h .= '<details class="panel bin-lift" id="bin-lift"' . (($liftH || $liftN) ? ' open' : '') . '><summary style="cursor:pointer"><strong>Lift</strong> <span class="small muted">(optional, off by default)</span></summary>';
+    $h .= '<p class="small muted">Make a stacked bin easier to lift out of the bin below it.</p>';
+    $h .= '<label class="check"><input type="hidden" name="lift_handle" value="0"><input type="checkbox" name="lift_handle" value="1"' . $chk($liftH) . '> Center handle</label>';
+    $h .= '<p class="small muted">A bar across the middle of the bin near the rim, with an arched underside so it prints without supports. If a divider runs along the same middle line, the handle is merged with it and a finger opening is cut through that divider.</p>';
+    $h .= '<div class="bracket-fields">';
+    $h .= '<label>Handle direction<select name="lift_handle_axis">';
+    foreach (['auto' => 'Auto (along the longer side)', 'x' => 'Along X (left to right)', 'y' => 'Along Y (front to back)'] as $k => $lab) {
+        $h .= '<option value="' . $k . '"' . $sel($k, (string)($spec['lift_handle_axis'] ?? 'auto')) . '>' . cad_h($lab) . '</option>';
+    }
+    $h .= '</select></label>';
+    $h .= '<label>Handle thickness (mm)<input type="number" step="0.5" min="3" max="16" name="lift_handle_thickness" value="' . cad_h(cad_bin_fmt((float)($spec['lift_handle_thickness'] ?? 6.0))) . '"><span class="small muted">Default 6 mm. The top edges are rounded.</span></label>';
+    $h .= '<label>Handle top below the rim (mm)<input type="number" step="0.5" min="0" max="10" name="lift_handle_below_rim" value="' . cad_h(cad_bin_fmt((float)($spec['lift_handle_below_rim'] ?? 0.0))) . '"><span class="small muted">0 = flush with the rim, always below the top of the stacking lip.</span></label>';
+    $h .= '<label>Finger gap under the handle (mm)<input type="number" step="1" min="10" max="60" name="lift_handle_gap" value="' . cad_h(cad_bin_fmt((float)($spec['lift_handle_gap'] ?? 25.0))) . '"><span class="small muted">Default 25 mm from the handle underside down.</span></label>';
+    $h .= '</div>';
+    $h .= '<label class="check"><input type="hidden" name="lift_notch" value="0"><input type="checkbox" name="lift_notch" value="1"' . $chk($liftN) . '> Finger notches</label>';
+    $h .= '<p class="small muted">U-shaped cutouts from the top down into two opposite outer walls, centered. Notches remove part of the stacking lip on those sides.</p>';
+    $h .= '<div class="bracket-fields">';
+    $h .= '<label>Notch sides<select name="lift_notch_axis">';
+    foreach (['auto' => 'Auto (short sides)', 'x' => 'Left and right', 'y' => 'Front and back'] as $k => $lab) {
+        $h .= '<option value="' . $k . '"' . $sel($k, (string)($spec['lift_notch_axis'] ?? 'auto')) . '>' . cad_h($lab) . '</option>';
+    }
+    $h .= '</select></label>';
+    $h .= '<label>Notch width (mm)<input type="number" step="1" min="8" max="80" name="lift_notch_width" value="' . cad_h(cad_bin_fmt((float)($spec['lift_notch_width'] ?? 20.0))) . '"></label>';
+    $h .= '<label>Notch depth (mm)<input type="number" step="1" min="4" max="60" name="lift_notch_depth" value="' . cad_h(cad_bin_fmt((float)($spec['lift_notch_depth'] ?? 15.0))) . '"><span class="small muted">Below the rim. Default 15 mm.</span></label>';
+    $h .= '</div></details>';
+
     $h .= '<section class="panel"><h2>4. Generate</h2>';
     $h .= '<div class="actions preview-actions"><button class="btn secondary" type="submit" name="action" value="render">Preview</button></div>';
     $h .= '<p class="small muted">Preview builds the bin from the options above and shows an isometric picture in the preview panel. Nothing is downloaded.</p>';
@@ -1756,6 +2148,14 @@ function cad_bin_spec_rows(array $r): array {
         ['Vertical corner radius', $s['corner_r'] > 0 ? cad_bin_fmt((float)$s['corner_r'], 1) . ' mm' : 'off'],
         ['Approx. capacity', cad_bin_fmt($vol, $vol < 10.0 ? 1 : 0) . ' ml'],
     ];
+    if (!empty($s['lift']['handle'])) {
+        $hd = $s['lift']['handle'];
+        $rows[] = ['Center handle', 'Along ' . strtoupper($hd['axis']) . ', ' . cad_bin_fmt((float)$hd['thickness']) . ' mm thick, top ' . ((float)$hd['below'] > 0 ? cad_bin_fmt((float)$hd['below']) . ' mm below the rim' : 'flush with the rim') . ', ' . cad_bin_fmt((float)$hd['gap']) . ' mm finger gap' . ($hd['merged'] ? ', merged with divider' : '')];
+    }
+    if (!empty($s['lift']['notch'])) {
+        $nd = $s['lift']['notch'];
+        $rows[] = ['Finger notches', cad_bin_fmt((float)$nd['width']) . ' × ' . cad_bin_fmt((float)$nd['depth']) . ' mm on the ' . ($nd['axis'] === 'x' ? 'left and right' : 'front and back') . ' walls'];
+    }
     if (!empty($s['overhang'])) {
         $o = $s['overhang'];
         $rows[] = ['Overhang', ucfirst(cad_bin_overhang_label($o))];

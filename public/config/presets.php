@@ -696,6 +696,34 @@ function cad_3mf_gridfinity_brim_enabled(array $in): bool {
     return ($in['print_brim'] ?? null) === '1';
 }
 
+
+/**
+ * "Fuzzy skin (sides only)" generator option, off by default.
+ * Stored as print_fuzzy_skin in the saved generator parameters so a restored form keeps it.
+ */
+function cad_fuzzy_skin_enabled(array $in): bool {
+    $v = $in['print_fuzzy_skin'] ?? null;
+    if (is_array($v)) {
+        $v = end($v);
+    }
+    if (is_bool($v)) {
+        return $v;
+    }
+    return is_string($v) && $v === '1' || is_int($v) && $v === 1;
+}
+
+function cad_fuzzy_skin_field(array $in): string {
+    return '<label class="check"><input type="hidden" name="print_fuzzy_skin" value="0"><input type="checkbox" name="print_fuzzy_skin" value="1"'
+        . (cad_fuzzy_skin_enabled($in) ? ' checked' : '')
+        . '> Fuzzy skin (sides only)</label><span class="small muted">Fuzzy texture on outside walls; Gridfinity feet stay smooth so they still fit.</span>';
+}
+
+/** Add the saved fuzzy-skin choice to generator parameters. */
+function cad_fuzzy_skin_params(array $params, array $post): array {
+    $params['print_fuzzy_skin'] = cad_fuzzy_skin_enabled($post);
+    return $params;
+}
+
 function cad_3mf_gridfinity_brim_field(array $in): string {
     return '<label class="check"><input type="hidden" name="print_brim" value="0"><input type="checkbox" name="print_brim" value="1"'
         . (cad_3mf_gridfinity_brim_enabled($in) ? ' checked' : '')

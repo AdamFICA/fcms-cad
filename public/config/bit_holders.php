@@ -1397,7 +1397,7 @@ function cad_bit_handle_post(array $user): string {
         }
         cad_job_stage_safe('Building with solidcraft-cli', 10, ($action === '3mf' ? ['build', 'pack'] : ['build', 'pack', 'save']));
         $dest = $stage['dir'] . '/' . $base . '.3mf';
-        $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => 'Gridfinity bit holder', 'gridfinity_base' => true]], $dest, ['preset' => $presetId, 'brim' => cad_3mf_gridfinity_brim_enabled($_POST)]);
+        $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => 'Gridfinity bit holder', 'gridfinity_base' => true]], $dest, ['preset' => $presetId, 'brim' => cad_3mf_gridfinity_brim_enabled($_POST), 'fuzzy_skin' => cad_fuzzy_skin_enabled($_POST)]);
         if (!$built['ok'] || !is_file($dest)) {
             return 'Could not build the .3mf: ' . (string)($built['error'] ?? 'unknown error');
         }
@@ -1464,12 +1464,12 @@ function cad_bit_handle_post(array $user): string {
         $meta['generator'] = [
             'name' => 'bit-holder',
             'print_preset' => $presetId,
-            'parameters' => array_intersect_key($spec, array_flip([
+            'parameters' => cad_fuzzy_skin_params(array_intersect_key($spec, array_flip([
                 'grid_x', 'grid_y', 'angle', 'bit_preset', 'bit_length', 'hex_af', 'fit_clearance', 'pocket_depth',
                 'columns', 'rows', 'pitch_x', 'pitch_row', 'margin', 'staggered', 'magnetic', 'strip_w', 'strip_t',
                 'strip_clear', 'magnet_d', 'magnet_t', 'magnet_clear', 'magnet_spacing', 'magnets_per_strip', 'strip_count', 'magnet_count', 'lip', 'magnet_holes',
                 'label', 'label_text', 'label_depth', 'count', 'rows_used', 'cols_used',
-            ])),
+            ])), $_POST),
         ];
         $meta['visibility'] = $visibility;
         $meta['owner'] = cad_owner_identity($user);
@@ -1602,6 +1602,7 @@ function cad_bit_page(array $user): void {
     }
     $h .= '</select></label>';
     $h .= cad_3mf_gridfinity_brim_field($in);
+    $h .= cad_fuzzy_skin_field($in);
     $h .= '</div></section>';
 
     $h .= '<section class="panel"><h2>6. Generate</h2><div class="actions">';

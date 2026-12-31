@@ -612,7 +612,7 @@ function cad_gbase_handle_post(array $user): string {
         // 3mf, or save (which also stores the 3mf).
         cad_job_stage_safe('Building with solidcraft-cli', 10, ($action === '3mf' ? ['build', 'pack'] : ['build', 'pack', 'save']));
         $dest = $dir . '/' . $base . '.3mf';
-        $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => 'Gridfinity base', 'gridfinity_base' => true]], $dest, ['preset' => $presetId, 'brim' => cad_3mf_gridfinity_brim_enabled($_POST)]);
+        $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => 'Gridfinity base', 'gridfinity_base' => true]], $dest, ['preset' => $presetId, 'brim' => cad_3mf_gridfinity_brim_enabled($_POST), 'fuzzy_skin' => cad_fuzzy_skin_enabled($_POST)]);
         if (!$built['ok'] || !is_file($dest)) {
             return 'Could not build the .3mf: ' . (string)($built['error'] ?? 'unknown error');
         }
@@ -677,7 +677,7 @@ function cad_gbase_handle_post(array $user): string {
         if (is_file($genSrc)) {
             $ok = $ok && copy($genSrc, $pdir . '/generate_gridfinity_base.php');
         }
-        $ok = $ok && file_put_contents($pdir . '/generator-params.json', json_encode(cad_gbase_params($spec), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n") !== false;
+        $ok = $ok && file_put_contents($pdir . '/generator-params.json', json_encode(cad_fuzzy_skin_params(cad_gbase_params($spec), $_POST), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n") !== false;
         $ok = $ok && file_put_contents($pdir . '/README.md', cad_gbase_readme($spec)) !== false;
         if (!$ok) {
             cad_rmdir_tree($pdir);
@@ -706,7 +706,7 @@ function cad_gbase_handle_post(array $user): string {
         $meta['generator'] = [
             'name' => 'gridfinity-base',
             'print_preset' => $presetId,
-            'parameters' => cad_gbase_params($spec),
+            'parameters' => cad_fuzzy_skin_params(cad_gbase_params($spec), $_POST),
         ];
         $meta['visibility'] = $visibility;
         $meta['owner'] = cad_owner_identity($user);
@@ -827,6 +827,7 @@ function cad_gbase_page(array $user): void {
     }
     $h .= '</select></label>';
     $h .= cad_3mf_gridfinity_brim_field($in);
+    $h .= cad_fuzzy_skin_field($in);
     $h .= '</div></section>';
 
     $h .= '<section class="panel"><h2>3. Download or save</h2>';

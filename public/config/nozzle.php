@@ -14,7 +14,7 @@
 
 
 const CAD_NOZZLE_DEFAULT = '08hf';
-const CAD_NOZZLE_CACHE_VERSION = 2;
+const CAD_NOZZLE_CACHE_VERSION = 3;
 
 /**
  * Nozzle setups offered in the download selector.
@@ -656,6 +656,11 @@ function cad_nozzle_rewrite_zip(string $src, string $dest, string $setup): array
     if (@file_put_contents($dest, $out) !== strlen($out)) {
         @unlink($dest);
         return ['ok' => false, 'error' => 'Could not write the converted print file.'];
+    }
+    $fz = cad_fuzzy_skin_refresh_ranges($dest);
+    if (!$fz['ok']) {
+        @unlink($dest);
+        return ['ok' => false, 'error' => $fz['error'] ?? 'Could not update the fuzzy skin height range.'];
     }
     return ['ok' => true];
 }

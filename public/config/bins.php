@@ -1475,7 +1475,7 @@ function cad_bin_handle_post(array $user): string {
                 cad_job_stage_safe('Reusing the model from the last preview', 40, ['build', 'pack']);
             }
         }
-        $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => 'Gridfinity bin', 'gridfinity_base' => true]], $dest, ['preset' => $presetId, 'brim' => cad_3mf_gridfinity_brim_enabled($_POST)]);
+        $built = cad_build_multiplate_3mf($id, [['rel' => $stage['rel'], 'name' => 'Gridfinity bin', 'gridfinity_base' => true]], $dest, ['preset' => $presetId, 'brim' => cad_3mf_gridfinity_brim_enabled($_POST), 'fuzzy_skin' => cad_fuzzy_skin_enabled($_POST)]);
         if (!$built['ok'] || !is_file($dest)) {
             return 'Could not build the .3mf: ' . (string)($built['error'] ?? 'unknown error');
         }
@@ -1519,7 +1519,7 @@ function cad_bin_handle_post(array $user): string {
         if (is_file($genSrc)) {
             $ok = $ok && copy($genSrc, $dir . '/generate_gridfinity_bin.php');
         }
-        $ok = $ok && file_put_contents($dir . '/generator-params.json', json_encode(cad_bin_params($spec), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n") !== false;
+        $ok = $ok && file_put_contents($dir . '/generator-params.json', json_encode(cad_fuzzy_skin_params(cad_bin_params($spec), $_POST), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n") !== false;
         if (!$ok) {
             cad_rmdir_tree($dir);
             return 'Could not write the project files.';
@@ -1545,7 +1545,7 @@ function cad_bin_handle_post(array $user): string {
         $meta['generator'] = [
             'name' => 'gridfinity-bin',
             'print_preset' => $presetId,
-            'parameters' => cad_bin_params($spec),
+            'parameters' => cad_fuzzy_skin_params(cad_bin_params($spec), $_POST),
         ];
         $meta['visibility'] = $visibility;
         $meta['owner'] = cad_owner_identity($user);
@@ -1683,6 +1683,7 @@ function cad_bin_page(array $user): void {
     }
     $h .= '</select></label>';
     $h .= cad_3mf_gridfinity_brim_field($in);
+    $h .= cad_fuzzy_skin_field($in);
     $h .= '</div></section>';
 
     $ovOn = !empty($spec['overhang_enabled']);

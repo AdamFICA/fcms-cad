@@ -843,6 +843,187 @@ function cad_plate_label(string $base, string $slug): string {
  *   With no preset and no overrides, the default preset's settings are applied.
  * @return array{ok:bool, error?:string, parts?:list<array>, warnings?:list<string>, preset?:string, settings?:array<string,string>, template?:string}
  */
+
+/**
+ * Fuzzy skin (sides only) for Gridfinity generators.
+ *
+ * Bambu Studio 02.09 keys (PrintConfig.cpp):
+ *   fuzzy_skin = external   UI label "Contour" (outer walls only, not holes)
+ *   fuzzy_skin_mode = combined   UI label "Combined"
+ *   fuzzy_skin_thickness = 0.3, fuzzy_skin_point_distance = 0.8 (Bambu defaults)
+ *   fuzzy_skin_noise_type = classic (default)
+ *
+ * The object gets fuzzy skin. A height-range modifier in Metadata/layer_config_ranges.xml
+ * covers Z = 0 up to the first layer boundary at or above 5 mm (feet are 4.75 mm) and sets
+ * fuzzy_skin = none there, so the feet stay smooth. Layer ranges are applied after object
+ * settings (region_config_from_model_volume), and fuzzy_skin is a region option that the
+ * height range settings panel offers.
+ */
+function cad_fuzzy_skin_range_top(float $layerHeight, float $firstLayerHeight, float $minTop = 5.0): float {
+    if ($layerHeight <= 0) {
+        $layerHeight = 0.2;
+    }
+    if ($firstLayerHeight <= 0) {
+        $firstLayerHeight = $layerHeight;
+    }
+    if ($firstLayerHeight >= $minTop - 1e-9) {
+        return round($firstLayerHeight, 4);
+    }
+    $n = (int)ceil(($minTop - $firstLayerHeight) / $layerHeight - 1e-6);
+    return round($firstLayerHeight + $n * $layerHeight, 4);
+}
+
+function cad_fuzzy_skin_project_enabled(string $slug): bool {
+    if (!defined('CAD_DESIGNS') || !preg_match('/^[a-z0-9][a-z0-9_-]{0,62}$/', $slug)) {
+        return false;
+    }
+    $path = CAD_DESIGNS . '/' . $slug . '/project.json';
+    if (!is_file($path)) {
+        return false;
+    }
+    $doc = json_decode((string)file_get_contents($path), true);
+    if (!is_array($doc) || !is_array($doc['generator'] ?? null)) {
+        return false;
+    }
+    $name = (string)($doc['generator']['name'] ?? '');
+    if (!in_array($name, ['gridfinity-bin', 'gridfinity-base', 'bit-holder', 'tool-holder'], true)) {
+        return false;
+    }
+    $params = $doc['generator']['parameters'] ?? null;
+    return is_array($params) && function_exists('cad_fuzzy_skin_enabled') && cad_fuzzy_skin_enabled($params);
+}
+
+function cad_fuzzy_skin_ranges_xml(array $objectIndexes, float $top): string {
+    $xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects>\n";
+    foreach ($objectIndexes as $idx) {
+        $xml .= ' <object id="' . (int)$idx . '">'
+            . "\n  <range min_z=\"0\" max_z=\"" . cad_fuzzy_skin_num($top) . "\">\n"
+            . '   <option opt_key="fuzzy_skin">none</option>'
+            . "\n  </range>\n </object>\n";
+    }
+    return $xml . "</objects>\n";
+}
+
+function cad_fuzzy_skin_num(float $v): string {
+    $s = rtrim(rtrim(sprintf('%.4f', $v), '0'), '.');
+    return $s === '' ? '0' : $s;
+}
+
+/**
+ * Turn on sides-only fuzzy skin in a generated .3mf.
+ * @return array{ok:bool, error?:string, top?:float}
+ */
+function cad_3mf_apply_fuzzy_skin(string $path): array {
+    try {
+        $z = cad_zip_read($path);
+    } catch (Throwable $e) {
+        return ['ok' => false, 'error' => 'Could not read the .3mf: ' . $e->getMessage()];
+    }
+    if (!isset($z['Metadata/project_settings.config'], $z['Metadata/model_settings.config'])) {
+        return ['ok' => false, 'error' => 'The .3mf is not a Bambu Studio project.'];
+    }
+    $cfg = json_decode($z['Metadata/project_settings.config'], true);
+    if (!is_array($cfg)) {
+        return ['ok' => false, 'error' => 'The .3mf print settings are not valid JSON.'];
+    }
+    $layer = (float)($cfg['layer_height'] ?? 0);
+    $first = (float)($cfg['initial_layer_print_height'] ?? 0);
+    $top = cad_fuzzy_skin_range_top($layer, $first);
+
+    $ms = $z['Metadata/model_settings.config'];
+    $indexes = [];
+    $n = 0;
+    $ms = preg_replace_callback('/<object id="(\d+)">(.*?)<\/object>/s', function ($m) use (&$n, &$indexes) {
+        $n++;
+        $body = $m[2];
+        if (str_contains($body, 'key="fuzzy_skin"')) {
+            $indexes[] = $n;
+            return $m[0];
+        }
+        $add = '    <metadata key="fuzzy_skin" value="external"/>
+'
+            . '    <metadata key="fuzzy_skin_mode" value="combined"/>
+'
+            . '    <metadata key="fuzzy_skin_thickness" value="0.3"/>
+'
+            . '    <metadata key="fuzzy_skin_point_distance" value="0.8"/>
+'
+            . '    <metadata key="fuzzy_skin_noise_type" value="classic"/>
+';
+        $pos = strpos($body, '<part ');
+        if ($pos === false) {
+            $body .= $add;
+        } else {
+            $body = substr($body, 0, $pos) . ltrim($add) . '    ' . substr($body, $pos);
+            // keep indentation tidy
+            $body = preg_replace('/^    <metadata key="fuzzy_skin"/', '    <metadata key="fuzzy_skin"', $body);
+        }
+        $indexes[] = $n;
+        return '<object id="' . $m[1] . '">' . $body . '</object>';
+    }, $ms);
+    if (!$indexes) {
+        return ['ok' => false, 'error' => 'The .3mf has no objects.'];
+    }
+    $z['Metadata/model_settings.config'] = $ms;
+    $z['Metadata/layer_config_ranges.xml'] = cad_fuzzy_skin_ranges_xml($indexes, $top);
+    $tmp = $path . '.fuzzy.tmp';
+    try {
+        cad_zip_write($tmp, $z);
+    } catch (Throwable $e) {
+        @unlink($tmp);
+        return ['ok' => false, 'error' => 'Could not write the fuzzy skin settings: ' . $e->getMessage()];
+    }
+    if (!rename($tmp, $path)) {
+        @unlink($tmp);
+        return ['ok' => false, 'error' => 'Could not save the fuzzy skin settings.'];
+    }
+    return ['ok' => true, 'top' => $top];
+}
+
+
+/**
+ * After a nozzle conversion, recompute the feet height-range top for the converted layer height.
+ * Only ranges that start at Z = 0 and set fuzzy_skin = none are updated.
+ */
+function cad_fuzzy_skin_refresh_ranges(string $path): array {
+    try {
+        $z = cad_zip_read($path);
+    } catch (Throwable $e) {
+        return ['ok' => false, 'error' => 'Could not read the converted print file.'];
+    }
+    if (!isset($z['Metadata/layer_config_ranges.xml'], $z['Metadata/project_settings.config'])) {
+        return ['ok' => true];
+    }
+    $xml = $z['Metadata/layer_config_ranges.xml'];
+    if (!str_contains($xml, 'opt_key="fuzzy_skin">none<')) {
+        return ['ok' => true];
+    }
+    $cfg = json_decode($z['Metadata/project_settings.config'], true);
+    if (!is_array($cfg)) {
+        return ['ok' => false, 'error' => 'The converted print settings are not valid JSON.'];
+    }
+    $top = cad_fuzzy_skin_range_top((float)($cfg['layer_height'] ?? 0), (float)($cfg['initial_layer_print_height'] ?? 0));
+    $new = preg_replace_callback('/<range min_z="0" max_z="[^"]*">(\s*<option opt_key="fuzzy_skin">none<\/option>\s*)<\/range>/', function ($m) use ($top) {
+        return '<range min_z="0" max_z="' . cad_fuzzy_skin_num($top) . '">' . $m[1] . '</range>';
+    }, $xml);
+    if (!is_string($new) || $new === $xml) {
+        return ['ok' => true];
+    }
+    $z['Metadata/layer_config_ranges.xml'] = $new;
+    $tmp = $path . '.fuzzy.tmp';
+    try {
+        cad_zip_write($tmp, $z);
+    } catch (Throwable $e) {
+        @unlink($tmp);
+        return ['ok' => false, 'error' => 'Could not update the fuzzy skin height range.'];
+    }
+    if (!rename($tmp, $path)) {
+        @unlink($tmp);
+        return ['ok' => false, 'error' => 'Could not save the fuzzy skin height range.'];
+    }
+    return ['ok' => true];
+}
+
 function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, array|string|null $options = []): array {
     if (is_string($options)) {
         $options = ['template' => $options];
@@ -1131,6 +1312,13 @@ function cad_build_multiplate_3mf(string $slug, array $designs, string $dest, ar
         unset($p['file']);
     }
     unset($p);
+    $fuzzy = array_key_exists('fuzzy_skin', $options) ? $options['fuzzy_skin'] === true : cad_fuzzy_skin_project_enabled($slug);
+    if ($fuzzy) {
+        $fz = cad_3mf_apply_fuzzy_skin($dest);
+        if (!$fz['ok']) {
+            return ['ok' => false, 'error' => $fz['error'] ?? 'Could not apply fuzzy skin.'];
+        }
+    }
     return ['ok' => true, 'parts' => $parts, 'warnings' => $warnings, 'preset' => $resolved['preset'], 'settings' => $resolved['settings'], 'template' => basename($template), 'supports' => $supports];
 }
 

@@ -14,7 +14,7 @@
 
 
 const CAD_NOZZLE_DEFAULT = '08hf';
-const CAD_NOZZLE_CACHE_VERSION = 3;
+const CAD_NOZZLE_CACHE_VERSION = 4;
 
 /**
  * Nozzle setups offered in the download selector.

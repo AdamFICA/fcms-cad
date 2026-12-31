@@ -893,12 +893,18 @@ function cad_fuzzy_skin_project_enabled(string $slug): bool {
     return is_array($params) && function_exists('cad_fuzzy_skin_enabled') && cad_fuzzy_skin_enabled($params);
 }
 
-function cad_fuzzy_skin_ranges_xml(array $objectIndexes, float $top): string {
+function cad_fuzzy_skin_ranges_xml(array $objectIndexes, float $top, float $layerHeight): string {
+    if ($layerHeight <= 0) {
+        $layerHeight = 0.2;
+    }
+    $lh = cad_fuzzy_skin_num($layerHeight);
     $xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<objects>\n";
     foreach ($objectIndexes as $idx) {
         $xml .= ' <object id="' . (int)$idx . '">'
             . "\n  <range min_z=\"0\" max_z=\"" . cad_fuzzy_skin_num($top) . "\">\n"
-            . '   <option opt_key="fuzzy_skin">none</option>'
+            . '   <option opt_key="extruder">0</option>' . "\n"
+            . '   <option opt_key="fuzzy_skin">none</option>' . "\n"
+            . '   <option opt_key="layer_height">' . $lh . '</option>'
             . "\n  </range>\n </object>\n";
     }
     return $xml . "</objects>\n";
@@ -965,7 +971,7 @@ function cad_3mf_apply_fuzzy_skin(string $path): array {
         return ['ok' => false, 'error' => 'The .3mf has no objects.'];
     }
     $z['Metadata/model_settings.config'] = $ms;
-    $z['Metadata/layer_config_ranges.xml'] = cad_fuzzy_skin_ranges_xml($indexes, $top);
+    $z['Metadata/layer_config_ranges.xml'] = cad_fuzzy_skin_ranges_xml($indexes, $top, $layer);
     $tmp = $path . '.fuzzy.tmp';
     try {
         cad_zip_write($tmp, $z);
@@ -1002,9 +1008,18 @@ function cad_fuzzy_skin_refresh_ranges(string $path): array {
     if (!is_array($cfg)) {
         return ['ok' => false, 'error' => 'The converted print settings are not valid JSON.'];
     }
-    $top = cad_fuzzy_skin_range_top((float)($cfg['layer_height'] ?? 0), (float)($cfg['initial_layer_print_height'] ?? 0));
-    $new = preg_replace_callback('/<range min_z="0" max_z="[^"]*">(\s*<option opt_key="fuzzy_skin">none<\/option>\s*)<\/range>/', function ($m) use ($top) {
-        return '<range min_z="0" max_z="' . cad_fuzzy_skin_num($top) . '">' . $m[1] . '</range>';
+    $layer = (float)($cfg['layer_height'] ?? 0);
+    if ($layer <= 0) {
+        $layer = 0.2;
+    }
+    $top = cad_fuzzy_skin_range_top($layer, (float)($cfg['initial_layer_print_height'] ?? 0));
+    $lh = cad_fuzzy_skin_num($layer);
+    $new = preg_replace_callback('/<range min_z="0" max_z="[^"]*">((?:(?!<\/range>).)*?<option opt_key="fuzzy_skin">none<\/option>(?:(?!<\/range>).)*?)<\/range>/s', function ($m) use ($top, $lh) {
+        return '<range min_z="0" max_z="' . cad_fuzzy_skin_num($top) . '">' . "\n"
+            . '   <option opt_key="extruder">0</option>' . "\n"
+            . '   <option opt_key="fuzzy_skin">none</option>' . "\n"
+            . '   <option opt_key="layer_height">' . $lh . '</option>' . "\n"
+            . '  </range>';
     }, $xml);
     if (!is_string($new) || $new === $xml) {
         return ['ok' => true];

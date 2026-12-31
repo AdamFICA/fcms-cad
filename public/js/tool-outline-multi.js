@@ -1,0 +1,995 @@
+(function () {
+  'use strict';
+  var form = document.getElementById('tool-outline-form');
+  if (!form || !window.ToolOutline) return;
+  var TO = window.ToolOutline;
+  var PPM = TO.ppm || 4;
+  var $ = function (id) { return document.getElementById(id); };
+  var modeField = $('to-layout-mode'), layoutField = $('to-layout');
+  var csrf = (form.querySelector('[name=csrf]') || {}).value || '';
+  var library = [];
+  var detected = [];
+  var activeDetected = -1;
+  var editingLibId = '';
+  var picks = [];   // {tool_id, qty, depth, clearance}
+  var items = [];   // placed instances
+  var grid = { x: 2, y: 3 };
+  var selected = -1;
+  var uidSeq = 1;
+
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function num(id, d) { var v = parseFloat(($(id) || {}).value); return isFinite(v) ? v : d; }
+  function isMulti() { return modeField.value === 'multi'; }
+  function api(action, fields, method) {
+    var url = form.getAttribute('action') || window.location.pathname;
+    var opts = { method: method || 'POST', credentials: 'same-origin' };
+    if (opts.method === 'POST') {
+      var fd = new FormData();
+      fd.set('action', action); fd.set('csrf', csrf);
+      Object.keys(fields || {}).forEach(function (k) { fd.set(k, fields[k]); });
+      opts.body = fd;
+    } else {
+      url += (url.indexOf('?') >= 0 ? '&' : '?') + 'action=' + encodeURIComponent(action) + (fields && fields.id ? '&id=' + encodeURIComponent(fields.id) : '');
+    }
+    return fetch(url, opts).then(function (r) { return r.json(); });
+  }
+
+  // ------------------------------------------------------------ geometry
+  function area(poly) {
+    var a = 0;
+    for (var i = 0, n = poly.length; i < n; i++) { var p = poly[i], q = poly[(i + 1) % n]; a += p[0] * q[1] - q[0] * p[1]; }
+    return a / 2;
+  }
+  function bbox(pts) {
+    var b = [Infinity, Infinity, -Infinity, -Infinity];
+    pts.forEach(function (p) { b[0] = Math.min(b[0], p[0]); b[1] = Math.min(b[1], p[1]); b[2] = Math.max(b[2], p[0]); b[3] = Math.max(b[3], p[1]); });
+    return b;
+  }
+  function pointIn(poly, x, y) {
+    var inside = false;
+    for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      var xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+  function orient(p, q, r) { return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]); }
+  function segCross(a, b, c, d) {
+    var d1 = orient(c, d, a), d2 = orient(c, d, b), d3 = orient(a, b, c), d4 = orient(a, b, d);
+    return ((d1 > 1e-9 && d2 < -1e-9) || (d1 < -1e-9 && d2 > 1e-9)) && ((d3 > 1e-9 && d4 < -1e-9) || (d3 < -1e-9 && d4 > 1e-9));
+  }
+  function segDist(p, a, b) {
+    var dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    var t = l2 < 1e-12 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
+    return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+  }
+  function polyDistance(A, B) {
+    if (pointIn(B, A[0][0], A[0][1]) || pointIn(A, B[0][0], B[0][1])) return 0;
+    var best = Infinity;
+    for (var i = 0; i < A.length; i++) {
+      var a1 = A[i], a2 = A[(i + 1) % A.length];
+      for (var j = 0; j < B.length; j++) {
+        var b1 = B[j], b2 = B[(j + 1) % B.length];
+        if (segCross(a1, a2, b1, b2)) return 0;
+        best = Math.min(best, segDist(a1, b1, b2), segDist(a2, b1, b2), segDist(b1, a1, a2), segDist(b2, a1, a2));
+      }
+    }
+    return best;
+  }
+  function rrectSd(x, y, hx, hy, r) {
+    var qx = Math.abs(x) - (hx - r), qy = Math.abs(y) - (hy - r);
+    return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
+  }
+  function edgeClearance(poly, W, D) {
+    var best = Infinity;
+    for (var i = 0; i < poly.length; i++) {
+      var a = poly[i], b = poly[(i + 1) % poly.length];
+      var len = Math.hypot(b[0] - a[0], b[1] - a[1]), steps = Math.max(1, Math.ceil(len / 0.5));
+      for (var k = 0; k <= steps; k++) {
+        var t = k / steps;
+        best = Math.min(best, -rrectSd(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, W / 2, D / 2, 3.75));
+      }
+    }
+    return best;
+  }
+  function traceOuter(mask, w, h) {
+    var start = -1;
+    for (var i = 0; i < w * h; i++) if (mask[i]) { start = i; break; }
+    if (start < 0) return null;
+    var sx = start % w, sy = (start - sx) / w;
+    function at(x, y) { return x >= 0 && y >= 0 && x < w && y < h && mask[y * w + x] === 1; }
+    function sides(cx, cy, d) {
+      if (d === 0) return [[cx, cy - 1], [cx, cy]];
+      if (d === 1) return [[cx, cy], [cx - 1, cy]];
+      if (d === 2) return [[cx - 1, cy], [cx - 1, cy - 1]];
+      return [[cx - 1, cy - 1], [cx, cy - 1]];
+    }
+    var dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+    var cx = sx, cy = sy, dir = 0, out = [], guard = 0;
+    do {
+      out.push([cx, cy]);
+      cx += dirs[dir][0]; cy += dirs[dir][1];
+      var order = [(dir + 3) % 4, dir, (dir + 1) % 4, (dir + 2) % 4];
+      var next = -1;
+      for (var k = 0; k < 4; k++) {
+        var sd = sides(cx, cy, order[k]);
+        if (at(sd[1][0], sd[1][1]) && !at(sd[0][0], sd[0][1])) { next = order[k]; break; }
+      }
+      if (next < 0) return null;
+      dir = next; guard++;
+    } while (!(cx === sx && cy === sy) && guard < 4 * w * h);
+    return out.length >= 4 ? out : null;
+  }
+  function dp(pts, eps) {
+    var n = pts.length;
+    if (n < 3) return pts.slice();
+    var keep = new Uint8Array(n); keep[0] = 1; keep[n - 1] = 1;
+    var stack = [[0, n - 1]];
+    while (stack.length) {
+      var ab = stack.pop(), a = ab[0], b = ab[1];
+      var x1 = pts[a][0], y1 = pts[a][1], x2 = pts[b][0], y2 = pts[b][1];
+      var dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+      var maxD = 0, idx = -1;
+      for (var i = a + 1; i < b; i++) {
+        var x = pts[i][0], y = pts[i][1];
+        var d = len < 1e-12 ? Math.hypot(x - x1, y - y1) : Math.abs(dy * x - dx * y + x2 * y1 - y2 * x1) / len;
+        if (d > maxD) { maxD = d; idx = i; }
+      }
+      if (idx >= 0 && maxD > eps) { keep[idx] = 1; stack.push([a, idx]); stack.push([idx, b]); }
+    }
+    var out = [];
+    for (i = 0; i < n; i++) if (keep[i]) out.push(pts[i]);
+    return out;
+  }
+  function simplifyClosed(pts, eps) {
+    var n = pts.length;
+    if (n < 4) return pts.slice();
+    var far = 0, fd = -1;
+    for (var i = 1; i < n; i++) { var d = Math.hypot(pts[i][0] - pts[0][0], pts[i][1] - pts[0][1]); if (d > fd) { fd = d; far = i; } }
+    var a = dp(pts.slice(0, far + 1), eps);
+    var b = dp(pts.slice(far).concat([pts[0]]), eps);
+    return a.slice(0, -1).concat(b.slice(0, -1));
+  }
+  /** Pocket polygon (clearance + scoops) for a local shape. Input paper orientation (y down); output y up, relative to the outline bbox centre. */
+  function pocketLocal(outlineMm, scoopsMm, clear) {
+    var b = bbox(outlineMm), cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
+    var outline = outlineMm.map(function (p) { return [p[0] - cx, -(p[1] - cy)]; });
+    var scoops = (scoopsMm || []).map(function (c) { return { x: c.x - cx, y: -(c.y - cy), r: c.r }; });
+    var res = 0.25;
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    outline.concat(scoops.map(function (c) { return [c.x, c.y]; })).forEach(function (p) { minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); });
+    scoops.forEach(function (c) { minX = Math.min(minX, c.x - c.r); maxX = Math.max(maxX, c.x + c.r); minY = Math.min(minY, c.y - c.r); maxY = Math.max(maxY, c.y + c.r); });
+    var pad = clear + 3, ox = minX - pad, oy = minY - pad;
+    var w = Math.ceil((maxX - minX + 2 * pad) / res) + 1, h = Math.ceil((maxY - minY + 2 * pad) / res) + 1;
+    var mask = new Uint8Array(w * h), n = outline.length;
+    for (var py = 0; py < h; py++) {
+      var yc = oy + (py + 0.5) * res, xs = [];
+      for (var i = 0, j = n - 1; i < n; j = i++) {
+        var yi = outline[i][1], yj = outline[j][1];
+        if ((yi > yc) !== (yj > yc)) xs.push(outline[i][0] + (yc - yi) * (outline[j][0] - outline[i][0]) / (yj - yi));
+      }
+      xs.sort(function (a, b) { return a - b; });
+      for (var k = 0; k + 1 < xs.length; k += 2) {
+        var a = Math.max(0, Math.ceil((xs[k] - ox) / res - 0.5)), bb = Math.min(w - 1, Math.floor((xs[k + 1] - ox) / res - 0.5));
+        for (var x = a; x <= bb; x++) mask[py * w + x] = 1;
+      }
+    }
+    if (clear > 0.001) {
+      var INF = 1e9, d = new Float64Array(w * h);
+      for (i = 0; i < w * h; i++) d[i] = mask[i] ? 0 : INF;
+      var A = 5, B = 7, C = 11, y, v;
+      for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        i = y * w + x; v = d[i]; if (!v) continue;
+        if (x > 0) v = Math.min(v, d[i - 1] + A);
+        if (y > 0) {
+          v = Math.min(v, d[i - w] + A);
+          if (x > 0) v = Math.min(v, d[i - w - 1] + B);
+          if (x < w - 1) v = Math.min(v, d[i - w + 1] + B);
+          if (y > 1) { if (x > 1) v = Math.min(v, d[i - 2 * w - 1] + C); if (x < w - 2) v = Math.min(v, d[i - 2 * w + 1] + C); }
+        }
+        d[i] = v;
+      }
+      for (y = h - 1; y >= 0; y--) for (x = w - 1; x >= 0; x--) {
+        i = y * w + x; v = d[i]; if (!v) continue;
+        if (x < w - 1) v = Math.min(v, d[i + 1] + A);
+        if (y < h - 1) {
+          v = Math.min(v, d[i + w] + A);
+          if (x < w - 1) v = Math.min(v, d[i + w + 1] + B);
+          if (x > 0) v = Math.min(v, d[i + w - 1] + B);
+        }
+        if (y < h - 2) { if (x < w - 1) v = Math.min(v, d[i + 2 * w + 1] + C); if (x > 0) v = Math.min(v, d[i + 2 * w - 1] + C); }
+        d[i] = v;
+      }
+      var lim = clear / res * 5 + 0.6;
+      for (i = 0; i < w * h; i++) if (d[i] <= lim) mask[i] = 1;
+    }
+    scoops.forEach(function (c) {
+      var ccx = (c.x - ox) / res, ccy = (c.y - oy) / res, rr = c.r / res;
+      for (var yy = Math.max(0, Math.floor(ccy - rr)); yy <= Math.min(h - 1, Math.ceil(ccy + rr)); yy++) {
+        var dy = yy + 0.5 - ccy, dx2 = rr * rr - dy * dy;
+        if (dx2 <= 0) continue;
+        var dx = Math.sqrt(dx2);
+        var a2 = Math.max(0, Math.ceil(ccx - dx - 0.5)), b2 = Math.min(w - 1, Math.floor(ccx + dx - 0.5));
+        for (var xx = a2; xx <= b2; xx++) mask[yy * w + xx] = 1;
+      }
+    });
+    var cont = traceOuter(mask, w, h);
+    if (!cont) return null;
+    var pts = cont.map(function (p) { return [ox + p[0] * res, oy + p[1] * res]; });
+    return { pocket: simplifyClosed(pts, 0.25), outline: outline, scoops: scoops };
+  }
+
+  /** Place local y-up points: flip (mirror x), rotate CCW, translate. */
+  function placePts(pts, it) {
+    var r = it.rot * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+    return pts.map(function (p) {
+      var x = it.flip ? -p[0] : p[0], y = p[1];
+      return [x * c - y * s + it.x, x * s + y * c + it.y];
+    });
+  }
+
+  // ------------------------------------------------------------ detected tools
+  var detectedBox = $('to-detected-box');
+  function runDetect() {
+    if (!TO.hasRect()) return;
+    detected = TO.components() || [];
+    activeDetected = -1;
+    renderDetected();
+    TO.refresh();
+  }
+  function renderDetected() {
+    if (!detectedBox) return;
+    detectedBox.hidden = !TO.hasRect();
+    var st = $('to-detected-status'), list = $('to-detected');
+    if (!detected.length) { st.textContent = 'No separate tool shapes found above the minimum area.'; list.innerHTML = ''; return; }
+    st.textContent = detected.length === 1 ? '1 tool shape found.' : detected.length + ' separate tool shapes found. Click one to edit it in the outline editor, then save it to the library.';
+    list.innerHTML = detected.map(function (d, i) {
+      var b = bbox(d.outline);
+      return '<button type="button" class="btn secondary' + (i === activeDetected ? ' active' : '') + '" data-i="' + i + '">Tool ' + (i + 1) + ' · ' + ((b[2] - b[0]) / PPM).toFixed(0) + ' × ' + ((b[3] - b[1]) / PPM).toFixed(0) + ' mm' + (d.saved ? ' ✓' : '') + '</button>';
+    }).join('');
+    $('to-lib-save-all').hidden = detected.length < 2;
+  }
+  if ($('to-detected')) $('to-detected').addEventListener('click', function (ev) {
+    var b = ev.target.closest('button[data-i]');
+    if (!b) return;
+    var i = parseInt(b.getAttribute('data-i'), 10);
+    activeDetected = i;
+    editingLibId = '';
+    $('to-lib-cancel-edit').hidden = true;
+    TO.setDetected(detected[i].outline, detected[i].contour);
+    $('to-lib-name').value = detected[i].name || '';
+    renderDetected();
+  });
+  if ($('to-redetect-tools')) $('to-redetect-tools').addEventListener('click', runDetect);
+  ['to-flatten', 'to-redetect'].forEach(function (id) {
+    if ($(id)) $(id).addEventListener('click', function () { setTimeout(runDetect, 1500); });
+  });
+  var fileEl = $('to-file');
+  if (fileEl) fileEl.addEventListener('change', function () { setTimeout(runDetect, 2500); });
+
+  function thumbFor(outlineMm, sourceCanvas, scaleFromMm) {
+    var c = document.createElement('canvas');
+    c.width = 160; c.height = 110;
+    var ctx = c.getContext('2d');
+    ctx.fillStyle = '#f3f4f6'; ctx.fillRect(0, 0, c.width, c.height);
+    var b = bbox(outlineMm);
+    var pad = 4;
+    var sw = (b[2] - b[0]) + 2 * pad, sh = (b[3] - b[1]) + 2 * pad;
+    var k = Math.min(c.width / sw, c.height / sh);
+    if (sourceCanvas && scaleFromMm) {
+      ctx.drawImage(sourceCanvas, (b[0] - pad) * scaleFromMm, (b[1] - pad) * scaleFromMm, sw * scaleFromMm, sh * scaleFromMm,
+        (c.width - sw * k) / 2, (c.height - sh * k) / 2, sw * k, sh * k);
+    }
+    ctx.save();
+    ctx.translate((c.width - sw * k) / 2, (c.height - sh * k) / 2);
+    ctx.scale(k, k);
+    ctx.translate(-(b[0] - pad), -(b[1] - pad));
+    ctx.beginPath();
+    outlineMm.forEach(function (p, i) { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+    ctx.closePath();
+    if (!(sourceCanvas && scaleFromMm)) { ctx.fillStyle = '#374151'; ctx.fill(); }
+    ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = 1.2 / k; ctx.stroke();
+    ctx.restore();
+    return c.toDataURL('image/jpeg', 0.75);
+  }
+
+  // ------------------------------------------------------------ library
+  function loadLibrary() {
+    return api('library-list', {}, 'GET').then(function (o) {
+      library = (o && o.tools) || [];
+      renderLibrary();
+      renderPicks();
+    }).catch(function () { $('to-library').innerHTML = '<p class="small muted">The tool library could not be loaded.</p>'; });
+  }
+  function renderLibrary() {
+    var box = $('to-library');
+    if (!library.length) { box.innerHTML = '<p class="small muted">No saved tools yet. Trace a tool and use “Save outline to tool library”.</p>'; return; }
+    box.innerHTML = library.map(function (t) {
+      var size = t.size ? (t.size[0] + ' × ' + t.size[1] + ' mm') : '';
+      return '<div class="to-lib-card" data-id="' + esc(t.id) + '">'
+        + (t.thumb ? '<img src="' + esc(t.thumb) + '" alt="">' : '<div class="to-lib-nothumb"></div>')
+        + '<div class="to-lib-name">' + esc(t.name) + '</div>'
+        + '<div class="small muted">' + esc(size) + ' · ' + t.pocket_depth + ' mm deep · ' + esc(t.visibility) + (t.mine ? '' : ' · ' + esc(t.owner_name)) + '</div>'
+        + '<div class="to-tools">'
+        + '<button type="button" class="btn secondary" data-act="add">Add to layout</button>'
+        + (t.can_edit ? '<button type="button" class="btn secondary" data-act="edit">Edit</button><button type="button" class="btn secondary" data-act="rename">Rename</button><button type="button" class="btn secondary" data-act="delete">Delete</button>' : '')
+        + '</div></div>';
+    }).join('');
+  }
+  $('to-library').addEventListener('click', function (ev) {
+    var b = ev.target.closest('button[data-act]');
+    if (!b) return;
+    var id = b.closest('.to-lib-card').getAttribute('data-id');
+    var t = library.filter(function (x) { return x.id === id; })[0];
+    if (!t) return;
+    var act = b.getAttribute('data-act');
+    if (act === 'add') {
+      addPick(t, 1);
+      if (!isMulti()) setMode('multi');
+    } else if (act === 'edit') {
+      editingLibId = t.id;
+      activeDetected = -1;
+      TO.loadShape(t.outline, t.scoops, '');
+      $('to-lib-name').value = t.name;
+      $('to-lib-visibility').value = t.visibility;
+      $('to-clearance').value = t.clearance;
+      $('to-pocket_depth').value = t.pocket_depth;
+      $('to-lib-cancel-edit').hidden = false;
+      $('to-lib-save').textContent = 'Update library tool';
+      $('to-lib-save-status').textContent = 'Editing “' + t.name + '”. Adjust the points, then update the library tool.';
+      TO.refresh();
+      $('to-edit').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else if (act === 'rename') {
+      var name = prompt('New name for “' + t.name + '”', t.name);
+      if (name === null || !name.trim()) return;
+      api('library-rename', { id: id, name: name.trim() }).then(function (o) { if (!o.ok) alert(o.error); return loadLibrary(); });
+    } else if (act === 'delete') {
+      if (!confirm('Delete “' + t.name + '” from the tool library?')) return;
+      api('library-delete', { id: id }).then(function (o) { if (!o.ok) alert(o.error); return loadLibrary(); });
+    }
+  });
+  $('to-lib-cancel-edit').addEventListener('click', function () {
+    editingLibId = '';
+    $('to-lib-cancel-edit').hidden = true;
+    $('to-lib-save').textContent = 'Save outline to tool library';
+    $('to-lib-save-status').textContent = '';
+  });
+  function saveShape(name, shape, thumb, id) {
+    return api('library-save', {
+      id: id || '', name: name, outline: JSON.stringify(shape.outline), scoops: JSON.stringify(shape.scoops || []),
+      clearance: $('to-clearance').value, pocket_depth: $('to-pocket_depth').value, visibility: $('to-lib-visibility').value, thumb: thumb || ''
+    });
+  }
+  $('to-lib-save').addEventListener('click', function () {
+    var shape = TO.current();
+    var st = $('to-lib-save-status');
+    if (!shape.outline || shape.outline.length < 3) { st.textContent = 'Trace or load an outline first.'; return; }
+    var name = $('to-lib-name').value.trim() || ($('to-tool_name').value || '').trim();
+    if (!name) { st.textContent = 'Give the tool a library name.'; return; }
+    var rc = TO.rectCanvas();
+    var thumb = thumbFor(shape.outline, rc, rc && TO.hasRect() ? PPM : 0);
+    // Only keep the photo crop when the editor shows the rectified photo of this shape; library edits keep the old thumbnail.
+    st.textContent = 'Saving…';
+    saveShape(name, shape, editingLibId ? '' : thumb, editingLibId).then(function (o) {
+      if (!o.ok) { st.textContent = o.error || 'Could not save.'; return; }
+      st.textContent = 'Saved “' + o.tool.name + '” to the tool library.';
+      if (activeDetected >= 0 && detected[activeDetected]) detected[activeDetected].saved = true;
+      if (editingLibId) {
+        // refresh placed snapshots that reference this tool? Keep snapshots; user can re-add.
+      }
+      editingLibId = '';
+      $('to-lib-cancel-edit').hidden = true;
+      $('to-lib-save').textContent = 'Save outline to tool library';
+      renderDetected();
+      return loadLibrary();
+    });
+  });
+  $('to-lib-save-all').addEventListener('click', function () {
+    var st = $('to-lib-save-status');
+    var base = $('to-lib-name').value.trim();
+    var rc = TO.rectCanvas();
+    var chain = Promise.resolve(), n = 0;
+    detected.forEach(function (d, i) {
+      chain = chain.then(function () {
+        var outline = d.outline.map(function (p) { return [+(p[0] / PPM).toFixed(3), +(p[1] / PPM).toFixed(3)]; });
+        var name = (base ? base + ' ' : 'Tool ') + (i + 1);
+        return saveShape(name, { outline: outline, scoops: [] }, thumbFor(outline, rc, PPM), '').then(function (o) { if (o.ok) { n++; d.saved = true; d.name = name; } });
+      });
+    });
+    chain.then(function () { st.textContent = 'Saved ' + n + ' detected tools to the library. Rename them there if you like.'; renderDetected(); return loadLibrary(); });
+  });
+
+  // ------------------------------------------------------------ picks and layout
+  function toolById(id) { return library.filter(function (t) { return t.id === id; })[0]; }
+  function addPick(t, qty) {
+    var p = picks.filter(function (x) { return x.tool_id === t.id; })[0];
+    if (p) p.qty += qty; else picks.push({ tool_id: t.id, name: t.name, qty: qty, depth: t.pocket_depth, clearance: t.clearance, outline: t.outline, scoops: t.scoops });
+    renderPicks();
+  }
+  function renderPicks() {
+    var tb = $('tm-pick').querySelector('tbody');
+    // include snapshot tools not in library
+    if (!picks.length) { tb.innerHTML = '<tr><td colspan="5" class="small muted">No tools picked. Use “Add to layout” in the tool library.</td></tr>'; return; }
+    tb.innerHTML = picks.map(function (p, i) {
+      return '<tr data-i="' + i + '"><td>' + esc(p.name) + (p.tool_id && !toolById(p.tool_id) && library.length ? ' <span class="small muted">(snapshot)</span>' : '') + '</td>'
+        + '<td><input type="number" min="0" max="20" step="1" value="' + p.qty + '" data-f="qty"></td>'
+        + '<td><input type="number" min="1" max="200" step="0.5" value="' + p.depth + '" data-f="depth"></td>'
+        + '<td><input type="number" min="0" max="10" step="0.1" value="' + p.clearance + '" data-f="clearance"></td>'
+        + '<td><button type="button" class="btn secondary" data-act="drop">Remove</button></td></tr>';
+    }).join('');
+  }
+  $('tm-pick').addEventListener('input', function (ev) {
+    var inp = ev.target;
+    if (!inp.getAttribute('data-f')) return;
+    var i = parseInt(inp.closest('tr').getAttribute('data-i'), 10);
+    var f = inp.getAttribute('data-f');
+    var v = parseFloat(inp.value);
+    if (!isFinite(v)) return;
+    picks[i][f] = f === 'qty' ? Math.max(0, Math.round(v)) : v;
+    if (f !== 'qty') {
+      items.forEach(function (it) { if (it.pick === picks[i]) { it[f] = v; it.shape = null; } });
+      layoutChanged();
+    }
+  });
+  $('tm-pick').addEventListener('click', function (ev) {
+    var b = ev.target.closest('button[data-act=drop]');
+    if (!b) return;
+    var i = parseInt(b.closest('tr').getAttribute('data-i'), 10);
+    var p = picks[i];
+    picks.splice(i, 1);
+    items = items.filter(function (it) { return it.pick !== p; });
+    renderPicks();
+    layoutChanged();
+  });
+
+  function shapeFor(it) {
+    if (!it.shape || it.shapeClear !== it.clearance) {
+      it.shape = pocketLocal(it.outline, it.scoops, it.clearance);
+      it.shapeClear = it.clearance;
+    }
+    return it.shape;
+  }
+  function placedPocket(it) { return placePts(shapeFor(it).pocket, it); }
+
+  function syncLayoutField() {
+    if (!isMulti()) return;
+    var out = {
+      grid_x: grid.x, grid_y: grid.y, gap: num('tm-gap', 2.5),
+      items: items.map(function (it) {
+        return { uid: it.uid, tool_id: it.tool_id || '', name: it.name, outline: it.outline, scoops: it.scoops, clearance: it.clearance, depth: it.depth,
+          x: +it.x.toFixed(3), y: +it.y.toFixed(3), rot: +it.rot.toFixed(3), flip: !!it.flip, pinned: !!it.pinned };
+      })
+    };
+    layoutField.value = JSON.stringify(out);
+    $('to-grid_x').value = grid.x;
+    $('to-grid_y').value = grid.y;
+    $('to-grid_mode').value = $('tm-grid-mode').value;
+  }
+
+  var previewTimer = null;
+  function layoutChanged() {
+    checkViolations();
+    drawLayout();
+    syncLayoutField();
+    if (!isMulti()) return;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(serverPreview, 300);
+  }
+  function serverPreview() {
+    var fd = new FormData(form);
+    fd.set('action', 'preview');
+    fetch(form.getAttribute('action') || window.location.pathname, { method: 'POST', body: fd, credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (o) {
+        if (!isMulti()) return;
+        if (o.svg) $('to-svg').innerHTML = o.svg;
+        if (o.rows) $('to-spec').innerHTML = o.rows;
+        var notes = '';
+        (o.errors || []).forEach(function (e) { notes += '<p class="flash err">' + esc(e) + '</p>'; });
+        (o.warnings || []).forEach(function (e) { notes += '<p class="flash warn">' + esc(e) + '</p>'; });
+        $('to-live-notes').innerHTML = notes;
+        if (o.grid_x && $('tm-grid-mode').value === 'auto') { /* grid chosen by packer */ }
+        autoname();
+      }).catch(function () {});
+  }
+  function autoname() {
+    var nameEl = form.querySelector('[name="project_slug"]'), msgEl = form.querySelector('[name="commit_message"]');
+    if (!nameEl || !msgEl) return;
+    var fd = new FormData(form); fd.set('action', 'autoname');
+    fetch(form.getAttribute('action') || window.location.pathname, { method: 'POST', body: fd, credentials: 'same-origin' })
+      .then(function (r) { return r.json(); }).then(function (o) {
+        if (!o.autoname) return;
+        if (nameEl.getAttribute('data-auto') === '1') nameEl.value = o.autoname.slug;
+        if (msgEl.getAttribute('data-auto') === '1') msgEl.value = o.autoname.message;
+      }).catch(function () {});
+  }
+
+  function violations() {
+    var gap = num('tm-gap', 2.5), margin = num('to-wall_margin', 3);
+    var W = grid.x * 42 - 0.5, D = grid.y * 42 - 0.5;
+    var bad = items.map(function () { return false; }), msgs = [];
+    var polys = items.map(placedPocket);
+    var minGap = Infinity, minEdge = Infinity;
+    for (var i = 0; i < items.length; i++) {
+      var e = edgeClearance(polys[i], W, D);
+      minEdge = Math.min(minEdge, e);
+      if (e < margin - 0.05) { bad[i] = true; msgs.push(items[i].name + ' is ' + e.toFixed(1) + ' mm from the bin edge (minimum ' + margin + ' mm).'); }
+      for (var j = i + 1; j < items.length; j++) {
+        var d = polyDistance(polys[i], polys[j]);
+        minGap = Math.min(minGap, d);
+        if (d < gap - 0.05) { bad[i] = bad[j] = true; msgs.push(items[i].name + ' and ' + items[j].name + ' are ' + d.toFixed(1) + ' mm apart (minimum ' + gap + ' mm).'); }
+      }
+    }
+    return { bad: bad, msgs: msgs, minGap: minGap, minEdge: minEdge };
+  }
+  var lastViol = null;
+  function checkViolations() {
+    lastViol = items.length ? violations() : null;
+    var st = $('tm-status');
+    if (!items.length) { st.textContent = 'No tools placed yet.'; return; }
+    var areaSum = 0;
+    items.forEach(function (it) { areaSum += Math.abs(area(placedPocket(it))); });
+    var W = grid.x * 42 - 0.5, D = grid.y * 42 - 0.5;
+    var txt = items.length + ' pocket' + (items.length === 1 ? '' : 's') + ' in a ' + grid.x + ' × ' + grid.y + ' grid. Pocket area ' + (100 * areaSum / (W * D)).toFixed(1) + '% of the footprint.';
+    if (isFinite(lastViol.minGap)) txt += ' Smallest gap between pockets ' + lastViol.minGap.toFixed(2) + ' mm.';
+    if (isFinite(lastViol.minEdge)) txt += ' Smallest wall to the edge ' + lastViol.minEdge.toFixed(2) + ' mm.';
+    if (lastViol.msgs.length) txt += ' ' + lastViol.msgs.join(' ');
+    st.textContent = txt;
+    st.style.color = lastViol.msgs.length ? '#b91c1c' : '';
+    updateHeightHint();
+  }
+  function updateHeightHint() {
+    var deepest = 0;
+    items.forEach(function (it) { deepest = Math.max(deepest, it.depth); });
+    if (!deepest) return;
+    var mode = $('to-height_mode').value;
+    var H = mode === 'mm' ? num('to-height_mm', 28) : num('to-height_u', 4) * 7;
+    var need = deepest + 4.75 + 2;
+    if (H < need - 1e-6) {
+      var raised = mode === 'mm' ? Math.ceil(need * 2) / 2 : Math.ceil(need / 7 * 2 - 1e-9) / 2 * 7;
+      if (mode === 'mm') $('to-height_mm').value = raised; else $('to-height_u').value = +(raised / 7).toFixed(2);
+      $('tm-status').textContent += ' Height raised to ' + raised.toFixed(1) + ' mm for the deepest pocket (' + deepest + ' mm).';
+    }
+  }
+
+  // ------------------------------------------------------------ packer
+  var RES = 2.0;
+  /**
+   * Raster packer. Grid cells are RES mm. Each variant stores its pocket cells
+   * relative to the tool centre (cell offsets), plus the dilated mask used to
+   * keep neighbouring pockets "gap" apart.
+   */
+  function makeGrid(gx, gy, margin) {
+    var W = gx * 42 - 0.5, D = gy * 42 - 0.5;
+    var gw = Math.ceil(W / RES), gh = Math.ceil(D / RES);
+    var allowed = new Uint8Array(gw * gh);
+    for (var yy = 0; yy < gh; yy++) for (var xx = 0; xx < gw; xx++) {
+      var cx = -W / 2 + (xx + 0.5) * RES, cy = -D / 2 + (yy + 0.5) * RES;
+      // conservative: a cell is allowed only if its centre is inside by margin (cell corners add up to RES*0.71)
+      allowed[yy * gw + xx] = rrectSd(cx, cy, W / 2, D / 2, 3.75) <= -(margin + RES * 0.71) ? 1 : 0;
+    }
+    return { W: W, D: D, gw: gw, gh: gh, allowed: allowed, blocked: new Uint8Array(gw * gh) };
+  }
+  function cellOf(v, origin) { return Math.floor((v - origin) / RES); }
+  /** Pocket cells of a polygon placed with its tool centre at bin (0,0), as offsets from the bin's lower-left cell origin. Returned as [dx, dy] relative to the cell containing (0,0). */
+  function pocketCells(poly, G) {
+    var set = {};
+    var ox = -G.W / 2, oy = -G.D / 2;
+    var c0x = cellOf(0, ox), c0y = cellOf(0, oy);
+    var b = bbox(poly);
+    var yStart = Math.floor((b[1] - oy) / RES), yEnd = Math.floor((b[3] - oy) / RES);
+    for (var yy = yStart; yy <= yEnd; yy++) {
+      var yc = oy + (yy + 0.5) * RES, xs = [];
+      for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        var yi = poly[i][1], yj = poly[j][1];
+        if ((yi > yc) !== (yj > yc)) xs.push(poly[i][0] + (yc - yi) * (poly[j][0] - poly[i][0]) / (yj - yi));
+      }
+      xs.sort(function (a, b) { return a - b; });
+      for (var k = 0; k + 1 < xs.length; k += 2) {
+        var a = Math.floor((xs[k] - ox) / RES), bb = Math.floor((xs[k + 1] - ox) / RES);
+        for (var xx = a; xx <= bb; xx++) set[(xx - c0x) + ',' + (yy - c0y)] = [xx - c0x, yy - c0y];
+      }
+    }
+    for (i = 0; i < poly.length; i++) {
+      var p = poly[i], q = poly[(i + 1) % poly.length];
+      var len = Math.hypot(q[0] - p[0], q[1] - p[1]), steps = Math.max(1, Math.ceil(len / (RES * 0.5)));
+      for (k = 0; k <= steps; k++) {
+        var t = k / steps;
+        var gx = Math.floor((p[0] + (q[0] - p[0]) * t - ox) / RES) - c0x, gy = Math.floor((p[1] + (q[1] - p[1]) * t - oy) / RES) - c0y;
+        set[gx + ',' + gy] = [gx, gy];
+      }
+    }
+    return Object.keys(set).map(function (k) { return set[k]; });
+  }
+  function dilate(cells, r) {
+    var R = Math.ceil(r / RES) + 1, set = {}, offs = [];
+    for (var dx = -R; dx <= R; dx++) for (var dy = -R; dy <= R; dy++) {
+      // cell-to-cell distance is at least centre distance minus one cell diagonal
+      if (Math.hypot(dx * RES, dy * RES) - RES * 1.42 <= r) offs.push([dx, dy]);
+    }
+    cells.forEach(function (c) { offs.forEach(function (o) { set[(c[0] + o[0]) + ',' + (c[1] + o[1])] = [c[0] + o[0], c[1] + o[1]]; }); });
+    return Object.keys(set).map(function (k) { return set[k]; });
+  }
+  function centreCell(G) { return [cellOf(0, -G.W / 2), cellOf(0, -G.D / 2)]; }
+  /** mm position of the tool centre when its centre cell is moved by (px, py) cells. */
+  function centreMm(G, px, py) {
+    var ox = -G.W / 2, oy = -G.D / 2;
+    return [ox + (px + 0.5) * RES, oy + (py + 0.5) * RES];
+  }
+  function cellShiftFor(G, x, y) {
+    return [cellOf(x, -G.W / 2), cellOf(y, -G.D / 2)];
+  }
+
+  function packInto(gx, gy, instances, pinned, gap, margin, allowMirror, deadline) {
+    var G = makeGrid(gx, gy, margin);
+    var gw = G.gw, gh = G.gh;
+    function fits(cells, px, py) {
+      for (var i = 0; i < cells.length; i++) {
+        var x = cells[i][0] + px, y = cells[i][1] + py;
+        if (x < 0 || y < 0 || x >= gw || y >= gh) return false;
+        var k = y * gw + x;
+        if (!G.allowed[k] || G.blocked[k]) return false;
+      }
+      return true;
+    }
+    function occupy(cells, px, py) {
+      dilate(cells, gap).forEach(function (c) {
+        var x = c[0] + px, y = c[1] + py;
+        if (x >= 0 && y >= 0 && x < gw && y < gh) G.blocked[y * gw + x] = 1;
+      });
+    }
+    var cache = {};
+    function variants(it) {
+      var key = JSON.stringify([it.outline, it.scoops, it.clearance, allowMirror ? 'm' : !!it.flip, gx, gy]);
+      if (cache[key]) return cache[key];
+      var sh = shapeFor(it);
+      var list = [];
+      var flips = allowMirror ? [false, true] : [!!it.flip];
+      flips.forEach(function (f) {
+        for (var r = 0; r < 360; r += 15) {
+          var poly = placePts(sh.pocket, { x: 0, y: 0, rot: r, flip: f });
+          var cells = pocketCells(poly, G);
+          var cb = bbox(cells);
+          list.push({ rot: r, flip: f, cells: cells, cb: cb });
+        }
+      });
+      cache[key] = list;
+      return list;
+    }
+    var placed = [];
+    for (var p = 0; p < pinned.length; p++) {
+      var pit = pinned[p];
+      // Cells are stored relative to the cell that contains the bin centre.
+      var cc = centreCell(G);
+      occupy(pocketCells(placedPocket(pit), G), cc[0], cc[1]);
+      placed.push(pit);
+    }
+    for (var n = 0; n < instances.length; n++) {
+      var it = instances[n];
+      var vs = variants(it);
+      var best = null;
+      for (var vi = 0; vi < vs.length; vi++) {
+        if (performance.now() > deadline) { return null; }
+        var v = vs[vi];
+        var found = null;
+        var py0 = -v.cb[1], py1 = gh - 1 - v.cb[3], px0 = -v.cb[0], px1 = gw - 1 - v.cb[2];
+        for (var py = py0; py <= py1 && !found; py++) {
+          for (var px = px0; px <= px1; px++) {
+            if (fits(v.cells, px, py)) { found = [px, py]; break; }
+          }
+        }
+        if (found) {
+          var maxY = -Infinity, maxX = -Infinity;
+          for (var ci = 0; ci < v.cells.length; ci++) { maxY = Math.max(maxY, v.cells[ci][1] + found[1]); maxX = Math.max(maxX, v.cells[ci][0] + found[0]); }
+          var score = maxY * 10000 + maxX * 10 + vi * 0.01;
+          if (!best || score < best.score) best = { score: score, v: v, px: found[0], py: found[1] };
+        }
+      }
+      if (!best) { return null; }
+      occupy(best.v.cells, best.px, best.py);
+      var mm = centreMm(G, best.px, best.py);
+      placed.push({ src: it, x: mm[0], y: mm[1], rot: best.v.rot, flip: best.v.flip });
+    }
+    return placed;
+  }
+
+  function shuffle(arr, seed) {
+    var a = arr.slice();
+    var s = seed;
+    for (var i = a.length - 1; i > 0; i--) {
+      s = (s * 1103515245 + 12345) & 0x7fffffff;
+      var j = s % (i + 1);
+      var t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+    return a;
+  }
+
+  function footprintOrder() {
+    var list = [];
+    for (var gx = 1; gx <= 6; gx++) for (var gy = 1; gy <= 6; gy++) list.push([gx, gy]);
+    list.sort(function (a, b) { return (a[0] * a[1] - b[0] * b[1]) || (Math.max(a[0], a[1]) - Math.max(b[0], b[1])) || (Math.abs(a[0] - a[1]) - Math.abs(b[0] - b[1])) || (a[0] - b[0]); });
+    return list;
+  }
+
+  function buildInstances() {
+    var list = [];
+    picks.forEach(function (p) {
+      for (var q = 0; q < p.qty; q++) {
+        list.push({ uid: 'u' + (uidSeq++), pick: p, tool_id: p.tool_id, name: p.name, outline: p.outline, scoops: p.scoops || [], clearance: p.clearance, depth: p.depth, x: 0, y: 0, rot: 0, flip: false, pinned: false });
+      }
+    });
+    return list;
+  }
+
+  function packArea(it) { return Math.abs(area(shapeFor(it).pocket)); }
+
+  var packing = false;
+  function runPack(keepPinned) {
+    if (packing) return;
+    var pinned = keepPinned ? items.filter(function (it) { return it.pinned; }) : [];
+    var pool;
+    if (keepPinned) {
+      // unpinned existing items, plus picks not yet represented
+      pool = items.filter(function (it) { return !it.pinned; });
+      var counts = {};
+      items.forEach(function (it) { var k = it.pick ? picks.indexOf(it.pick) : it.tool_id; counts[k] = (counts[k] || 0) + 1; });
+      picks.forEach(function (p, pi) {
+        var have = items.filter(function (it) { return it.pick === p; }).length;
+        for (var q = have; q < p.qty; q++) pool.push({ uid: 'u' + (uidSeq++), pick: p, tool_id: p.tool_id, name: p.name, outline: p.outline, scoops: p.scoops || [], clearance: p.clearance, depth: p.depth, x: 0, y: 0, rot: 0, flip: false, pinned: false });
+        if (have > p.qty) {
+          var extra = have - p.qty;
+          pool = pool.filter(function (it) { if (it.pick === p && extra > 0) { extra--; return false; } return true; });
+        }
+      });
+      // drop pool items whose pick was removed
+      pool = pool.filter(function (it) { return !it.pick || picks.indexOf(it.pick) >= 0; });
+    } else {
+      pool = buildInstances();
+    }
+    if (!pool.length && !pinned.length) { $('tm-status').textContent = 'Pick tools from the library first.'; return; }
+    packing = true;
+    var prog = $('tm-progress'); prog.hidden = false; prog.firstElementChild.style.width = '0%';
+    var gap = num('tm-gap', 2.5), margin = num('to-wall_margin', 3), allowMirror = $('tm-mirror').checked;
+    var lock = $('tm-grid-mode').value === 'manual';
+    var candidates = lock ? [[Math.max(1, Math.min(6, Math.round(num('tm-grid-x', 3)))), Math.max(1, Math.min(6, Math.round(num('tm-grid-y', 4))))]] : footprintOrder();
+    var deadline = performance.now() + 8000;
+    var ci = 0;
+    var bestResult = null;
+    function orders() {
+      var byArea = pool.slice().sort(function (a, b) { return packArea(b) - packArea(a); });
+      var list = [byArea];
+      var byMax = pool.slice().sort(function (a, b) { var ba = bbox(shapeFor(a).pocket), bb = bbox(shapeFor(b).pocket); return Math.max(bb[2] - bb[0], bb[3] - bb[1]) - Math.max(ba[2] - ba[0], ba[3] - ba[1]); });
+      list.push(byMax);
+      for (var s = 1; s <= 3; s++) list.push(shuffle(byArea, s * 7919));
+      return list;
+    }
+    function step() {
+      if (ci >= candidates.length || (bestResult && !lock)) return finish();
+      var g = candidates[ci++];
+      prog.firstElementChild.style.width = Math.round(100 * ci / candidates.length) + '%';
+      $('tm-status').textContent = 'Packing… trying ' + g[0] + ' × ' + g[1];
+      var ords = orders();
+      for (var oi = 0; oi < ords.length; oi++) {
+        var res = packInto(g[0], g[1], ords[oi], pinned, gap, margin, allowMirror, deadline);
+        if (res) { bestResult = { g: g, placed: res }; break; }
+        if (performance.now() > deadline) break;
+      }
+      if (performance.now() > deadline && !bestResult) return finish(true);
+      setTimeout(step, 0);
+    }
+    function finish(timedOut) {
+      packing = false;
+      prog.hidden = true;
+      if (!bestResult) {
+        $('tm-status').textContent = lock ? ('The tools do not fit a locked ' + candidates[0][0] + ' × ' + candidates[0][1] + ' grid' + (timedOut ? ' (search timed out)' : '') + '. Unlock the grid or use a larger size.')
+          : ('The tools do not fit a 6 × 6 grid' + (timedOut ? ' (search timed out)' : '') + '.');
+        $('tm-status').style.color = '#b91c1c';
+        return;
+      }
+      grid = { x: bestResult.g[0], y: bestResult.g[1] };
+      var next = [];
+      bestResult.placed.forEach(function (pl) {
+        if (pl.pinned) { next.push(pl); return; }
+        var it = pl.src;
+        it.x = pl.x; it.y = pl.y; it.rot = pl.rot; it.flip = pl.flip;
+        next.push(it);
+      });
+      items = next;
+      selected = -1;
+      // exact check; raster placement is conservative, but nudge is not attempted
+      layoutChanged();
+      updateSel();
+    }
+    setTimeout(step, 0);
+  }
+
+  // ------------------------------------------------------------ drawing and manual adjustment
+  var canvas = $('tm-canvas');
+  var view = { scale: 1, ox: 0, oy: 0 };
+  function drawLayout() {
+    if (!canvas) return;
+    var W = grid.x * 42 - 0.5, D = grid.y * 42 - 0.5;
+    var pad = 12;
+    var cw = 800, ch = Math.round(cw * (D + 2 * pad) / (W + 2 * pad));
+    canvas.width = cw; canvas.height = ch;
+    var sc = cw / (W + 2 * pad);
+    view = { scale: sc, ox: cw / 2, oy: ch / 2 };
+    var ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#f9fafb'; ctx.fillRect(0, 0, cw, ch);
+    function X(x) { return view.ox + x * sc; }
+    function Y(y) { return view.oy - y * sc; }
+    function path(pts) { ctx.beginPath(); pts.forEach(function (p, i) { if (i) ctx.lineTo(X(p[0]), Y(p[1])); else ctx.moveTo(X(p[0]), Y(p[1])); }); ctx.closePath(); }
+    var r = 3.75;
+    ctx.beginPath();
+    ctx.moveTo(X(-W / 2 + r), Y(-D / 2)); ctx.lineTo(X(W / 2 - r), Y(-D / 2)); ctx.arcTo(X(W / 2), Y(-D / 2), X(W / 2), Y(-D / 2 + r), r * sc);
+    ctx.lineTo(X(W / 2), Y(D / 2 - r)); ctx.arcTo(X(W / 2), Y(D / 2), X(W / 2 - r), Y(D / 2), r * sc);
+    ctx.lineTo(X(-W / 2 + r), Y(D / 2)); ctx.arcTo(X(-W / 2), Y(D / 2), X(-W / 2), Y(D / 2 - r), r * sc);
+    ctx.lineTo(X(-W / 2), Y(-D / 2 + r)); ctx.arcTo(X(-W / 2), Y(-D / 2), X(-W / 2 + r), Y(-D / 2), r * sc);
+    ctx.closePath();
+    ctx.fillStyle = '#e5e7eb'; ctx.fill(); ctx.strokeStyle = '#374151'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1;
+    for (var i = 1; i < grid.x; i++) { var gx = -grid.x * 21 + i * 42; ctx.beginPath(); ctx.moveTo(X(gx), Y(-D / 2)); ctx.lineTo(X(gx), Y(D / 2)); ctx.stroke(); }
+    for (i = 1; i < grid.y; i++) { var gy = -grid.y * 21 + i * 42; ctx.beginPath(); ctx.moveTo(X(-W / 2), Y(gy)); ctx.lineTo(X(W / 2), Y(gy)); ctx.stroke(); }
+    var bad = lastViol ? lastViol.bad : [];
+    items.forEach(function (it, idx) {
+      var sh = shapeFor(it);
+      if (!sh) return;
+      var pk = placePts(sh.pocket, it);
+      path(pk);
+      ctx.fillStyle = bad[idx] ? 'rgba(220,38,38,0.35)' : 'rgba(59,130,246,0.22)'; ctx.fill();
+      ctx.strokeStyle = bad[idx] ? '#dc2626' : (it.pinned ? '#7c3aed' : '#1d4ed8');
+      ctx.lineWidth = idx === selected ? 3 : 1.5; ctx.stroke();
+      path(placePts(sh.outline, it));
+      ctx.setLineDash([5, 3]); ctx.strokeStyle = '#111827'; ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]);
+      sh.scoops.forEach(function (c) {
+        var p = placePts([[c.x, c.y]], it)[0];
+        ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), c.r * sc, 0, Math.PI * 2);
+        ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 1; ctx.stroke();
+      });
+      ctx.fillStyle = '#1f2937'; ctx.font = '12px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(it.name + (it.pinned ? ' (pinned)' : ''), X(it.x), Y(it.y));
+      if (idx === selected) {
+        var hnd = handlePos(it);
+        ctx.beginPath(); ctx.moveTo(X(it.x), Y(it.y)); ctx.lineTo(X(hnd[0]), Y(hnd[1])); ctx.strokeStyle = '#f59e0b'; ctx.stroke();
+        ctx.beginPath(); ctx.arc(X(hnd[0]), Y(hnd[1]), 8, 0, Math.PI * 2); ctx.fillStyle = '#f59e0b'; ctx.fill();
+      }
+    });
+  }
+  function handlePos(it) {
+    var b = bbox(shapeFor(it).pocket);
+    var top = Math.max(Math.abs(b[1]), Math.abs(b[3])) + 10;
+    var r = it.rot * Math.PI / 180;
+    // handle above the tool in its own frame (local +y), rotated
+    return [it.x - Math.sin(r) * top, it.y + Math.cos(r) * top];
+  }
+  function canvasMm(ev) {
+    var rc = canvas.getBoundingClientRect();
+    var px = (ev.clientX - rc.left) * canvas.width / rc.width, py = (ev.clientY - rc.top) * canvas.height / rc.height;
+    return [(px - view.ox) / view.scale, (view.oy - py) / view.scale];
+  }
+  var drag = null;
+  canvas.addEventListener('pointerdown', function (ev) {
+    var p = canvasMm(ev);
+    if (selected >= 0 && items[selected]) {
+      var h = handlePos(items[selected]);
+      if (Math.hypot(h[0] - p[0], h[1] - p[1]) < 10 / view.scale + 2) {
+        drag = { kind: 'rot', idx: selected };
+        canvas.setPointerCapture(ev.pointerId);
+        return;
+      }
+    }
+    for (var i = items.length - 1; i >= 0; i--) {
+      if (pointIn(placedPocket(items[i]), p[0], p[1])) {
+        selected = i;
+        drag = { kind: 'move', idx: i, dx: items[i].x - p[0], dy: items[i].y - p[1] };
+        canvas.setPointerCapture(ev.pointerId);
+        updateSel(); drawLayout();
+        return;
+      }
+    }
+    selected = -1; updateSel(); drawLayout();
+  });
+  canvas.addEventListener('pointermove', function (ev) {
+    if (!drag) return;
+    var p = canvasMm(ev), it = items[drag.idx];
+    if (drag.kind === 'move') { it.x = p[0] + drag.dx; it.y = p[1] + drag.dy; }
+    else {
+      var ang = Math.atan2(p[0] - it.x, p[1] - it.y) * 180 / Math.PI; // 0 when handle is straight up
+      it.rot = +(-ang).toFixed(1);
+      // handle is local +y rotated CCW: local (0,1) -> (-sin r, cos r). angle from +y toward -x is r.
+      it.rot = +(Math.atan2(-(p[0] - it.x), p[1] - it.y) * 180 / Math.PI).toFixed(1);
+    }
+    checkViolations(); drawLayout(); updateSel();
+  });
+  canvas.addEventListener('pointerup', function () { if (drag) { drag = null; layoutChanged(); } });
+
+  function updateSel() {
+    var it = selected >= 0 ? items[selected] : null;
+    $('tm-sel-label').textContent = it ? ('Selected: ' + it.name) : 'No tool selected.';
+    if (it) { $('tm-rot').value = it.rot; $('tm-depth').value = it.depth; $('tm-pin').textContent = it.pinned ? 'Unpin' : 'Pin'; }
+  }
+  function withSel(fn) { if (selected >= 0 && items[selected]) { fn(items[selected]); updateSel(); layoutChanged(); } }
+  $('tm-rot-minus').addEventListener('click', function () { withSel(function (it) { it.rot -= 15; }); });
+  $('tm-rot-plus').addEventListener('click', function () { withSel(function (it) { it.rot += 15; }); });
+  $('tm-rot').addEventListener('change', function () { withSel(function (it) { var v = parseFloat($('tm-rot').value); if (isFinite(v)) it.rot = v; }); });
+  $('tm-flip').addEventListener('click', function () { withSel(function (it) { it.flip = !it.flip; }); });
+  $('tm-pin').addEventListener('click', function () { withSel(function (it) { it.pinned = !it.pinned; }); });
+  $('tm-depth').addEventListener('change', function () { withSel(function (it) { var v = parseFloat($('tm-depth').value); if (isFinite(v)) it.depth = Math.max(1, Math.min(200, v)); }); });
+  $('tm-remove').addEventListener('click', function () { withSel(function (it) { items.splice(selected, 1); selected = -1; }); });
+  $('tm-pack').addEventListener('click', function () { runPack(false); });
+  $('tm-repack').addEventListener('click', function () { runPack(true); });
+  $('tm-clear').addEventListener('click', function () { items = []; selected = -1; layoutChanged(); });
+  ['tm-gap', 'to-wall_margin', 'tm-grid-mode'].forEach(function (id) { $(id).addEventListener('change', function () { layoutChanged(); }); });
+  $('tm-grid-x').addEventListener('change', function () { if ($('tm-grid-mode').value === 'manual') { grid.x = Math.round(num('tm-grid-x', grid.x)); layoutChanged(); } });
+  $('tm-grid-y').addEventListener('change', function () { if ($('tm-grid-mode').value === 'manual') { grid.y = Math.round(num('tm-grid-y', grid.y)); layoutChanged(); } });
+
+  // ------------------------------------------------------------ mode
+  function setMode(m) {
+    modeField.value = m;
+    $('to-mode-single').setAttribute('aria-pressed', m === 'single' ? 'true' : 'false');
+    $('to-mode-multi').setAttribute('aria-pressed', m === 'multi' ? 'true' : 'false');
+    $('tm-panel').hidden = m !== 'multi';
+    if (m === 'multi') {
+      if ($('to-grid_mode').value === 'manual') $('tm-grid-mode').value = 'manual';
+      layoutChanged();
+    } else {
+      layoutField.value = layoutField.value; // keep for switching back
+      TO.refresh();
+    }
+  }
+  $('to-mode-single').addEventListener('click', function () { setMode('single'); });
+  $('to-mode-multi').addEventListener('click', function () { setMode('multi'); });
+  form.addEventListener('submit', function () { if (isMulti()) syncLayoutField(); });
+
+  function restoreLayout() {
+    if (!isMulti() || !layoutField.value) return;
+    var L;
+    try { L = JSON.parse(layoutField.value); } catch (e) { return; }
+    if (!L || !Array.isArray(L.items)) return;
+    grid = { x: L.grid_x || parseInt($('to-grid_x').value, 10) || 2, y: L.grid_y || parseInt($('to-grid_y').value, 10) || 3 };
+    if (L.gap) $('tm-gap').value = L.gap;
+    $('tm-grid-mode').value = $('to-grid_mode').value === 'manual' ? 'manual' : 'auto';
+    $('tm-grid-x').value = grid.x; $('tm-grid-y').value = grid.y;
+    items = L.items.map(function (r) {
+      var pick = picks.filter(function (p) { return p.tool_id && p.tool_id === r.tool_id; })[0];
+      if (!pick) {
+        pick = { tool_id: r.tool_id || '', name: r.name, qty: 0, depth: r.depth, clearance: r.clearance, outline: r.outline, scoops: r.scoops || [] };
+        picks.push(pick);
+      }
+      pick.qty++;
+      return { uid: r.uid || ('u' + (uidSeq++)), pick: pick, tool_id: r.tool_id || '', name: r.name, outline: r.outline, scoops: r.scoops || [], clearance: r.clearance, depth: r.depth,
+        x: r.x, y: r.y, rot: r.rot, flip: !!r.flip, pinned: !!r.pinned };
+    });
+    $('tm-panel').hidden = false;
+    renderPicks();
+    layoutChanged();
+  }
+
+  window.ToolOutlineMulti = {
+    detect: runDetect,
+    detected: function () { return detected.map(function (d) { var b = bbox(d.outline); return { area: d.area, w: (b[2] - b[0]) / PPM, h: (b[3] - b[1]) / PPM, points: d.outline.length, outline: d.outline.map(function (p) { return [p[0] / PPM, p[1] / PPM]; }) }; }); },
+    state: function () { return { mode: modeField.value, grid: grid, items: items, picks: picks, library: library, violations: lastViol }; },
+    pack: function (keep) { runPack(!!keep); },
+    setMode: setMode,
+    addPick: function (id, qty) { var t = toolById(id); if (t) addPick(t, qty || 1); },
+    layout: function () { syncLayoutField(); return layoutField.value; }
+  };
+
+  var colors = ['#2563eb', '#059669', '#d97706', '#db2777', '#7c3aed', '#0891b2'];
+  window.ToolOutlineAfterDraw = function (ctx) {
+    if (detected.length < 2) return;
+    detected.forEach(function (d, i) {
+      if (i === activeDetected) return;
+      ctx.beginPath();
+      d.outline.forEach(function (p, k) { if (k) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+      ctx.closePath();
+      ctx.strokeStyle = colors[i % colors.length]; ctx.lineWidth = 3; ctx.stroke();
+      var b = bbox(d.outline);
+      ctx.fillStyle = colors[i % colors.length]; ctx.font = 'bold 22px sans-serif'; ctx.textAlign = 'left';
+      ctx.fillText('Tool ' + (i + 1), b[0], Math.max(24, b[1] - 8));
+    });
+  };
+
+  loadLibrary().then(function () { restoreLayout(); if (isMulti()) setMode('multi'); });
+  drawLayout();
+})();

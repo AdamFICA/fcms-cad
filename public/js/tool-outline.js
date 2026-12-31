@@ -512,6 +512,7 @@
         ctx.fillStyle = '#f59e0b'; ctx.fill(); ctx.strokeStyle = '#78350f'; ctx.lineWidth = 1.5; ctx.stroke();
       });
     }
+    if (window.ToolOutlineAfterDraw) window.ToolOutlineAfterDraw(ctx);
   }
 
   // ------------------------------------------------------------ state sync
@@ -841,8 +842,109 @@
     } else finish(null);
   }
 
+  // Hooks for the multi-tool script (tool-outline-multi.js).
+  function components() {
+    if (!rect) return null;
+    var w = rect.w, h = rect.h;
+    var gray = grayOf(rect.data);
+    var m = Math.round(3 * PPM);
+    var inner = new Uint8Array(w * h);
+    for (var y = m; y < h - m; y++) for (var x = m; x < w - m; x++) inner[y * w + x] = 1;
+    var thr = otsu(gray, inner);
+    var vals = [];
+    for (var i = 0; i < w * h; i += 7) if (inner[i] && gray[i] > thr) vals.push(gray[i]);
+    vals.sort(function (a, b) { return a - b; });
+    var paperLevel = vals.length ? vals[Math.floor(vals.length / 2)] : 230;
+    var dark = [];
+    for (i = 0; i < w * h; i += 5) if (inner[i] && gray[i] <= thr) dark.push(gray[i]);
+    dark.sort(function (a, b) { return a - b; });
+    var toolLevel = dark.length ? dark[Math.floor(dark.length / 2)] : 40;
+    var t2 = Math.min(thr + 0.15 * (paperLevel - thr), paperLevel - 0.35 * (paperLevel - toolLevel));
+    t2 = Math.max(t2, thr - 10);
+    var mask = new Uint8Array(w * h);
+    for (i = 0; i < w * h; i++) mask[i] = (inner[i] && gray[i] <= t2) ? 1 : 0;
+    var r = Math.max(1, Math.round(0.6 * PPM));
+    mask = morph(mask, w, h, r, false);
+    mask = morph(mask, w, h, r, true);
+    mask = morph(mask, w, h, r + 1, true);
+    mask = morph(mask, w, h, r + 1, false);
+    var labels = new Int32Array(w * h), cur = 0, comps = [];
+    var stack = new Int32Array(w * h);
+    var minArea = parseFloat(($('to-min-area') || {}).value) || 40;
+    var minPx = minArea * PPM * PPM;
+    for (i = 0; i < w * h; i++) {
+      if (!mask[i] || labels[i]) continue;
+      cur++;
+      var sp = 0, count = 0, sx = 0, sy = 0;
+      stack[sp++] = i; labels[i] = cur;
+      while (sp) {
+        var p = stack[--sp];
+        count++;
+        var px = p % w, py = (p - px) / w;
+        sx += px; sy += py;
+        if (px > 0 && mask[p - 1] && !labels[p - 1]) { labels[p - 1] = cur; stack[sp++] = p - 1; }
+        if (px < w - 1 && mask[p + 1] && !labels[p + 1]) { labels[p + 1] = cur; stack[sp++] = p + 1; }
+        if (py > 0 && mask[p - w] && !labels[p - w]) { labels[p - w] = cur; stack[sp++] = p - w; }
+        if (py < h - 1 && mask[p + w] && !labels[p + w]) { labels[p + w] = cur; stack[sp++] = p + w; }
+      }
+      if (count >= minPx) comps.push({ label: cur, count: count, cx: sx / count, cy: sy / count });
+    }
+    comps.sort(function (a, b) { return b.count - a.count; });
+    var out = [];
+    comps.forEach(function (c) {
+      var blob = new Uint8Array(w * h);
+      for (var k = 0; k < w * h; k++) blob[k] = labels[k] === c.label ? 1 : 0;
+      var cont = traceOuter(blob, w, h);
+      if (!cont) return;
+      var eps = detailEpsilon();
+      var pts = simplifyClosed(cont, eps), tries = 0;
+      while (pts.length > 80 && tries++ < 16) { eps *= 1.25; pts = simplifyClosed(cont, eps); }
+      tries = 0;
+      while (pts.length < 8 && eps > 0.2 && tries++ < 12) { eps *= 0.75; pts = simplifyClosed(cont, eps); }
+      out.push({ contour: cont, outline: pts, area: c.count / (PPM * PPM), cx: c.cx, cy: c.cy });
+    });
+    return out;
+  }
+
   window.ToolOutline = {
     state: function () { return { outline: outline, scoops: scoops, corners: corners, rect: rect ? { pw: rect.pw, ph: rect.ph } : null, raw: rawContour ? rawContour.length : 0, pocket: pocketPx }; },
+    ppm: PPM,
+    components: components,
+    hasRect: function () { return !!rect; },
+    rectCanvas: function () { return rect ? rect.canvas : null; },
+    /** Current editor shape in mm (paper orientation). */
+    current: function () {
+      return {
+        outline: outline.map(function (p) { return [+(p[0] / PPM).toFixed(3), +(p[1] / PPM).toFixed(3)]; }),
+        scoops: scoops.map(function (c) { return { x: +(c.x / PPM).toFixed(3), y: +(c.y / PPM).toFixed(3), r: +(c.r / PPM).toFixed(3) }; })
+      };
+    },
+    /** Load a shape (mm) into the point editor. */
+    loadShape: function (pts, sc, label) {
+      if (!pts || pts.length < 3) return;
+      if (!rect) {
+        var ps = paperSize();
+        blankRect(ps[0], ps[1], null);
+      }
+      snapshot();
+      rawContour = null;
+      outline = pts.map(function (p) { return [p[0] * PPM, p[1] * PPM]; });
+      autoOutline = outline.map(function (p) { return [p[0], p[1]]; });
+      scoops = (sc || []).map(function (c) { return { x: c.x * PPM, y: c.y * PPM, r: c.r * PPM }; });
+      undoStack = [];
+      changed();
+      if (label) editStatus.textContent = label + ' ' + editStatus.textContent;
+    },
+    setDetected: function (pts, cont) {
+      rawContour = cont || null;
+      outline = pts.map(function (p) { return [p[0], p[1]]; });
+      autoOutline = outline.map(function (p) { return [p[0], p[1]]; });
+      scoops = [];
+      undoStack = [];
+      changed();
+    },
+    refresh: function () { changed(); },
+
     loadPhotoUrl: function (url) {
       return new Promise(function (resolve, reject) {
         var img = new Image();

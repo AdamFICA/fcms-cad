@@ -904,14 +904,29 @@
   // ------------------------------------------------------------ drawing and manual adjustment
   var canvas = $('tm-canvas');
   var view = { scale: 1, ox: 0, oy: 0 };
+  var layZoom = 1, layPanX = 0, layPanY = 0;
+  function clampLayoutView(cw, ch, fit) {
+    layZoom = Math.max(1, Math.min(12, layZoom));
+    var sc = fit * layZoom;
+    // keep the bin centre reachable
+    var maxPanX = cw * 0.5 * layZoom;
+    var maxPanY = ch * 0.5 * layZoom;
+    layPanX = Math.max(-maxPanX, Math.min(maxPanX, layPanX));
+    layPanY = Math.max(-maxPanY, Math.min(maxPanY, layPanY));
+    if (layZoom <= 1.001) { layPanX = 0; layPanY = 0; }
+    return sc;
+  }
   function drawLayout() {
     if (!canvas) return;
     var W = grid.x * 42 - 0.5, D = grid.y * 42 - 0.5;
     var pad = 12;
     var cw = 800, ch = Math.round(cw * (D + 2 * pad) / (W + 2 * pad));
     canvas.width = cw; canvas.height = ch;
-    var sc = cw / (W + 2 * pad);
-    view = { scale: sc, ox: cw / 2, oy: ch / 2 };
+    var fit = cw / (W + 2 * pad);
+    var sc = clampLayoutView(cw, ch, fit);
+    view = { scale: sc, ox: cw / 2 + layPanX, oy: ch / 2 + layPanY, fit: fit, cw: cw, ch: ch };
+    var lab = document.getElementById('tm-zoom-label');
+    if (lab) lab.textContent = Math.round(layZoom * 100) + '%';
     var ctx = canvas.getContext('2d');
     ctx.fillStyle = '#f9fafb'; ctx.fillRect(0, 0, cw, ch);
     function X(x) { return view.ox + x * sc; }
@@ -966,13 +981,59 @@
     return [(px - view.ox) / view.scale, (view.oy - py) / view.scale];
   }
   var drag = null;
+  var layPtrs = {};
+  var layGesture = null;
+  var layPanning = null;
+  var laySpace = false;
+  var layHover = false;
+  function canvasPx(ev) {
+    var rc = canvas.getBoundingClientRect();
+    return [(ev.clientX - rc.left) * canvas.width / rc.width, (ev.clientY - rc.top) * canvas.height / rc.height];
+  }
+  function layTouchCount() {
+    return Object.keys(layPtrs).filter(function (k) { return layPtrs[k].touch; }).length;
+  }
+  function zoomLayoutAt(px, py, next) {
+    var mmx = (px - view.ox) / view.scale;
+    var mmy = (view.oy - py) / view.scale;
+    layZoom = Math.max(1, Math.min(12, next));
+    var sc = view.fit * layZoom;
+    // ox = cw/2 + pan; px = ox + mmx * sc
+    layPanX = px - mmx * sc - view.cw / 2;
+    layPanY = py + mmy * sc - view.ch / 2;
+    drawLayout();
+  }
+  canvas.addEventListener('pointerenter', function () { layHover = true; });
+  canvas.addEventListener('pointerleave', function () { layHover = false; });
+  canvas.addEventListener('wheel', function (ev) {
+    ev.preventDefault();
+    var c = canvasPx(ev);
+    zoomLayoutAt(c[0], c[1], layZoom * Math.exp(-ev.deltaY * 0.0018));
+  }, { passive: false });
   canvas.addEventListener('pointerdown', function (ev) {
+    layPtrs[ev.pointerId] = { x: ev.clientX, y: ev.clientY, touch: ev.pointerType === 'touch' };
+    if (layTouchCount() >= 2) {
+      drag = null; layPanning = null;
+      var ids = Object.keys(layPtrs).filter(function (k) { return layPtrs[k].touch; });
+      var a = layPtrs[ids[0]], b = layPtrs[ids[1]];
+      var rc = canvas.getBoundingClientRect();
+      var mid = [((a.x + b.x) / 2 - rc.left) * canvas.width / rc.width, ((a.y + b.y) / 2 - rc.top) * canvas.height / rc.height];
+      layGesture = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: layZoom, mmx: (mid[0] - view.ox) / view.scale, mmy: (view.oy - mid[1]) / view.scale };
+      ev.preventDefault();
+      return;
+    }
     var p = canvasMm(ev);
+    var cpx = canvasPx(ev);
+    if (ev.button === 1 || laySpace) {
+      layPanning = { x: cpx[0], y: cpx[1], px: layPanX, py: layPanY };
+      try { canvas.setPointerCapture(ev.pointerId); } catch (e) {} ev.preventDefault();
+      return;
+    }
     if (selected >= 0 && items[selected]) {
       var h = handlePos(items[selected]);
       if (Math.hypot(h[0] - p[0], h[1] - p[1]) < 10 / view.scale + 2) {
         drag = { kind: 'rot', idx: selected };
-        canvas.setPointerCapture(ev.pointerId);
+        try { canvas.setPointerCapture(ev.pointerId); } catch (e) {}
         return;
       }
     }
@@ -980,26 +1041,81 @@
       if (pointIn(placedPocket(items[i]), p[0], p[1])) {
         selected = i;
         drag = { kind: 'move', idx: i, dx: items[i].x - p[0], dy: items[i].y - p[1] };
-        canvas.setPointerCapture(ev.pointerId);
+        try { canvas.setPointerCapture(ev.pointerId); } catch (e) {}
         updateSel(); drawLayout();
         return;
       }
     }
     selected = -1; updateSel(); drawLayout();
+    if (ev.pointerType !== 'touch') {
+      layPanning = { x: cpx[0], y: cpx[1], px: layPanX, py: layPanY };
+      try { canvas.setPointerCapture(ev.pointerId); } catch (e) {}
+    }
   });
   canvas.addEventListener('pointermove', function (ev) {
+    if (layPtrs[ev.pointerId]) { layPtrs[ev.pointerId].x = ev.clientX; layPtrs[ev.pointerId].y = ev.clientY; }
+    if (layGesture && layTouchCount() >= 2) {
+      var ids = Object.keys(layPtrs).filter(function (k) { return layPtrs[k].touch; });
+      var a = layPtrs[ids[0]], b = layPtrs[ids[1]];
+      var rc = canvas.getBoundingClientRect();
+      var mid = [((a.x + b.x) / 2 - rc.left) * canvas.width / rc.width, ((a.y + b.y) / 2 - rc.top) * canvas.height / rc.height];
+      var dist = Math.hypot(a.x - b.x, a.y - b.y);
+      layZoom = Math.max(1, Math.min(12, layGesture.zoom * dist / Math.max(1, layGesture.dist)));
+      var sc = view.fit * layZoom;
+      layPanX = mid[0] - layGesture.mmx * sc - view.cw / 2;
+      layPanY = mid[1] + layGesture.mmy * sc - view.ch / 2;
+      drawLayout();
+      ev.preventDefault();
+      return;
+    }
+    if (layPanning) {
+      var c = canvasPx(ev);
+      layPanX = layPanning.px + (c[0] - layPanning.x);
+      layPanY = layPanning.py + (c[1] - layPanning.y);
+      drawLayout();
+      return;
+    }
     if (!drag) return;
     var p = canvasMm(ev), it = items[drag.idx];
     if (drag.kind === 'move') { it.x = p[0] + drag.dx; it.y = p[1] + drag.dy; }
     else {
-      var ang = Math.atan2(p[0] - it.x, p[1] - it.y) * 180 / Math.PI; // 0 when handle is straight up
-      it.rot = +(-ang).toFixed(1);
-      // handle is local +y rotated CCW: local (0,1) -> (-sin r, cos r). angle from +y toward -x is r.
       it.rot = +(Math.atan2(-(p[0] - it.x), p[1] - it.y) * 180 / Math.PI).toFixed(1);
     }
     checkViolations(); drawLayout(); updateSel();
   });
-  canvas.addEventListener('pointerup', function () { if (drag) { drag = null; layoutChanged(); } });
+  function layPointerEnd(ev) {
+    if (ev && layPtrs[ev.pointerId]) delete layPtrs[ev.pointerId];
+    if (layTouchCount() < 2) layGesture = null;
+    layPanning = null;
+    if (drag) { drag = null; layoutChanged(); }
+  }
+  canvas.addEventListener('pointerup', layPointerEnd);
+  canvas.addEventListener('pointercancel', layPointerEnd);
+
+  if (canvas && canvas.parentElement && !document.getElementById('tm-zoom-in')) {
+    var bar = document.createElement('div');
+    bar.className = 'to-tools to-zoom-bar';
+    bar.innerHTML = '<span class="small muted">Layout zoom</span>'
+      + '<button type="button" class="btn secondary" id="tm-zoom-out">−</button>'
+      + '<button type="button" class="btn secondary" id="tm-zoom-in">+</button>'
+      + '<button type="button" class="btn secondary" id="tm-zoom-fit">Fit</button>'
+      + '<span class="small" id="tm-zoom-label">100%</span>';
+    canvas.parentElement.parentElement.insertBefore(bar, canvas.parentElement);
+    document.getElementById('tm-zoom-in').addEventListener('click', function () { zoomLayoutAt(view.cw / 2, view.ch / 2, layZoom * 1.4); });
+    document.getElementById('tm-zoom-out').addEventListener('click', function () { zoomLayoutAt(view.cw / 2, view.ch / 2, layZoom / 1.4); });
+    document.getElementById('tm-zoom-fit').addEventListener('click', function () { layZoom = 1; layPanX = 0; layPanY = 0; drawLayout(); });
+  }
+  window.addEventListener('keydown', function (ev) {
+    if (!layHover) return;
+    var tag = ev.target && ev.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (ev.code === 'Space') { laySpace = true; ev.preventDefault(); return; }
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.key === '+' || ev.key === '=' || ev.code === 'NumpadAdd') { zoomLayoutAt(view.cw / 2, view.ch / 2, layZoom * 1.4); ev.preventDefault(); }
+    else if (ev.key === '-' || ev.key === '_' || ev.code === 'NumpadSubtract') { zoomLayoutAt(view.cw / 2, view.ch / 2, layZoom / 1.4); ev.preventDefault(); }
+    else if (ev.key === '0' || ev.code === 'Numpad0') { layZoom = 1; layPanX = 0; layPanY = 0; drawLayout(); ev.preventDefault(); }
+  });
+  window.addEventListener('keyup', function (ev) { if (ev.code === 'Space') laySpace = false; });
 
   function updateSel() {
     var it = selected >= 0 ? items[selected] : null;
@@ -1074,16 +1190,17 @@
   };
 
   var colors = ['#2563eb', '#059669', '#d97706', '#db2777', '#7c3aed', '#0891b2'];
-  window.ToolOutlineAfterDraw = function (ctx) {
+  window.ToolOutlineAfterDraw = function (ctx, vs) {
+    vs = vs || 1;
     if (detected.length < 2) return;
     detected.forEach(function (d, i) {
       if (i === activeDetected) return;
       ctx.beginPath();
       d.outline.forEach(function (p, k) { if (k) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
       ctx.closePath();
-      ctx.strokeStyle = colors[i % colors.length]; ctx.lineWidth = 3; ctx.stroke();
+      ctx.strokeStyle = colors[i % colors.length]; ctx.lineWidth = 3 / vs; ctx.stroke();
       var b = bbox(d.outline);
-      ctx.fillStyle = colors[i % colors.length]; ctx.font = 'bold 22px sans-serif'; ctx.textAlign = 'left';
+      ctx.fillStyle = colors[i % colors.length]; ctx.font = 'bold ' + (22 / vs) + 'px sans-serif'; ctx.textAlign = 'left';
       ctx.fillText('Tool ' + (i + 1), b[0], Math.max(24, b[1] - 8));
     });
   };

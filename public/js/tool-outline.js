@@ -439,61 +439,193 @@
   }
 
   // ------------------------------------------------------------ drawing
+  // ------------------------------------------------------------ zoom and pan
+  // A view maps image pixels to CSS pixels: css = (image - origin) * fit * zoom.
+  function makeView() {
+    return { zoom: 1, ox: 0, oy: 0, cssW: 1, cssH: 1, fit: 1, dpr: 1, imgW: 1, imgH: 1 };
+  }
+  function viewScale(v) { return v.fit * v.zoom; }
+  function sizeView(canvas, v, imgW, imgH) {
+    var cssW = canvas.clientWidth || (canvas.parentElement && canvas.parentElement.clientWidth) || 800;
+    if (cssW < 40) cssW = 800;
+    var cssH = cssW * imgH / imgW;
+    canvas.style.width = '100%';
+    canvas.style.height = cssH + 'px';
+    var dpr = window.devicePixelRatio || 1;
+    var bw = Math.max(1, Math.round(cssW * dpr));
+    var bh = Math.max(1, Math.round(cssH * dpr));
+    if (canvas.width !== bw || canvas.height !== bh) { canvas.width = bw; canvas.height = bh; }
+    v.cssW = cssW; v.cssH = cssH; v.dpr = dpr; v.imgW = imgW; v.imgH = imgH;
+    v.fit = cssW / imgW;
+    clampView(v);
+    return v;
+  }
+  function clampView(v) {
+    v.zoom = Math.max(1, Math.min(12, v.zoom));
+    var vs = viewScale(v);
+    var visW = v.cssW / vs, visH = v.cssH / vs;
+    if (visW >= v.imgW - 0.01) v.ox = (v.imgW - visW) / 2;
+    else v.ox = Math.max(0, Math.min(v.imgW - visW, v.ox));
+    if (visH >= v.imgH - 0.01) v.oy = (v.imgH - visH) / 2;
+    else v.oy = Math.max(0, Math.min(v.imgH - visH, v.oy));
+  }
+  function cssPoint(canvas, ev) {
+    var r = canvas.getBoundingClientRect();
+    return [ev.clientX - r.left, ev.clientY - r.top];
+  }
+  function viewToImage(v, css) {
+    var vs = viewScale(v);
+    return [css[0] / vs + v.ox, css[1] / vs + v.oy];
+  }
+  function viewToCss(v, img) {
+    var vs = viewScale(v);
+    return [(img[0] - v.ox) * vs, (img[1] - v.oy) * vs];
+  }
+  function zoomViewAt(v, css, nextZoom) {
+    var img = viewToImage(v, css);
+    v.zoom = Math.max(1, Math.min(12, nextZoom));
+    var vs = viewScale(v);
+    v.ox = img[0] - css[0] / vs;
+    v.oy = img[1] - css[1] / vs;
+    clampView(v);
+  }
+  function fitView(v) { v.zoom = 1; v.ox = 0; v.oy = 0; clampView(v); }
+  function panView(v, dxCss, dyCss) {
+    var vs = viewScale(v);
+    v.ox -= dxCss / vs;
+    v.oy -= dyCss / vs;
+    clampView(v);
+  }
+  function applyImageTransform(ctx, v) {
+    var vs = viewScale(v);
+    ctx.setTransform(v.dpr * vs, 0, 0, v.dpr * vs, -v.ox * vs * v.dpr, -v.oy * vs * v.dpr);
+  }
+  function applyScreenTransform(ctx, v) {
+    ctx.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);
+  }
+  function zoomLabel(v) { return Math.round(v.zoom * 100) + '%'; }
+
+  function installZoomBar(canvas, id, title) {
+    if (!canvas || !canvas.parentElement || document.getElementById(id + '-in')) return;
+    var bar = document.createElement('div');
+    bar.className = 'to-tools to-zoom-bar';
+    bar.innerHTML = '<span class="small muted">' + title + '</span>'
+      + '<button type="button" class="btn secondary" id="' + id + '-out" title="Zoom out">−</button>'
+      + '<button type="button" class="btn secondary" id="' + id + '-in" title="Zoom in">+</button>'
+      + '<button type="button" class="btn secondary" id="' + id + '-fit" title="Fit (0)">Fit</button>'
+      + '<span class="small" id="' + id + '-label">100%</span>'
+      + '<span class="small muted">Wheel zooms. Drag empty space, middle-drag, or Space+drag to pan. Pinch to zoom.</span>';
+    canvas.parentElement.parentElement.insertBefore(bar, canvas.parentElement);
+  }
+
+  var spacePan = false;
+  var hoverCanvas = null;
+  function typingTarget(el) {
+    if (!el) return false;
+    var t = el.tagName;
+    return t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT' || el.isContentEditable;
+  }
+
+  var photoView = makeView();
+  var editView = makeView();
+  function photoBaseSize() {
+    var W = Math.min(1000, photo.width);
+    photoScale = W / photo.width;
+    return { w: W, h: Math.round(photo.height * photoScale) };
+  }
   function drawPhoto() {
     var ctx = photoCanvas.getContext('2d');
     if (!photo) {
+      photoCanvas.style.height = '';
       photoCanvas.width = 800; photoCanvas.height = 500;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.fillStyle = '#f3f4f6'; ctx.fillRect(0, 0, 800, 500);
       ctx.fillStyle = '#6b7280'; ctx.font = '22px sans-serif'; ctx.textAlign = 'center';
       ctx.fillText('Choose a photo of the tool on paper', 400, 250);
       return;
     }
-    var W = Math.min(1000, photo.width);
-    photoScale = W / photo.width;
-    photoCanvas.width = W; photoCanvas.height = Math.round(photo.height * photoScale);
-    ctx.drawImage(photo, 0, 0, photoCanvas.width, photoCanvas.height);
+    var base = photoBaseSize();
+    sizeView(photoCanvas, photoView, base.w, base.h);
+    applyScreenTransform(ctx, photoView);
+    ctx.fillStyle = '#f3f4f6'; ctx.fillRect(0, 0, photoView.cssW, photoView.cssH);
+    applyImageTransform(ctx, photoView);
+    ctx.drawImage(photo, 0, 0, base.w, base.h);
+    var vs = viewScale(photoView);
     if (corners) {
-      ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2;
+      ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2 / vs;
       ctx.beginPath();
       corners.forEach(function (p, i) { var x = p[0] * photoScale, y = p[1] * photoScale; if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
       ctx.closePath(); ctx.stroke();
       var names = ['1', '2', '3', '4'];
+      applyScreenTransform(ctx, photoView);
       corners.forEach(function (p, i) {
-        var x = p[0] * photoScale, y = p[1] * photoScale;
-        ctx.beginPath(); ctx.arc(x, y, 11, 0, Math.PI * 2);
+        var c = viewToCss(photoView, [p[0] * photoScale, p[1] * photoScale]);
+        ctx.beginPath(); ctx.arc(c[0], c[1], 11, 0, Math.PI * 2);
         ctx.fillStyle = 'rgba(34,197,94,0.35)'; ctx.fill();
         ctx.strokeStyle = '#15803d'; ctx.lineWidth = 2; ctx.stroke();
         ctx.fillStyle = '#052e16'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(names[i], x, y);
+        ctx.fillText(names[i], c[0], c[1]);
       });
     }
+    var lab = document.getElementById('to-photo-zoom-label');
+    if (lab) lab.textContent = zoomLabel(photoView);
+    drawMinimap(ctx, photoView, photo, base.w, base.h);
   }
 
-  var editView = { scale: 1, ox: 0, oy: 0 };
+  function gridStepMm(viewScalePx) {
+    var pxPerMm = viewScalePx * PPM;
+    if (pxPerMm * 1 >= 16) return 1;
+    if (pxPerMm * 5 >= 22) return 5;
+    return 10;
+  }
+  function drawMinimap(ctx, v, src, imgW, imgH) {
+    if (!src || v.zoom <= 1.01) return;
+    applyScreenTransform(ctx, v);
+    var mw = Math.min(120, v.cssW * 0.28);
+    var mh = mw * imgH / imgW;
+    var x0 = v.cssW - mw - 8, y0 = v.cssH - mh - 8;
+    ctx.save();
+    ctx.globalAlpha = 0.92;
+    ctx.fillStyle = '#fff'; ctx.fillRect(x0 - 2, y0 - 2, mw + 4, mh + 4);
+    ctx.drawImage(src, x0, y0, mw, mh);
+    var vs = viewScale(v);
+    var vx = x0 + (v.ox / imgW) * mw;
+    var vy = y0 + (v.oy / imgH) * mh;
+    var vw = (v.cssW / vs) / imgW * mw;
+    var vh = (v.cssH / vs) / imgH * mh;
+    ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 1.5;
+    ctx.strokeRect(vx, vy, vw, vh);
+    ctx.restore();
+  }
   function drawEdit() {
     var ctx = editCanvas.getContext('2d');
     if (!rect) {
+      editCanvas.style.height = '';
       editCanvas.width = 800; editCanvas.height = 600;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.fillStyle = '#f3f4f6'; ctx.fillRect(0, 0, 800, 600);
       ctx.fillStyle = '#6b7280'; ctx.font = '22px sans-serif'; ctx.textAlign = 'center';
       ctx.fillText('The flattened photo and outline appear here', 400, 300);
       return;
     }
-    editCanvas.width = rect.w; editCanvas.height = rect.h;
+    sizeView(editCanvas, editView, rect.w, rect.h);
+    applyScreenTransform(ctx, editView);
+    ctx.fillStyle = '#e5e7eb'; ctx.fillRect(0, 0, editView.cssW, editView.cssH);
+    applyImageTransform(ctx, editView);
     ctx.drawImage(rect.canvas, 0, 0);
-    // mm grid
-    ctx.lineWidth = 1;
-    for (var mm = 0; mm <= rect.pw + 0.01; mm += 10) {
-      ctx.strokeStyle = (mm % 50 === 0) ? 'rgba(37,99,235,0.45)' : 'rgba(37,99,235,0.2)';
-      ctx.beginPath(); ctx.moveTo(mm * PPM + 0.5, 0); ctx.lineTo(mm * PPM + 0.5, rect.h); ctx.stroke();
-      if (mm % 50 === 0 && mm > 0) { ctx.fillStyle = 'rgba(30,64,175,0.8)'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.fillText(mm + '', mm * PPM + 2, 12); }
+    var vs = viewScale(editView);
+    var step = gridStepMm(vs);
+    ctx.lineWidth = 1 / vs;
+    for (var mm = 0; mm <= rect.pw + 0.01; mm += step) {
+      var major = Math.abs(mm / (step >= 10 ? 50 : (step >= 5 ? 10 : 5)) - Math.round(mm / (step >= 10 ? 50 : (step >= 5 ? 10 : 5)))) < 1e-6;
+      ctx.strokeStyle = major ? 'rgba(37,99,235,0.45)' : 'rgba(37,99,235,0.22)';
+      ctx.beginPath(); ctx.moveTo(mm * PPM, 0); ctx.lineTo(mm * PPM, rect.h); ctx.stroke();
     }
-    for (mm = 0; mm <= rect.ph + 0.01; mm += 10) {
-      ctx.strokeStyle = (mm % 50 === 0) ? 'rgba(37,99,235,0.45)' : 'rgba(37,99,235,0.2)';
-      ctx.beginPath(); ctx.moveTo(0, mm * PPM + 0.5); ctx.lineTo(rect.w, mm * PPM + 0.5); ctx.stroke();
-      if (mm % 50 === 0 && mm > 0) { ctx.fillStyle = 'rgba(30,64,175,0.8)'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.fillText(mm + '', 2, mm * PPM - 2); }
+    for (mm = 0; mm <= rect.ph + 0.01; mm += step) {
+      var majorY = Math.abs(mm / (step >= 10 ? 50 : (step >= 5 ? 10 : 5)) - Math.round(mm / (step >= 10 ? 50 : (step >= 5 ? 10 : 5)))) < 1e-6;
+      ctx.strokeStyle = majorY ? 'rgba(37,99,235,0.45)' : 'rgba(37,99,235,0.22)';
+      ctx.beginPath(); ctx.moveTo(0, mm * PPM); ctx.lineTo(rect.w, mm * PPM); ctx.stroke();
     }
-    ctx.fillStyle = 'rgba(30,64,175,0.8)'; ctx.font = '11px sans-serif'; ctx.fillText('grid 10 mm', 4, rect.h - 6);
     function poly(pts, close) {
       ctx.beginPath();
       pts.forEach(function (p, i) { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
@@ -502,28 +634,51 @@
     if (pocketPx) {
       poly(pocketPx, true);
       ctx.fillStyle = 'rgba(59,130,246,0.18)'; ctx.fill();
-      ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = 2 / vs; ctx.stroke();
     }
     scoops.forEach(function (c, si) {
       ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
-      ctx.strokeStyle = si === selectedScoop ? '#9f1239' : '#dc2626'; ctx.lineWidth = si === selectedScoop ? 3 : 2; ctx.stroke();
+      ctx.strokeStyle = si === selectedScoop ? '#9f1239' : '#dc2626'; ctx.lineWidth = (si === selectedScoop ? 3 : 2) / vs; ctx.stroke();
       ctx.fillStyle = 'rgba(220,38,38,0.12)'; ctx.fill();
-      ctx.beginPath(); ctx.arc(c.x, c.y, 4, 0, Math.PI * 2); ctx.fillStyle = '#dc2626'; ctx.fill();
-      if (si === selectedScoop) {
-        var hx = c.x + c.r, hy = c.y;
-        ctx.fillStyle = '#fff'; ctx.strokeStyle = '#9f1239'; ctx.lineWidth = 2;
-        ctx.fillRect(hx - 6, hy - 6, 12, 12); ctx.strokeRect(hx - 6, hy - 6, 12, 12);
-      }
     });
     if (outline.length) {
       poly(outline, true);
-      ctx.setLineDash([6, 4]); ctx.strokeStyle = '#111827'; ctx.lineWidth = 1.5; ctx.stroke(); ctx.setLineDash([]);
-      outline.forEach(function (p) {
-        ctx.beginPath(); ctx.arc(p[0], p[1], 5, 0, Math.PI * 2);
-        ctx.fillStyle = '#f59e0b'; ctx.fill(); ctx.strokeStyle = '#78350f'; ctx.lineWidth = 1.5; ctx.stroke();
-      });
+      ctx.setLineDash([6 / vs, 4 / vs]); ctx.strokeStyle = '#111827'; ctx.lineWidth = 1.5 / vs; ctx.stroke(); ctx.setLineDash([]);
     }
-    if (window.ToolOutlineAfterDraw) window.ToolOutlineAfterDraw(ctx);
+    if (window.ToolOutlineAfterDraw) window.ToolOutlineAfterDraw(ctx, vs);
+
+    // Handles and labels in screen pixels so they stay the same size at any zoom.
+    applyScreenTransform(ctx, editView);
+    var labelEvery = step >= 10 ? 50 : (step >= 5 ? 10 : 5);
+    ctx.fillStyle = 'rgba(30,64,175,0.9)'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    for (mm = labelEvery; mm <= rect.pw + 0.01; mm += labelEvery) {
+      var lx = viewToCss(editView, [mm * PPM, 0]);
+      if (lx[0] < -20 || lx[0] > editView.cssW + 20) continue;
+      ctx.fillText(String(+mm.toFixed(1)), lx[0] + 2, 12);
+    }
+    for (mm = labelEvery; mm <= rect.ph + 0.01; mm += labelEvery) {
+      var ly = viewToCss(editView, [0, mm * PPM]);
+      if (ly[1] < -10 || ly[1] > editView.cssH + 10) continue;
+      ctx.fillText(String(+mm.toFixed(1)), 3, ly[1] - 2);
+    }
+    ctx.fillText('grid ' + step + ' mm', 4, editView.cssH - 6);
+    scoops.forEach(function (c, si) {
+      var cc = viewToCss(editView, [c.x, c.y]);
+      ctx.beginPath(); ctx.arc(cc[0], cc[1], 4, 0, Math.PI * 2); ctx.fillStyle = '#dc2626'; ctx.fill();
+      if (si === selectedScoop) {
+        var hc = viewToCss(editView, [c.x + c.r, c.y]);
+        ctx.fillStyle = '#fff'; ctx.strokeStyle = '#9f1239'; ctx.lineWidth = 2;
+        ctx.fillRect(hc[0] - 6, hc[1] - 6, 12, 12); ctx.strokeRect(hc[0] - 6, hc[1] - 6, 12, 12);
+      }
+    });
+    outline.forEach(function (p) {
+      var c = viewToCss(editView, p);
+      ctx.beginPath(); ctx.arc(c[0], c[1], 5, 0, Math.PI * 2);
+      ctx.fillStyle = '#f59e0b'; ctx.fill(); ctx.strokeStyle = '#78350f'; ctx.lineWidth = 1.5; ctx.stroke();
+    });
+    var lab = document.getElementById('to-edit-zoom-label');
+    if (lab) lab.textContent = zoomLabel(editView);
+    drawMinimap(ctx, editView, rect.canvas, rect.w, rect.h);
   }
 
   // ------------------------------------------------------------ state sync
@@ -629,20 +784,86 @@
     drawPhoto();
   });
   var dragCorner = -1;
+  var photoPtrs = {};
+  var photoGesture = null;
+  var photoPan = null;
+  function photoImagePoint(ev) {
+    return viewToImage(photoView, cssPoint(photoCanvas, ev));
+  }
+  function photoTouchCount() {
+    return Object.keys(photoPtrs).filter(function (k) { return photoPtrs[k].touch; }).length;
+  }
   photoCanvas.addEventListener('pointerdown', function (ev) {
-    if (!corners) return;
-    var p = canvasPoint(photoCanvas, ev);
-    var best = -1, bd = 28;
-    corners.forEach(function (c, i) { var d = Math.hypot(c[0] * photoScale - p[0], c[1] * photoScale - p[1]); if (d < bd) { bd = d; best = i; } });
-    if (best >= 0) { dragCorner = best; photoCanvas.setPointerCapture(ev.pointerId); ev.preventDefault(); }
+    if (!photo) return;
+    photoPtrs[ev.pointerId] = { x: ev.clientX, y: ev.clientY, touch: ev.pointerType === 'touch' };
+    if (photoTouchCount() >= 2) {
+      dragCorner = -1; photoPan = null;
+      var ids = Object.keys(photoPtrs).filter(function (k) { return photoPtrs[k].touch; });
+      var a = photoPtrs[ids[0]], b = photoPtrs[ids[1]];
+      var rectb = photoCanvas.getBoundingClientRect();
+      photoGesture = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: photoView.zoom, mid: [(a.x + b.x) / 2 - rectb.left, (a.y + b.y) / 2 - rectb.top] };
+      photoGesture.img = viewToImage(photoView, photoGesture.mid);
+      ev.preventDefault();
+      return;
+    }
+    var css = cssPoint(photoCanvas, ev);
+    var p = viewToImage(photoView, css);
+    var best = -1, bd = 18 / viewScale(photoView);
+    if (corners) corners.forEach(function (c, i) { var d = Math.hypot(c[0] * photoScale - p[0], c[1] * photoScale - p[1]); if (d < bd) { bd = d; best = i; } });
+    var wantPan = ev.button === 1 || spacePan || (best < 0 && ev.pointerType !== 'touch');
+    if (wantPan) {
+      photoPan = { x: css[0], y: css[1], ox: photoView.ox, oy: photoView.oy };
+      try { photoCanvas.setPointerCapture(ev.pointerId); } catch (e) {} ev.preventDefault();
+      return;
+    }
+    if (best >= 0 && ev.button !== 1) { dragCorner = best; try { photoCanvas.setPointerCapture(ev.pointerId); } catch (e) {} ev.preventDefault(); }
   });
   photoCanvas.addEventListener('pointermove', function (ev) {
+    if (photoPtrs[ev.pointerId]) { photoPtrs[ev.pointerId].x = ev.clientX; photoPtrs[ev.pointerId].y = ev.clientY; }
+    if (photoGesture && photoTouchCount() >= 2) {
+      var ids = Object.keys(photoPtrs).filter(function (k) { return photoPtrs[k].touch; });
+      var a = photoPtrs[ids[0]], b = photoPtrs[ids[1]];
+      var rectb = photoCanvas.getBoundingClientRect();
+      var mid = [(a.x + b.x) / 2 - rectb.left, (a.y + b.y) / 2 - rectb.top];
+      var dist = Math.hypot(a.x - b.x, a.y - b.y);
+      photoView.zoom = Math.max(1, Math.min(12, photoGesture.zoom * (dist / Math.max(1, photoGesture.dist))));
+      var vs = viewScale(photoView);
+      photoView.ox = photoGesture.img[0] - mid[0] / vs;
+      photoView.oy = photoGesture.img[1] - mid[1] / vs;
+      clampView(photoView);
+      drawPhoto();
+      ev.preventDefault();
+      return;
+    }
+    if (photoPan) {
+      var css = cssPoint(photoCanvas, ev);
+      var vs2 = viewScale(photoView);
+      photoView.ox = photoPan.ox - (css[0] - photoPan.x) / vs2;
+      photoView.oy = photoPan.oy - (css[1] - photoPan.y) / vs2;
+      clampView(photoView);
+      drawPhoto();
+      return;
+    }
     if (dragCorner < 0) return;
-    var p = canvasPoint(photoCanvas, ev);
+    var p = photoImagePoint(ev);
     corners[dragCorner] = [Math.max(0, Math.min(photo.width, p[0] / photoScale)), Math.max(0, Math.min(photo.height, p[1] / photoScale))];
     drawPhoto();
   });
-  photoCanvas.addEventListener('pointerup', function () { if (dragCorner >= 0) { dragCorner = -1; syncFields(); } });
+  function photoPointerEnd(ev) {
+    if (ev && photoPtrs[ev.pointerId]) delete photoPtrs[ev.pointerId];
+    if (photoTouchCount() < 2) photoGesture = null;
+    if (photoPan) photoPan = null;
+    if (dragCorner >= 0) { dragCorner = -1; syncFields(); }
+  }
+  photoCanvas.addEventListener('pointerup', photoPointerEnd);
+  photoCanvas.addEventListener('pointercancel', photoPointerEnd);
+  photoCanvas.addEventListener('wheel', function (ev) {
+    if (!photo) return;
+    ev.preventDefault();
+    var css = cssPoint(photoCanvas, ev);
+    zoomViewAt(photoView, css, photoView.zoom * Math.exp(-ev.deltaY * 0.0018));
+    drawPhoto();
+  }, { passive: false });
 
   function runTrace(keepScoops) {
     if (!photo) { photoStatus.textContent = 'Choose a photo first.'; return; }
@@ -738,20 +959,29 @@
 
   // editor pointer
   var drag = null;
+  var editPtrs = {};
+  var editGesture = null;
+  var editPan = null;
+  function editImagePoint(ev) { return viewToImage(editView, cssPoint(editCanvas, ev)); }
+  function editTouchCount() {
+    return Object.keys(editPtrs).filter(function (k) { return editPtrs[k].touch; }).length;
+  }
   function hitPoint(p) {
-    var best = -1, bd = 12;
+    var best = -1, bd = 12 / viewScale(editView);
     outline.forEach(function (q, i) { var d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < bd) { bd = d; best = i; } });
     return best;
   }
   function hitScoop(p) {
+    var vs = viewScale(editView);
     for (var i = scoops.length - 1; i >= 0; i--) {
       var c = scoops[i];
-      if (Math.hypot(c.x - p[0], c.y - p[1]) < 12 || Math.abs(Math.hypot(c.x - p[0], c.y - p[1]) - c.r) < 6) return i;
+      var d = Math.hypot(c.x - p[0], c.y - p[1]);
+      if (d < 12 / vs || Math.abs(d - c.r) < 6 / vs) return i;
     }
     return -1;
   }
   function nearestEdge(p) {
-    var best = -1, bd = 10, bp = null;
+    var best = -1, bd = 10 / viewScale(editView), bp = null;
     var n = outline.length;
     for (var i = 0; i < n; i++) {
       var a = outline[i], b = outline[(i + 1) % n];
@@ -767,7 +997,7 @@
   editCanvas.addEventListener('contextmenu', function (ev) {
     ev.preventDefault();
     if (!rect) return;
-    var p = canvasPoint(editCanvas, ev);
+    var p = editImagePoint(ev);
     var i = hitPoint(p);
     if (i >= 0 && outline.length > 3) { snapshot(); outline.splice(i, 1); changed(); return; }
     var s = hitScoop(p);
@@ -775,41 +1005,102 @@
   });
   editCanvas.addEventListener('pointerdown', function (ev) {
     if (!rect || ev.button === 2) return;
-    var p = canvasPoint(editCanvas, ev);
+    editPtrs[ev.pointerId] = { x: ev.clientX, y: ev.clientY, touch: ev.pointerType === 'touch' };
+    if (editTouchCount() >= 2) {
+      drag = null; editPan = null;
+      var ids = Object.keys(editPtrs).filter(function (k) { return editPtrs[k].touch; });
+      var a = editPtrs[ids[0]], b = editPtrs[ids[1]];
+      var rb = editCanvas.getBoundingClientRect();
+      var mid = [(a.x + b.x) / 2 - rb.left, (a.y + b.y) / 2 - rb.top];
+      editGesture = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: editView.zoom, img: viewToImage(editView, mid) };
+      ev.preventDefault();
+      return;
+    }
+    var p = editImagePoint(ev);
     var i = hitPoint(p);
     if (i >= 0 && ev.altKey) {
       if (outline.length > 3) { snapshot(); outline.splice(i, 1); changed(); }
       ev.preventDefault();
       return;
     }
-    if (i >= 0) { snapshot(); drag = { type: 'pt', i: i }; editCanvas.setPointerCapture(ev.pointerId); ev.preventDefault(); return; }
+    var css = cssPoint(editCanvas, ev);
+    if (ev.button === 1 || spacePan) {
+      editPan = { x: css[0], y: css[1], ox: editView.ox, oy: editView.oy };
+      try { editCanvas.setPointerCapture(ev.pointerId); } catch (e) {} ev.preventDefault();
+      return;
+    }
+    if (i >= 0) { snapshot(); drag = { type: 'pt', i: i }; try { editCanvas.setPointerCapture(ev.pointerId); } catch (e) {} ev.preventDefault(); return; }
     var s = hitScoop(p);
     if (s >= 0) {
       snapshot();
       selectedScoop = s;
       var c = scoops[s];
       var d = Math.hypot(c.x - p[0], c.y - p[1]);
-      var onHandle = selectedScoop === s && Math.hypot(p[0] - (c.x + c.r), p[1] - c.y) < 12;
-      drag = { type: (onHandle || (Math.abs(d - c.r) < 6 && d > 12)) ? 'scoop-r' : 'scoop', i: s };
+      var hc = viewToCss(editView, [c.x + c.r, c.y]);
+      var onHandle = Math.hypot(css[0] - hc[0], css[1] - hc[1]) < 12;
+      var vs = viewScale(editView);
+      drag = { type: (onHandle || (Math.abs(d - c.r) < 6 / vs && d > 12 / vs)) ? 'scoop-r' : 'scoop', i: s };
       if ($('to-scoop-diameter')) $('to-scoop-diameter').value = (c.r / PPM * 2).toFixed(1);
       drawEdit();
-      editCanvas.setPointerCapture(ev.pointerId); ev.preventDefault();
+      try { editCanvas.setPointerCapture(ev.pointerId); } catch (e) {} ev.preventDefault();
       return;
     }
     if (selectedScoop >= 0) { selectedScoop = -1; drawEdit(); }
+    if (ev.pointerType !== 'touch') {
+      editPan = { x: css[0], y: css[1], ox: editView.ox, oy: editView.oy };
+      try { editCanvas.setPointerCapture(ev.pointerId); } catch (e) {} ev.preventDefault();
+    }
   });
   editCanvas.addEventListener('pointermove', function (ev) {
+    if (editPtrs[ev.pointerId]) { editPtrs[ev.pointerId].x = ev.clientX; editPtrs[ev.pointerId].y = ev.clientY; }
+    if (editGesture && editTouchCount() >= 2) {
+      var ids = Object.keys(editPtrs).filter(function (k) { return editPtrs[k].touch; });
+      var a = editPtrs[ids[0]], b = editPtrs[ids[1]];
+      var rb = editCanvas.getBoundingClientRect();
+      var mid = [(a.x + b.x) / 2 - rb.left, (a.y + b.y) / 2 - rb.top];
+      var dist = Math.hypot(a.x - b.x, a.y - b.y);
+      editView.zoom = Math.max(1, Math.min(12, editGesture.zoom * (dist / Math.max(1, editGesture.dist))));
+      var vs = viewScale(editView);
+      editView.ox = editGesture.img[0] - mid[0] / vs;
+      editView.oy = editGesture.img[1] - mid[1] / vs;
+      clampView(editView);
+      drawEdit();
+      ev.preventDefault();
+      return;
+    }
+    if (editPan) {
+      var css = cssPoint(editCanvas, ev);
+      var vs2 = viewScale(editView);
+      editView.ox = editPan.ox - (css[0] - editPan.x) / vs2;
+      editView.oy = editPan.oy - (css[1] - editPan.y) / vs2;
+      clampView(editView);
+      drawEdit();
+      return;
+    }
     if (!drag) return;
-    var p = canvasPoint(editCanvas, ev);
+    var p = editImagePoint(ev);
     if (drag.type === 'pt') outline[drag.i] = p;
     else if (drag.type === 'scoop') { scoops[drag.i].x = p[0]; scoops[drag.i].y = p[1]; }
     else if (drag.type === 'scoop-r') { var c = scoops[drag.i]; c.r = Math.max(2 * PPM, Math.min(30 * PPM, Math.hypot(c.x - p[0], c.y - p[1]))); if ($('to-scoop-diameter')) $('to-scoop-diameter').value = (c.r / PPM * 2).toFixed(1); }
     pocketPreview(); drawEdit();
   });
-  editCanvas.addEventListener('pointerup', function () { if (drag) { drag = null; changed(); } });
+  function editPointerEnd(ev) {
+    if (ev && editPtrs[ev.pointerId]) delete editPtrs[ev.pointerId];
+    if (editTouchCount() < 2) editGesture = null;
+    if (editPan) editPan = null;
+    if (drag) { drag = null; changed(); }
+  }
+  editCanvas.addEventListener('pointerup', editPointerEnd);
+  editCanvas.addEventListener('pointercancel', editPointerEnd);
+  editCanvas.addEventListener('wheel', function (ev) {
+    if (!rect) return;
+    ev.preventDefault();
+    zoomViewAt(editView, cssPoint(editCanvas, ev), editView.zoom * Math.exp(-ev.deltaY * 0.0018));
+    drawEdit();
+  }, { passive: false });
   editCanvas.addEventListener('dblclick', function (ev) {
     if (!rect || outline.length < 2) return;
-    var p = canvasPoint(editCanvas, ev);
+    var p = editImagePoint(ev);
     if (hitPoint(p) >= 0) return;
     var e = nearestEdge(p);
     if (!e) return;
@@ -1092,9 +1383,52 @@
     return out;
   }
 
+
+  installZoomBar(photoCanvas, 'to-photo-zoom', 'Photo zoom');
+  installZoomBar(editCanvas, 'to-edit-zoom', 'Outline zoom');
+  function bindZoomButtons(prefix, view, redraw) {
+    var zin = $(prefix + '-in'), zout = $(prefix + '-out'), fit = $(prefix + '-fit');
+    function centerZoom(factor) {
+      zoomViewAt(view, [view.cssW / 2, view.cssH / 2], view.zoom * factor);
+      redraw();
+    }
+    if (zin) zin.addEventListener('click', function () { centerZoom(1.4); });
+    if (zout) zout.addEventListener('click', function () { centerZoom(1 / 1.4); });
+    if (fit) fit.addEventListener('click', function () { fitView(view); redraw(); });
+  }
+  bindZoomButtons('to-photo-zoom', photoView, drawPhoto);
+  bindZoomButtons('to-edit-zoom', editView, drawEdit);
+  [photoCanvas, editCanvas].forEach(function (c) {
+    c.addEventListener('pointerenter', function () { hoverCanvas = c; });
+    c.addEventListener('pointerleave', function () { if (hoverCanvas === c) hoverCanvas = null; });
+  });
+  window.addEventListener('keydown', function (ev) {
+    if (ev.code === 'Space' && !typingTarget(ev.target) && hoverCanvas) {
+      spacePan = true;
+      ev.preventDefault();
+      return;
+    }
+    if (typingTarget(ev.target) || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    var target = hoverCanvas || (document.activeElement && document.activeElement.closest && document.activeElement.closest('.to-canvas-wrap') ? null : null);
+    if (!hoverCanvas) return;
+    var view = hoverCanvas === photoCanvas ? photoView : (hoverCanvas === editCanvas ? editView : null);
+    var redraw = hoverCanvas === photoCanvas ? drawPhoto : drawEdit;
+    if (!view) return;
+    if (ev.key === '+' || ev.key === '=' || ev.code === 'NumpadAdd') {
+      zoomViewAt(view, [view.cssW / 2, view.cssH / 2], view.zoom * 1.4); redraw(); ev.preventDefault();
+    } else if (ev.key === '-' || ev.key === '_' || ev.code === 'NumpadSubtract') {
+      zoomViewAt(view, [view.cssW / 2, view.cssH / 2], view.zoom / 1.4); redraw(); ev.preventDefault();
+    } else if (ev.key === '0' || ev.code === 'Numpad0') {
+      fitView(view); redraw(); ev.preventDefault();
+    }
+  });
+  window.addEventListener('keyup', function (ev) { if (ev.code === 'Space') spacePan = false; });
+  window.addEventListener('resize', function () { drawPhoto(); drawEdit(); });
+
   window.ToolOutline = {
     state: function () { return { outline: outline, scoops: scoops, corners: corners, rect: rect ? { pw: rect.pw, ph: rect.ph } : null, raw: rawContour ? rawContour.length : 0, pocket: pocketPx }; },
     ppm: PPM,
+    view: function () { return { edit: { zoom: editView.zoom, ox: editView.ox, oy: editView.oy, scale: viewScale(editView) }, photo: { zoom: photoView.zoom } }; },
     components: components,
     hasRect: function () { return !!rect; },
     rectCanvas: function () { return rect ? rect.canvas : null; },

@@ -1068,7 +1068,10 @@ main.wrap:has(.tool-outline-page){max-width:1500px}
 .to-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
 .to-tools button{padding:5px 10px}
 .to-status{margin:6px 0;display:block}
-.to-legend{clear:both;margin-top:4px}
+.to-status{clear:both;display:block}
+.to-legend{clear:both;display:block;margin-top:8px;padding-top:6px;border-top:1px solid #e5e7eb}
+/* The shared footer is position:fixed at the viewport corner, which floats over the tall outline editor. On this page keep it in normal flow at the page bottom. */
+body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align:right;padding:4px 18px 14px;margin:0}
 .to-legend span{display:inline-block;margin-right:12px}
 .to-legend i{display:inline-block;width:18px;height:0;border-top:3px solid;vertical-align:middle;margin-right:4px}
 </style>';

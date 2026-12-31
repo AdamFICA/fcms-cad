@@ -1,0 +1,1177 @@
+<?php
+/**
+ * Tool Outline Generator (/cad/tool-outline).
+ *
+ * Builds a Gridfinity bin with a pocket that follows the outline of a tool.
+ * The outline comes from a photo of the tool lying on a sheet of paper
+ * (US Letter, A4 or Tabloid). The browser finds the paper corners, flattens the
+ * photo to a true top-down view, traces the tool and lets the user edit the
+ * points. The final outline (mm, paper coordinates) is posted here.
+ *
+ * The bin body, Gridfinity feet and stacking lip come from the Gridfinity Bin
+ * Generator (bins.php). The bin cavity is filled solid up to the rim, then the
+ * outline, grown by the clearance offset and merged with any finger scoops, is
+ * cut down from the rim to the pocket depth.
+ *
+ * Standalone regeneration of a saved project:
+ *     php generate_tool_outline.php generator-params.json out.json
+ * bins.php is looked up next to this file, in the CAD Repo app, or in the
+ * checkout that holds the designs folder.
+ */
+
+function cad_to_require_bins(): void {
+    if (function_exists('cad_bin_script')) {
+        return;
+    }
+    foreach ([__DIR__ . '/bins.php', '/var/www/html/config/bins.php', dirname(__DIR__, 2) . '/public/config/bins.php'] as $p) {
+        if (is_file($p)) {
+            require_once $p;
+            if (function_exists('cad_bin_script')) {
+                return;
+            }
+        }
+    }
+    throw new RuntimeException('The Gridfinity Bin Generator script (bins.php) was not found.');
+}
+
+function cad_to_papers(): array {
+    return [
+        'letter' => ['US Letter (8.5 × 11 in)', 215.9, 279.4],
+        'a4' => ['A4 (210 × 297 mm)', 210.0, 297.0],
+        'tabloid' => ['Tabloid (11 × 17 in)', 279.4, 431.8],
+    ];
+}
+
+function cad_to_defaults(): array {
+    return [
+        'paper' => 'letter',
+        'outline' => [],
+        'scoops' => [],
+        'clearance' => 1.5,
+        'pocket_depth' => 10.0,
+        'rotation_mode' => 'auto',
+        'rotation' => 0.0,
+        'grid_mode' => 'auto',
+        'grid_x' => 2,
+        'grid_y' => 3,
+        'height_mode' => 'u',
+        'height_u' => 4.0,
+        'height_mm' => 28.0,
+        'lip' => true,
+        'wall_margin' => 3.0,
+        'tool_name' => '',
+        'detail' => 50,
+        'paper_corners' => [],
+        'image' => '',
+    ];
+}
+
+function cad_to_fmt(float $v, int $d = 1): string {
+    $s = number_format($v, $d, '.', '');
+    if (str_contains($s, '.')) {
+        $s = rtrim(rtrim($s, '0'), '.');
+    }
+    return ($s === '-0' || $s === '') ? '0' : $s;
+}
+
+function cad_to_mm(float $v): string {
+    return cad_bin_mm($v);
+}
+
+function cad_to_num(mixed $v, float $default): float {
+    return cad_bin_num($v, $default);
+}
+
+function cad_to_bool(array $in, string $key, bool $default): bool {
+    return cad_bin_bool($in, $key, $default);
+}
+
+function cad_to_str(array $in, string $key, string $default): string {
+    $v = $in[$key] ?? $default;
+    return is_string($v) ? trim($v) : $default;
+}
+
+/** Decode a JSON list field (string or already-decoded array). */
+function cad_to_json_field(mixed $v): ?array {
+    if (is_array($v)) {
+        return $v;
+    }
+    if (!is_string($v) || trim($v) === '') {
+        return null;
+    }
+    $d = json_decode($v, true);
+    return is_array($d) ? $d : null;
+}
+
+function cad_to_points(mixed $v, int $max = 400): ?array {
+    $d = cad_to_json_field($v);
+    if ($d === null) {
+        return null;
+    }
+    $out = [];
+    foreach ($d as $p) {
+        if (!is_array($p) || count($p) < 2 || !is_numeric($p[0]) || !is_numeric($p[1])) {
+            return null;
+        }
+        $x = (float)$p[0];
+        $y = (float)$p[1];
+        if (!is_finite($x) || !is_finite($y) || abs($x) > 2000 || abs($y) > 2000) {
+            return null;
+        }
+        $out[] = [round($x, 3), round($y, 3)];
+    }
+    return count($out) > $max ? null : $out;
+}
+
+function cad_to_area(array $poly): float {
+    $a = 0.0;
+    $n = count($poly);
+    for ($i = 0; $i < $n; $i++) {
+        [$x1, $y1] = $poly[$i];
+        [$x2, $y2] = $poly[($i + 1) % $n];
+        $a += $x1 * $y2 - $x2 * $y1;
+    }
+    return $a / 2.0;
+}
+
+function cad_to_segments_cross(array $a, array $b, array $c, array $d): bool {
+    $o = static function (array $p, array $q, array $r): float {
+        return ($q[0] - $p[0]) * ($r[1] - $p[1]) - ($q[1] - $p[1]) * ($r[0] - $p[0]);
+    };
+    $d1 = $o($c, $d, $a);
+    $d2 = $o($c, $d, $b);
+    $d3 = $o($a, $b, $c);
+    $d4 = $o($a, $b, $d);
+    return (($d1 > 1e-9 && $d2 < -1e-9) || ($d1 < -1e-9 && $d2 > 1e-9))
+        && (($d3 > 1e-9 && $d4 < -1e-9) || ($d3 < -1e-9 && $d4 > 1e-9));
+}
+
+function cad_to_self_intersects(array $poly): bool {
+    $n = count($poly);
+    for ($i = 0; $i < $n; $i++) {
+        for ($j = $i + 1; $j < $n; $j++) {
+            if ($j === $i + 1 || ($i === 0 && $j === $n - 1)) {
+                continue;
+            }
+            if (cad_to_segments_cross($poly[$i], $poly[($i + 1) % $n], $poly[$j], $poly[($j + 1) % $n])) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function cad_to_point_in(array $poly, float $x, float $y): bool {
+    $inside = false;
+    $n = count($poly);
+    for ($i = 0, $j = $n - 1; $i < $n; $j = $i++) {
+        [$xi, $yi] = $poly[$i];
+        [$xj, $yj] = $poly[$j];
+        if (($yi > $y) !== ($yj > $y) && $x < ($xj - $xi) * ($y - $yi) / ($yj - $yi) + $xi) {
+            $inside = !$inside;
+        }
+    }
+    return $inside;
+}
+
+// ---------------------------------------------------------------- raster pocket
+
+/**
+ * Rasterise the outline, grow it by the clearance (round offset) and merge the
+ * finger scoops, then trace the outer boundary back to a polygon in mm.
+ * Works for concave outlines. $outline and $scoops are in the same mm frame.
+ * Returns ['poly' => [...], 'res' => float] or null.
+ */
+function cad_to_pocket_polygon(array $outline, float $clearance, array $scoops): ?array {
+    $res = 0.1; // mm per pixel
+    $minX = INF; $minY = INF; $maxX = -INF; $maxY = -INF;
+    foreach ($outline as [$x, $y]) {
+        $minX = min($minX, $x); $maxX = max($maxX, $x);
+        $minY = min($minY, $y); $maxY = max($maxY, $y);
+    }
+    foreach ($scoops as $c) {
+        $minX = min($minX, $c['x'] - $c['r']); $maxX = max($maxX, $c['x'] + $c['r']);
+        $minY = min($minY, $c['y'] - $c['r']); $maxY = max($maxY, $c['y'] + $c['r']);
+    }
+    $pad = $clearance + 3.0;
+    $ox = $minX - $pad;
+    $oy = $minY - $pad;
+    $w = (int)ceil(($maxX - $minX + 2 * $pad) / $res) + 1;
+    $h = (int)ceil(($maxY - $minY + 2 * $pad) / $res) + 1;
+    if ($w * $h > 24000000) {
+        $res = 0.2;
+        $w = (int)ceil(($maxX - $minX + 2 * $pad) / $res) + 1;
+        $h = (int)ceil(($maxY - $minY + 2 * $pad) / $res) + 1;
+    }
+    $mask = str_repeat("\0", $w * $h);
+    // Scanline fill of the outline (even-odd).
+    $n = count($outline);
+    for ($py = 0; $py < $h; $py++) {
+        $yc = $oy + ($py + 0.5) * $res;
+        $xs = [];
+        for ($i = 0, $j = $n - 1; $i < $n; $j = $i++) {
+            [$xi, $yi] = $outline[$i];
+            [$xj, $yj] = $outline[$j];
+            if (($yi > $yc) !== ($yj > $yc)) {
+                $xs[] = $xi + ($yc - $yi) * ($xj - $xi) / ($yj - $yi);
+            }
+        }
+        sort($xs);
+        for ($k = 0; $k + 1 < count($xs); $k += 2) {
+            $a = (int)ceil(($xs[$k] - $ox) / $res - 0.5);
+            $b = (int)floor(($xs[$k + 1] - $ox) / $res - 0.5);
+            $a = max(0, $a);
+            $b = min($w - 1, $b);
+            if ($b >= $a) {
+                $len = $b - $a + 1;
+                $mask = substr_replace($mask, str_repeat("\1", $len), $py * $w + $a, $len);
+            }
+        }
+    }
+    // Grow by the clearance with a two-pass chamfer distance transform (5-7-11).
+    if ($clearance > 0.001) {
+        $big = 1 << 28;
+        $d = array_fill(0, $w * $h, 0);
+        for ($i = 0, $len = $w * $h; $i < $len; $i++) {
+            $d[$i] = $mask[$i] === "\1" ? 0 : $big;
+        }
+        $a5 = 5; $a7 = 7; $a11 = 11;
+        for ($y = 0; $y < $h; $y++) {
+            $row = $y * $w;
+            for ($x = 0; $x < $w; $x++) {
+                $i = $row + $x;
+                $v = $d[$i];
+                if ($v === 0) continue;
+                if ($x > 0) $v = min($v, $d[$i - 1] + $a5);
+                if ($y > 0) {
+                    $v = min($v, $d[$i - $w] + $a5);
+                    if ($x > 0) $v = min($v, $d[$i - $w - 1] + $a7);
+                    if ($x < $w - 1) $v = min($v, $d[$i - $w + 1] + $a7);
+                    if ($y > 1) {
+                        if ($x > 1) $v = min($v, $d[$i - 2 * $w - 1] + $a11);
+                        if ($x < $w - 2) $v = min($v, $d[$i - 2 * $w + 1] + $a11);
+                    }
+                    if ($y > 0) {
+                        if ($x > 1 && $y > 1) { /* covered */ }
+                    }
+                }
+                if ($y > 1) {
+                    if ($x > 0) $v = min($v, $d[$i - 2 * $w - 1] + $a11);
+                    if ($x < $w - 1) $v = min($v, $d[$i - 2 * $w + 1] + $a11);
+                }
+                $d[$i] = $v;
+            }
+        }
+        for ($y = $h - 1; $y >= 0; $y--) {
+            $row = $y * $w;
+            for ($x = $w - 1; $x >= 0; $x--) {
+                $i = $row + $x;
+                $v = $d[$i];
+                if ($v === 0) continue;
+                if ($x < $w - 1) $v = min($v, $d[$i + 1] + $a5);
+                if ($y < $h - 1) {
+                    $v = min($v, $d[$i + $w] + $a5);
+                    if ($x < $w - 1) $v = min($v, $d[$i + $w + 1] + $a7);
+                    if ($x > 0) $v = min($v, $d[$i + $w - 1] + $a7);
+                }
+                if ($y < $h - 2) {
+                    if ($x < $w - 1) $v = min($v, $d[$i + 2 * $w + 1] + $a11);
+                    if ($x > 0) $v = min($v, $d[$i + 2 * $w - 1] + $a11);
+                }
+                $d[$i] = $v;
+            }
+        }
+        $lim = $clearance / $res * 5.0 + 0.6;
+        for ($i = 0, $len = $w * $h; $i < $len; $i++) {
+            if ($d[$i] <= $lim) {
+                $mask[$i] = "\1";
+            }
+        }
+        unset($d);
+    }
+    foreach ($scoops as $c) {
+        $cx = ($c['x'] - $ox) / $res;
+        $cy = ($c['y'] - $oy) / $res;
+        $rr = $c['r'] / $res;
+        $y0 = max(0, (int)floor($cy - $rr)); $y1 = min($h - 1, (int)ceil($cy + $rr));
+        for ($py = $y0; $py <= $y1; $py++) {
+            $dy = $py + 0.5 - $cy;
+            $dx = $rr * $rr - $dy * $dy;
+            if ($dx <= 0) continue;
+            $dx = sqrt($dx);
+            $a = max(0, (int)ceil($cx - $dx - 0.5));
+            $b = min($w - 1, (int)floor($cx + $dx - 0.5));
+            if ($b >= $a) {
+                $mask = substr_replace($mask, str_repeat("\1", $b - $a + 1), $py * $w + $a, $b - $a + 1);
+            }
+        }
+    }
+    $contour = cad_to_trace($mask, $w, $h);
+    if ($contour === null) {
+        return null;
+    }
+    $pts = [];
+    foreach ($contour as [$gx, $gy]) {
+        $pts[] = [$ox + $gx * $res, $oy + $gy * $res];
+    }
+    $simp = cad_to_simplify_closed($pts, 0.25);
+    return ['poly' => $simp, 'res' => $res];
+}
+
+/** Moore-neighbour tracing of the outer boundary of the largest blob. Returns crack-free pixel-corner polygon. */
+function cad_to_trace(string $mask, int $w, int $h): ?array {
+    $start = -1;
+    for ($i = 0, $len = $w * $h; $i < $len; $i++) {
+        if ($mask[$i] === "\1") { $start = $i; break; }
+    }
+    if ($start < 0) {
+        return null;
+    }
+    $sx = $start % $w;
+    $sy = intdiv($start, $w);
+    $at = static function (int $x, int $y) use ($mask, $w, $h): bool {
+        return $x >= 0 && $y >= 0 && $x < $w && $y < $h && $mask[$y * $w + $x] === "\1";
+    };
+    // Walk the boundary along pixel edges (crack following), keeping filled pixels on the right? 
+    // Simpler: boundary pixels via Moore tracing, then use pixel centres. At 0.1 mm the centre offset is negligible
+    // after simplification, but shift is systematic. Use crack following for accuracy.
+    // Start at the top-left corner of the start pixel. Direction: right along the top edge.
+    $dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+    $cx = $sx; $cy = $sy; $dir = 0;
+    $out = [];
+    $guard = 0;
+    do {
+        $out[] = [$cx, $cy];
+        // Determine the two pixels adjacent to the edge ahead: decide turn based on filled neighbours.
+        // Pixels: for direction d, look at pixel on left and right of the next corner.
+        // Use rule: keep the filled region on the right of the walking direction.
+        // Check pixel ahead-right and ahead-left relative to dir.
+        [$dx, $dy] = $dirs[$dir];
+        // pixel to the right of directed edge from (cx,cy) to next
+        // right normal of (dx,dy) in y-down coords is (-dy, dx)? Screen y down: right of direction (1,0) is (0,-1)?? 
+        // We'll compute both candidate pixels explicitly.
+        $rightPix = null; $leftPix = null;
+        if ($dir === 0) { $leftPix = [$cx, $cy - 1]; $rightPix = [$cx, $cy]; }
+        elseif ($dir === 1) { $leftPix = [$cx, $cy]; $rightPix = [$cx - 1, $cy]; }
+        elseif ($dir === 2) { $leftPix = [$cx - 1, $cy]; $rightPix = [$cx - 1, $cy - 1]; }
+        else { $leftPix = [$cx - 1, $cy - 1]; $rightPix = [$cx, $cy - 1]; }
+        // Move to next corner
+        $cx += $dx; $cy += $dy;
+        // At the new corner, choose the next direction that keeps filled on the right.
+        // Evaluate candidates: turn right, straight, turn left, turn back.
+        $order = [($dir + 1) % 4, $dir, ($dir + 3) % 4, ($dir + 2) % 4];
+        $next = null;
+        foreach ($order as $cand) {
+            // edge from corner along cand: filled on right and empty on left => boundary
+            if ($cand === 0) { $l = [$cx, $cy - 1]; $r = [$cx, $cy]; }
+            elseif ($cand === 1) { $l = [$cx, $cy]; $r = [$cx - 1, $cy]; }
+            elseif ($cand === 2) { $l = [$cx - 1, $cy]; $r = [$cx - 1, $cy - 1]; }
+            else { $l = [$cx - 1, $cy - 1]; $r = [$cx, $cy - 1]; }
+            if ($at($r[0], $r[1]) && !$at($l[0], $l[1])) { $next = $cand; break; }
+        }
+        if ($next === null) {
+            return null;
+        }
+        $dir = $next;
+        $guard++;
+    } while (!($cx === $sx && $cy === $sy && $dir === 0) && $guard < 4 * $w * $h);
+    return count($out) >= 4 ? $out : null;
+}
+
+function cad_to_dp(array $pts, float $eps): array {
+    $n = count($pts);
+    if ($n < 3) return $pts;
+    $keep = array_fill(0, $n, false);
+    $keep[0] = true; $keep[$n - 1] = true;
+    $stack = [[0, $n - 1]];
+    while ($stack) {
+        [$a, $b] = array_pop($stack);
+        $maxD = 0.0; $idx = -1;
+        [$x1, $y1] = $pts[$a]; [$x2, $y2] = $pts[$b];
+        $dx = $x2 - $x1; $dy = $y2 - $y1;
+        $len = hypot($dx, $dy);
+        for ($i = $a + 1; $i < $b; $i++) {
+            [$x, $y] = $pts[$i];
+            $dist = $len < 1e-12 ? hypot($x - $x1, $y - $y1) : abs($dy * $x - $dx * $y + $x2 * $y1 - $y2 * $x1) / $len;
+            if ($dist > $maxD) { $maxD = $dist; $idx = $i; }
+        }
+        if ($idx >= 0 && $maxD > $eps) {
+            $keep[$idx] = true;
+            $stack[] = [$a, $idx];
+            $stack[] = [$idx, $b];
+        }
+    }
+    $out = [];
+    for ($i = 0; $i < $n; $i++) if ($keep[$i]) $out[] = $pts[$i];
+    return $out;
+}
+
+function cad_to_simplify_closed(array $pts, float $eps): array {
+    $n = count($pts);
+    if ($n < 4) return $pts;
+    // split at the point farthest from point 0
+    $far = 0; $fd = -1;
+    for ($i = 1; $i < $n; $i++) {
+        $d = hypot($pts[$i][0] - $pts[0][0], $pts[$i][1] - $pts[0][1]);
+        if ($d > $fd) { $fd = $d; $far = $i; }
+    }
+    $a = cad_to_dp(array_slice($pts, 0, $far + 1), $eps);
+    $b = cad_to_dp(array_merge(array_slice($pts, $far), [$pts[0]]), $eps);
+    $out = array_merge(array_slice($a, 0, -1), array_slice($b, 0, -1));
+    return count($out) >= 3 ? $out : $pts;
+}
+
+// ---------------------------------------------------------------- placement
+
+function cad_to_rotate(array $pts, float $deg): array {
+    $r = deg2rad($deg);
+    $c = cos($r); $s = sin($r);
+    $out = [];
+    foreach ($pts as [$x, $y]) {
+        $out[] = [$x * $c - $y * $s, $x * $s + $y * $c];
+    }
+    return $out;
+}
+
+function cad_to_bbox(array $pts): array {
+    $minX = INF; $minY = INF; $maxX = -INF; $maxY = -INF;
+    foreach ($pts as [$x, $y]) {
+        $minX = min($minX, $x); $maxX = max($maxX, $x);
+        $minY = min($minY, $y); $maxY = max($maxY, $y);
+    }
+    return [$minX, $minY, $maxX, $maxY];
+}
+
+/** Distance from a point to a rounded rectangle centred at the origin (negative inside). */
+function cad_to_rrect_sd(float $x, float $y, float $hx, float $hy, float $r): float {
+    $qx = abs($x) - ($hx - $r);
+    $qy = abs($y) - ($hy - $r);
+    return hypot(max($qx, 0.0), max($qy, 0.0)) + min(max($qx, $qy), 0.0) - $r;
+}
+
+/** True when every pocket edge stays at least $margin inside the bin's outer rounded rectangle. */
+function cad_to_fits(array $pocket, int $gx, int $gy, float $margin): bool {
+    $W = $gx * 42.0 - 0.5;
+    $D = $gy * 42.0 - 0.5;
+    $n = count($pocket);
+    for ($i = 0; $i < $n; $i++) {
+        [$x1, $y1] = $pocket[$i];
+        [$x2, $y2] = $pocket[($i + 1) % $n];
+        $len = hypot($x2 - $x1, $y2 - $y1);
+        $steps = max(1, (int)ceil($len / 0.5));
+        for ($k = 0; $k <= $steps; $k++) {
+            $t = $k / $steps;
+            $x = $x1 + ($x2 - $x1) * $t;
+            $y = $y1 + ($y2 - $y1) * $t;
+            if (cad_to_rrect_sd($x, $y, $W / 2, $D / 2, 3.75) > -$margin + 1e-6) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+function cad_to_smallest_grid(array $pocket, float $margin): ?array {
+    $best = null;
+    for ($gx = 1; $gx <= 6; $gx++) {
+        for ($gy = 1; $gy <= 6; $gy++) {
+            if (!cad_to_fits($pocket, $gx, $gy, $margin)) continue;
+            $key = [$gx * $gy, max($gx, $gy), $gx];
+            if ($best === null || $key < $best[0]) {
+                $best = [$key, $gx, $gy];
+            }
+        }
+    }
+    return $best === null ? null : [$best[1], $best[2]];
+}
+
+/** Centre a polygon on its bounding box. */
+function cad_to_center(array $pts): array {
+    [$x0, $y0, $x1, $y1] = cad_to_bbox($pts);
+    $cx = ($x0 + $x1) / 2; $cy = ($y0 + $y1) / 2;
+    return array_map(static fn($p) => [$p[0] - $cx, $p[1] - $cy], $pts);
+}
+
+function cad_to_resolve(array $in): array {
+    cad_to_require_bins();
+    $d = cad_to_defaults();
+    $errors = [];
+    $warnings = [];
+    $s = [];
+    $paper = cad_to_str($in, 'paper', 'letter');
+    if (!isset(cad_to_papers()[$paper])) {
+        $paper = 'letter';
+    }
+    $s['paper'] = $paper;
+    $outline = cad_to_points($in['outline'] ?? null);
+    if ($outline === null) {
+        $outline = [];
+        if (!empty($in['outline'])) {
+            $errors[] = 'The outline data could not be read.';
+        }
+    }
+    // drop consecutive duplicates and closing duplicate
+    $clean = [];
+    foreach ($outline as $p) {
+        $last = end($clean);
+        if ($last !== false && hypot($last[0] - $p[0], $last[1] - $p[1]) < 0.01) continue;
+        $clean[] = $p;
+    }
+    if (count($clean) > 1 && hypot($clean[0][0] - $clean[count($clean) - 1][0], $clean[0][1] - $clean[count($clean) - 1][1]) < 0.01) {
+        array_pop($clean);
+    }
+    $outline = $clean;
+    if (count($outline) < 3) {
+        $errors[] = 'Upload a photo and trace the tool outline first (at least 3 points).';
+    } elseif (abs(cad_to_area($outline)) < 4.0) {
+        $errors[] = 'The outline is too small (under 4 mm²).';
+    } elseif (cad_to_self_intersects($outline)) {
+        $errors[] = 'The outline crosses itself. Move or delete points so the edges do not cross.';
+    }
+    $s['outline'] = $outline;
+
+    $scoops = [];
+    $rawScoops = cad_to_json_field($in['scoops'] ?? null) ?? [];
+    foreach ($rawScoops as $c) {
+        if (!is_array($c) || !is_numeric($c['x'] ?? null) || !is_numeric($c['y'] ?? null) || !is_numeric($c['r'] ?? null)) {
+            $errors[] = 'A finger scoop could not be read.';
+            continue;
+        }
+        $r = (float)$c['r'];
+        if ($r < 2.0 || $r > 30.0) {
+            $errors[] = 'Finger scoop radius must be 2 to 30 mm.';
+            $r = max(2.0, min(30.0, $r));
+        }
+        $scoops[] = ['x' => round((float)$c['x'], 3), 'y' => round((float)$c['y'], 3), 'r' => round($r, 3)];
+    }
+    if (count($scoops) > 12) {
+        $errors[] = 'Use at most 12 finger scoops.';
+        $scoops = array_slice($scoops, 0, 12);
+    }
+    $s['scoops'] = $scoops;
+
+    $clear = cad_to_num($in['clearance'] ?? null, $d['clearance']);
+    if ($clear < 0.0 || $clear > 10.0) {
+        $errors[] = 'Clearance offset must be 0 to 10 mm.';
+        $clear = max(0.0, min(10.0, $clear));
+    }
+    $s['clearance'] = $clear;
+    $depth = cad_to_num($in['pocket_depth'] ?? null, $d['pocket_depth']);
+    if ($depth < 1.0 || $depth > 200.0) {
+        $errors[] = 'Pocket depth must be 1 to 200 mm.';
+        $depth = max(1.0, min(200.0, $depth));
+    }
+    $s['pocket_depth'] = $depth;
+    $margin = cad_to_num($in['wall_margin'] ?? null, $d['wall_margin']);
+    if ($margin < 1.6 || $margin > 20.0) {
+        $errors[] = 'Minimum wall around the pocket must be 1.6 to 20 mm.';
+        $margin = max(1.6, min(20.0, $margin));
+    }
+    $s['wall_margin'] = $margin;
+
+    $mode = cad_to_str($in, 'height_mode', 'u');
+    if (!in_array($mode, ['u', 'mm'], true)) $mode = 'u';
+    $hu = cad_to_num($in['height_u'] ?? null, $d['height_u']);
+    $hmm = cad_to_num($in['height_mm'] ?? null, $d['height_mm']);
+    $H = $mode === 'mm' ? $hmm : $hu * 7.0;
+    if ($H < 7.0 || $H > 210.0) {
+        $errors[] = 'Height must be between 7 mm (1U) and 210 mm (30U).';
+        $H = max(7.0, min(210.0, $H));
+    }
+    $s['height_mode'] = $mode;
+    $s['height_u'] = $H / 7.0;
+    $s['height_mm'] = $H;
+    $s['H'] = $H;
+    $s['lip'] = cad_to_bool($in, 'lip', true);
+    $s['lip_h'] = $s['lip'] ? 4.4 : 0.0;
+    $s['top'] = $H + $s['lip_h'];
+    $s['foot'] = 4.75;
+    $under = $H - $depth - 4.75;
+    $s['floor_under'] = $under;
+    if ($under < 2.0 - 1e-6) {
+        $need = $depth + 4.75 + 2.0;
+        $errors[] = 'A ' . cad_to_fmt($depth) . ' mm deep pocket needs a bin height of at least ' . cad_to_fmt($need) . ' mm (' . cad_to_fmt(ceil($need / 7.0 * 2) / 2) . 'U) to leave 2 mm under the pocket, above the 4.75 mm feet. Increase the height or reduce the pocket depth.';
+    }
+    $s['pocket_bottom_z'] = $H - $depth;
+
+    $rotMode = cad_to_str($in, 'rotation_mode', 'auto');
+    if (!in_array($rotMode, ['auto', 'manual'], true)) $rotMode = 'auto';
+    $rot = cad_to_num($in['rotation'] ?? null, 0.0);
+    if ($rot < -360 || $rot > 360) $rot = fmod($rot, 360.0);
+    $s['rotation_mode'] = $rotMode;
+    $s['rotation'] = $rot;
+    $gridMode = cad_to_str($in, 'grid_mode', 'auto');
+    if (!in_array($gridMode, ['auto', 'manual'], true)) $gridMode = 'auto';
+    $s['grid_mode'] = $gridMode;
+    $gxIn = (int)round(cad_to_num($in['grid_x'] ?? null, 2));
+    $gyIn = (int)round(cad_to_num($in['grid_y'] ?? null, 3));
+    if ($gridMode === 'manual' && ($gxIn < 1 || $gxIn > 6 || $gyIn < 1 || $gyIn > 6)) {
+        $errors[] = 'Grid width and depth must be 1 to 6 units.';
+    }
+    $gxIn = max(1, min(6, $gxIn));
+    $gyIn = max(1, min(6, $gyIn));
+
+    $s['tool_name'] = mb_substr(cad_to_str($in, 'tool_name', ''), 0, 60);
+    $s['detail'] = (int)round(cad_to_num($in['detail'] ?? null, 50));
+    $corners = cad_to_points($in['paper_corners'] ?? null, 4) ?? [];
+    $s['paper_corners'] = count($corners) === 4 ? $corners : [];
+    $img = $in['image'] ?? '';
+    if (is_string($img) && preg_match('#^data:image/(jpeg|png);base64,[A-Za-z0-9+/=\s]+$#', $img) && strlen($img) < 6000000) {
+        $s['image'] = preg_replace('/\s+/', '', $img);
+    } else {
+        $s['image'] = '';
+    }
+
+    // Pocket geometry in the paper frame: x right, y down -> flip to CAD y up.
+    $s['pocket'] = [];
+    $s['outline_placed'] = [];
+    $s['scoops_placed'] = [];
+    $s['grid_x'] = $gxIn;
+    $s['grid_y'] = $gyIn;
+    $s['rotation_used'] = $rot;
+    $s['fits'] = false;
+    if (count($outline) >= 3 && abs(cad_to_area($outline)) >= 4.0) {
+        $flip = array_map(static fn($p) => [$p[0], -$p[1]], $outline);
+        $flipScoops = array_map(static fn($c) => ['x' => $c['x'], 'y' => -$c['y'], 'r' => $c['r']], $scoops);
+        $pk = cad_to_pocket_polygon($flip, $clear, $flipScoops);
+        if ($pk === null) {
+            $errors[] = 'The pocket outline could not be computed.';
+        } else {
+            $pocket = $pk['poly'];
+            $angles = [];
+            if ($rotMode === 'manual') {
+                $angles = [$rot];
+            } else {
+                // Candidate angles: align each hull edge, plus 0.
+                $angles = [0.0];
+                $hull = cad_to_hull($pocket);
+                $hn = count($hull);
+                for ($i = 0; $i < $hn; $i++) {
+                    [$x1, $y1] = $hull[$i];
+                    [$x2, $y2] = $hull[($i + 1) % $hn];
+                    $a = -rad2deg(atan2($y2 - $y1, $x2 - $x1));
+                    $a = fmod($a, 90.0);
+                    $angles[] = round($a, 2);
+                }
+                $angles = array_values(array_unique($angles));
+            }
+            $best = null;
+            foreach ($angles as $a) {
+                $rp = cad_to_center(cad_to_rotate($pocket, $a));
+                if ($gridMode === 'manual') {
+                    $g = cad_to_fits($rp, $gxIn, $gyIn, $margin) ? [$gxIn, $gyIn] : null;
+                    $fits = $g !== null;
+                    $g = $g ?? [$gxIn, $gyIn];
+                } else {
+                    $g = cad_to_smallest_grid($rp, $margin);
+                    $fits = $g !== null;
+                    if ($g === null) {
+                        $g = [6, 6];
+                    }
+                }
+                [$x0, $y0, $x1, $y1] = cad_to_bbox($rp);
+                $score = [$fits ? 0 : 1, $g[0] * $g[1], max($g[0], $g[1]), round(($x1 - $x0) * ($y1 - $y0), 1)];
+                if ($best === null || $score < $best['score']) {
+                    $best = ['score' => $score, 'angle' => $a, 'pocket' => $rp, 'grid' => $g, 'fits' => $fits];
+                }
+            }
+            $s['rotation_used'] = $best['angle'];
+            $s['pocket'] = $best['pocket'];
+            $s['grid_x'] = $best['grid'][0];
+            $s['grid_y'] = $best['grid'][1];
+            $s['fits'] = $best['fits'];
+            // Same transform for the outline and scoops (rotation about origin, then centre by pocket bbox).
+            [$bx0, $by0, $bx1, $by1] = cad_to_bbox(cad_to_rotate($pocket, $best['angle']));
+            $cx = ($bx0 + $bx1) / 2; $cy = ($by0 + $by1) / 2;
+            $place = static function (array $pts) use ($best, $cx, $cy): array {
+                return array_map(static fn($p) => [$p[0] - $cx, $p[1] - $cy], cad_to_rotate($pts, $best['angle']));
+            };
+            $s['outline_placed'] = $place($flip);
+            $s['scoops_placed'] = array_map(static function ($c) use ($place) {
+                $p = $place([[$c['x'], $c['y']]])[0];
+                return ['x' => $p[0], 'y' => $p[1], 'r' => $c['r']];
+            }, $flipScoops);
+            if (!$best['fits']) {
+                if ($gridMode === 'manual') {
+                    $errors[] = 'The pocket does not fit a ' . $gxIn . ' × ' . $gyIn . ' grid with ' . cad_to_fmt($margin) . ' mm walls. Use a larger grid, Auto grid, or rotate the outline.';
+                } else {
+                    $errors[] = 'The outline is too large for a 6 × 6 Gridfinity bin (the largest that fits the X2D bed).';
+                }
+            }
+        }
+    }
+    $s['W'] = $s['grid_x'] * 42.0 - 0.5;
+    $s['D'] = $s['grid_y'] * 42.0 - 0.5;
+    if ($s['pocket']) {
+        [$x0, $y0, $x1, $y1] = cad_to_bbox($s['pocket']);
+        $s['pocket_w'] = $x1 - $x0;
+        $s['pocket_d'] = $y1 - $y0;
+        $s['pocket_area'] = abs(cad_to_area($s['pocket']));
+    } else {
+        $s['pocket_w'] = $s['pocket_d'] = $s['pocket_area'] = 0.0;
+    }
+    if ($outline) {
+        [$x0, $y0, $x1, $y1] = cad_to_bbox($outline);
+        $s['outline_w'] = $x1 - $x0;
+        $s['outline_h'] = $y1 - $y0;
+    } else {
+        $s['outline_w'] = $s['outline_h'] = 0.0;
+    }
+    return ['ok' => !$errors, 'errors' => array_values(array_unique($errors)), 'warnings' => $warnings, 'spec' => $s];
+}
+
+function cad_to_hull(array $pts): array {
+    $pts = array_values($pts);
+    usort($pts, static fn($a, $b) => $a[0] <=> $b[0] ?: $a[1] <=> $b[1]);
+    $n = count($pts);
+    if ($n < 3) return $pts;
+    $cross = static fn($o, $a, $b) => ($a[0] - $o[0]) * ($b[1] - $o[1]) - ($a[1] - $o[1]) * ($b[0] - $o[0]);
+    $lower = [];
+    foreach ($pts as $p) {
+        while (count($lower) >= 2 && $cross($lower[count($lower) - 2], $lower[count($lower) - 1], $p) <= 0) array_pop($lower);
+        $lower[] = $p;
+    }
+    $upper = [];
+    for ($i = $n - 1; $i >= 0; $i--) {
+        $p = $pts[$i];
+        while (count($upper) >= 2 && $cross($upper[count($upper) - 2], $upper[count($upper) - 1], $p) <= 0) array_pop($upper);
+        $upper[] = $p;
+    }
+    array_pop($lower); array_pop($upper);
+    return array_merge($lower, $upper);
+}
+
+function cad_to_params(array $s): array {
+    $keys = array_keys(cad_to_defaults());
+    $out = array_intersect_key($s, array_flip($keys));
+    $out['grid_x'] = $s['grid_x'];
+    $out['grid_y'] = $s['grid_y'];
+    $out['rotation_used'] = $s['rotation_used'];
+    return $out;
+}
+
+function cad_to_bin_spec(array $s): array {
+    cad_to_require_bins();
+    $bin = cad_bin_resolve([
+        'grid_x' => $s['grid_x'], 'grid_y' => $s['grid_y'],
+        'height_mode' => 'mm', 'height_mm' => $s['H'],
+        'lip' => $s['lip'] ? '1' : '0',
+        'layout' => 'none', 'fillet' => 0, 'corner_r' => 0,
+        'wall' => 1.6, 'floor' => 2.25, 'magnets' => 'none',
+    ]);
+    if (!$bin['ok']) {
+        throw new RuntimeException('Could not generate the Gridfinity bin: ' . implode(' ', $bin['errors']));
+    }
+    return $bin['spec'];
+}
+
+function cad_to_script(array $s): array {
+    $bin = cad_to_bin_spec($s);
+    $cmds = cad_bin_script($bin);
+    $mm = 'cad_bin_mm';
+    $body = 'Bin';
+    $add = static function (string $c, array|stdClass $p) use (&$cmds): void {
+        $cmds[] = ['command' => $c, 'params' => ($p === [] ? new stdClass() : $p)];
+    };
+    foreach ([
+        'outline_clearance' => $mm((float)$s['clearance']),
+        'pocket_depth' => $mm((float)$s['pocket_depth']),
+        'outline_rotation' => cad_to_fmt((float)$s['rotation_used'], 2) . ' deg',
+    ] as $k => $v) {
+        $add('parameters.add', ['name' => $k, 'expression' => $v, 'unit' => str_contains($v, 'deg') ? 'deg' : 'mm']);
+    }
+    // Fill the bin cavity solid from its floor up to the rim.
+    $wall = (float)$bin['wall'];
+    $floorZ = (float)$bin['floor_z'];
+    $W = (float)$bin['W'];
+    $D = (float)$bin['D'];
+    $H = (float)$s['H'];
+    $add('sketch.create', ['plane' => 'XY', 'name' => 'OutlineFill', 'offset' => $mm($floorZ - 0.01)]);
+    $add('sketch.rectangle.rounded', [
+        'p0' => [$mm(-$W / 2 + $wall - 0.01), $mm(-$D / 2 + $wall - 0.01)],
+        'p1' => [$mm($W / 2 - $wall + 0.01), $mm($D / 2 - $wall + 0.01)],
+        'radius' => $mm(max(0.4, 3.75 - $wall)),
+    ]);
+    $add('sketch.finish', new stdClass());
+    $add('solid.extrude', ['distance' => $mm($H - $floorZ + 0.01), 'operation' => 'join', 'targets' => [$body], 'name' => 'OutlineFill']);
+
+    // Pocket: outline + clearance + scoops, cut from the pocket floor up through the top.
+    $zb = (float)$s['pocket_bottom_z'];
+    $add('sketch.create', ['plane' => 'XY', 'name' => 'ToolPocket', 'offset' => $mm($zb)]);
+    $pts = cad_bin_ccw($s['pocket']);
+    $add('sketch.line', ['points' => array_map(static fn($p) => [$mm(round($p[0], 3)), $mm(round($p[1], 3))], $pts), 'closed' => true]);
+    $add('sketch.finish', new stdClass());
+    $add('solid.extrude', ['distance' => $mm($s['top'] - $zb + 1.0), 'operation' => 'cut', 'targets' => [$body], 'name' => 'ToolPocketCut']);
+    return $cmds;
+}
+
+function cad_to_json(array $s): string {
+    return json_encode(cad_to_script($s), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+}
+
+function cad_to_names(array $s): array {
+    $grid = $s['grid_x'] . 'x' . $s['grid_y'];
+    $tool = trim((string)$s['tool_name']);
+    $title = 'Tool Outline Bin ' . $grid . ($tool !== '' ? ' ' . $tool : '');
+    $slug = function_exists('cad_autoname_slugify') ? cad_autoname_slugify($title) : trim((string)preg_replace('/[^a-z0-9]+/', '-', strtolower($title)), '-');
+    $msg = 'Generate tool outline bin: ' . $grid . ' grid, ' . cad_to_fmt((float)$s['height_u']) . 'U (' . cad_to_fmt((float)$s['H']) . ' mm), '
+        . cad_to_fmt((float)$s['pocket_depth']) . ' mm deep pocket, ' . cad_to_fmt((float)$s['clearance']) . ' mm clearance, '
+        . count($s['outline']) . ' outline points' . ($s['scoops'] ? ', ' . count($s['scoops']) . ' finger scoop' . (count($s['scoops']) === 1 ? '' : 's') : '')
+        . ', ' . ($s['lip'] ? 'stacking lip' : 'no stacking lip') . ($tool !== '' ? '; ' . $tool : '');
+    return ['slug' => substr(trim($slug, '-'), 0, 63), 'title' => $title, 'message' => mb_substr($msg, 0, 200)];
+}
+
+function cad_to_description(array $s): string {
+    return 'Gridfinity ' . $s['grid_x'] . ' × ' . $s['grid_y'] . ' bin with a pocket traced from a photo of a tool'
+        . ($s['tool_name'] !== '' ? ' (' . $s['tool_name'] . ')' : '') . ', generated by the CAD Repo Tool Outline Generator. '
+        . 'Pocket ' . cad_to_fmt((float)$s['pocket_w']) . ' × ' . cad_to_fmt((float)$s['pocket_d']) . ' mm, '
+        . cad_to_fmt((float)$s['pocket_depth']) . ' mm deep, with ' . cad_to_fmt((float)$s['clearance']) . ' mm clearance around the traced outline'
+        . ($s['scoops'] ? ' and ' . count($s['scoops']) . ' finger scoop' . (count($s['scoops']) === 1 ? '' : 's') : '') . '. '
+        . 'Bin height ' . cad_to_fmt((float)$s['height_u']) . 'U (' . cad_to_fmt((float)$s['H']) . ' mm), ' . cad_to_fmt((float)$s['floor_under']) . ' mm of material under the pocket above the feet. '
+        . ($s['lip'] ? 'Stacking lip.' : 'No stacking lip.');
+}
+
+function cad_to_rows(array $s): array {
+    $rows = [];
+    $papers = cad_to_papers();
+    $rows[] = ['Reference paper', $papers[$s['paper']][0]];
+    $rows[] = ['Outline points', (string)count($s['outline'])];
+    $rows[] = ['Traced outline size', cad_to_fmt((float)$s['outline_w']) . ' × ' . cad_to_fmt((float)$s['outline_h']) . ' mm (as photographed)'];
+    $rows[] = ['Clearance offset', cad_to_fmt((float)$s['clearance'], 2) . ' mm'];
+    $rows[] = ['Pocket size', cad_to_fmt((float)$s['pocket_w']) . ' × ' . cad_to_fmt((float)$s['pocket_d']) . ' mm'];
+    $rows[] = ['Pocket depth', cad_to_fmt((float)$s['pocket_depth']) . ' mm'];
+    $rows[] = ['Finger scoops', $s['scoops'] ? (string)count($s['scoops']) : 'none'];
+    $rows[] = ['Rotation', cad_to_fmt((float)$s['rotation_used'], 1) . '°' . ($s['rotation_mode'] === 'auto' ? ' (auto)' : '')];
+    $rows[] = ['Grid', $s['grid_x'] . ' × ' . $s['grid_y'] . ' (' . cad_to_fmt((float)$s['W']) . ' × ' . cad_to_fmt((float)$s['D']) . ' mm)' . ($s['grid_mode'] === 'auto' ? ', auto' : '')];
+    $rows[] = ['Minimum wall', cad_to_fmt((float)$s['wall_margin']) . ' mm'];
+    $rows[] = ['Height', cad_to_fmt((float)$s['height_u']) . 'U (' . cad_to_fmt((float)$s['H']) . ' mm)' . ($s['lip'] ? ' + 4.4 mm stacking lip' : ', no stacking lip')];
+    $rows[] = ['Material under pocket', cad_to_fmt((float)$s['floor_under']) . ' mm above the feet'];
+    return $rows;
+}
+
+function cad_to_svg(array $s): string {
+    $W = (float)$s['W']; $D = (float)$s['D'];
+    $pad = 6;
+    $vb = (-$W / 2 - $pad) . ' ' . (-$D / 2 - $pad) . ' ' . ($W + 2 * $pad) . ' ' . ($D + 2 * $pad);
+    $h = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="' . $vb . '" style="width:100%;height:auto;background:#fff;border:1px solid #ddd" role="img" aria-label="Top view of the tool outline bin">';
+    $h .= '<g transform="scale(1,-1)">';
+    $r = 3.75;
+    $x0 = -$W / 2; $y0 = -$D / 2; $x1 = $W / 2; $y1 = $D / 2;
+    $h .= '<path d="M' . ($x0 + $r) . ',' . $y0 . ' H' . ($x1 - $r) . ' A' . $r . ',' . $r . ' 0 0 0 ' . $x1 . ',' . ($y0 + $r) . ' V' . ($y1 - $r) . ' A' . $r . ',' . $r . ' 0 0 0 ' . ($x1 - $r) . ',' . $y1 . ' H' . ($x0 + $r) . ' A' . $r . ',' . $r . ' 0 0 0 ' . $x0 . ',' . ($y1 - $r) . ' V' . ($y0 + $r) . ' A' . $r . ',' . $r . ' 0 0 0 ' . ($x0 + $r) . ',' . $y0 . ' Z" fill="#e5e7eb" stroke="#374151" stroke-width="0.5"/>';
+    for ($i = 1; $i < $s['grid_x']; $i++) {
+        $x = -$W / 2 + $i * 42 - 0.25 * 0;
+        $x = -$s['grid_x'] * 21 + $i * 42;
+        $h .= '<line x1="' . $x . '" y1="' . $y0 . '" x2="' . $x . '" y2="' . $y1 . '" stroke="#cbd5e1" stroke-width="0.3"/>';
+    }
+    for ($i = 1; $i < $s['grid_y']; $i++) {
+        $y = -$s['grid_y'] * 21 + $i * 42;
+        $h .= '<line x1="' . $x0 . '" y1="' . $y . '" x2="' . $x1 . '" y2="' . $y . '" stroke="#cbd5e1" stroke-width="0.3"/>';
+    }
+    $path = static function (array $pts): string {
+        if (!$pts) return '';
+        $d = '';
+        foreach ($pts as $i => $p) $d .= ($i ? ' L' : 'M') . round($p[0], 3) . ',' . round($p[1], 3);
+        return $d . ' Z';
+    };
+    if ($s['pocket']) {
+        $h .= '<path d="' . $path($s['pocket']) . '" fill="#bfdbfe" stroke="#1d4ed8" stroke-width="0.5"/>';
+        $h .= '<path d="' . $path($s['outline_placed']) . '" fill="none" stroke="#111827" stroke-width="0.4" stroke-dasharray="1.5 1"/>';
+    } else {
+        $h .= '<text x="0" y="0" transform="scale(1,-1)" font-size="5" text-anchor="middle" fill="#6b7280">No outline yet</text>';
+    }
+    $h .= '</g></svg>';
+    return $h;
+}
+
+function cad_to_unstage(string $id): void {
+    $GLOBALS['cad_staged_ids']['outline'] = null;
+    if (!preg_match('/^\.outline-gen-[a-f0-9]{10}$/', $id)) return;
+    cad_rmdir_tree(CAD_DESIGNS . '/' . $id);
+    cad_rmdir_tree(CAD_EXPORTS . '/' . $id);
+}
+
+function cad_to_handle_post(array $user): string {
+    if (cad_job_current() === null && !cad_csrf_ok()) return 'The form expired. Reload the page and try again.';
+    $r = cad_to_resolve($_POST);
+    if (!$r['ok']) return implode(' ', $r['errors']);
+    $s = $r['spec'];
+    $action = (string)($_POST['action'] ?? '');
+    if (!in_array($action, ['3mf', 'stl', 'save', 'render'], true)) return 'Unknown action.';
+    $presets = cad_3mf_presets();
+    $presetId = is_string($_POST['print_preset'] ?? null) ? $_POST['print_preset'] : 'x2d-08-asa-fast';
+    if (!isset($presets[$presetId])) $presetId = 'x2d-08-asa-fast';
+    $presetId = cad_print_generator_preset($_POST, $presetId);
+    $base = cad_to_names($s)['slug'];
+    $id = '.outline-gen-' . bin2hex(random_bytes(5));
+    $tmp = CAD_DESIGNS . '/' . $id;
+    if (!mkdir($tmp, 0775, true) && !is_dir($tmp)) return 'Could not create a temporary folder.';
+    $GLOBALS['cad_staged_ids']['outline'] = $id;
+    register_shutdown_function(static function () use ($id): void { cad_to_unstage($id); });
+    try {
+        cad_job_stage_safe('Generating design', 5);
+        $json = $tmp . '/' . $base . '.json';
+        if (file_put_contents($json, cad_to_json($s)) === false) return 'Could not write the generated design.';
+        $brim = cad_3mf_gridfinity_brim_enabled($_POST);
+        cad_job_stage_safe('Building with solidcraft-cli', 10, $action === 'save' ? ['build', 'pack', 'save'] : ($action === '3mf' ? ['build', 'pack'] : ['build']));
+        if ($action === 'render' || $action === 'stl') {
+            $stl = $tmp . '/' . $base . '.stl';
+            $b = cad_bin_build($json, $stl);
+            if (!$b['ok']) return str_replace('the bin', 'the tool outline bin', $b['error']);
+            if ($action === 'stl') { cad_job_deliver($stl, $base . '.stl', 'model/stl'); return ''; }
+            cad_job_stage_safe('Rendering preview', 75, ['build']);
+            $png = $tmp . '/' . $base . '.png';
+            $shot = cad_thumb_render($stl, $png);
+            if (!$shot['ok']) return $shot['error'];
+            $jobId = cad_job_current();
+            if ($jobId === null) {
+                header('Content-Type: image/png'); header('Cache-Control: no-store');
+                readfile($png); cad_to_unstage($id); exit;
+            }
+            if (!@copy($png, cad_job_dir($jobId) . '/preview.png')) return 'Could not store the preview image.';
+            cad_job_update($jobId, ['state' => 'done', 'stage' => 'Preview ready', 'percent' => 100, 'preview' => true, 'finished' => microtime(true)]);
+            return '';
+        }
+        $dest = $tmp . '/' . $base . '.3mf';
+        $built = cad_build_multiplate_3mf($id, [['rel' => $id . '/' . $base . '.json', 'name' => cad_to_names($s)['title'], 'gridfinity_base' => true]], $dest, ['preset' => $presetId, 'brim' => $brim, 'fuzzy_skin' => cad_fuzzy_skin_enabled($_POST)]);
+        if (!$built['ok'] || !is_file($dest)) return 'Could not build the .3mf: ' . (string)($built['error'] ?? 'unknown error');
+        if ($action === '3mf') { cad_job_deliver($dest, cad_print_material_filename($base, $presetId), 'model/3mf'); return ''; }
+
+        $auto = cad_to_names($s);
+        $names = function_exists('cad_autoname_for_save') ? cad_autoname_for_save($auto, $_POST) : ['ok' => true, 'slug' => $auto['slug'], 'title' => $auto['title'], 'message' => $auto['message']];
+        if (!$names['ok']) return $names['error'];
+        $slug = $names['slug']; $dir = CAD_DESIGNS . '/' . $slug;
+        if (file_exists($dir)) {
+            if (!cad_can_view_project($slug, $user)) return 'That project name is not available. Choose another project name.';
+            return 'A project named ' . $slug . ' already exists. Choose another project name.';
+        }
+        $visibility = cad_requested_visibility($_POST);
+        if ($visibility === null) return 'Visibility must be public or private.';
+        if (!mkdir($dir, 0775)) return 'Could not create the project folder.';
+        if (!cad_initialize_project_access($slug, $user, $visibility) || !mkdir($dir . '/print-files', 0775, true)) {
+            cad_rmdir_tree($dir); return 'Could not create the project folder.';
+        }
+        $sc = $tmp . '/' . $base . '.sc';
+        $b = cad_bin_build($json, $sc, true);
+        $params = cad_fuzzy_skin_params(cad_to_params($s), $_POST);
+        $params['print_preset'] = $presetId;
+        $ok = copy($json, $dir . '/' . $base . '.json')
+          && copy($dest, $dir . '/print-files/' . $base . '.3mf')
+          && (!$b['ok'] || copy($sc, $dir . '/' . $base . '.sc'))
+          && copy(__FILE__, $dir . '/generate_tool_outline.php')
+          && file_put_contents($dir . '/generator-params.json', json_encode($params, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n") !== false;
+        if ($ok && $s['image'] !== '') {
+            $comma = strpos($s['image'], ',');
+            $bytes = base64_decode(substr($s['image'], $comma + 1), true);
+            if ($bytes !== false) {
+                @file_put_contents($dir . '/outline-photo.' . (str_starts_with($s['image'], 'data:image/png') ? 'png' : 'jpg'), $bytes);
+            }
+        }
+        if ($ok) {
+            $svg = cad_to_svg($s);
+            @file_put_contents($dir . '/outline-top-view.svg', $svg);
+        }
+        if (!$ok) { cad_rmdir_tree($dir); return 'Could not write the project files.'; }
+        $readme = '# ' . $names['title'] . "\n\n" . cad_to_description($s) . "\n\n## Specifications\n\n";
+        foreach (cad_to_rows($s) as $row) $readme .= '- **' . $row[0] . ':** ' . $row[1] . "\n";
+        $readme .= "\n## Printing and regenerating\n\nPrint preset: " . $presetId . ". " . ($brim ? 'Brim enabled.' : 'No brim on the Gridfinity base.') . " Prints upright without supports.\n\n"
+          . "generator-params.json contains the traced outline (mm, paper coordinates), finger scoops and all options. Regenerate with:\n\n"
+          . "    php generate_tool_outline.php generator-params.json " . $base . ".json\n\n"
+          . "    solidcraft-cli run " . $base . ".json --out " . $base . ".stl --save " . $base . ".sc\n";
+        file_put_contents($dir . '/README.md', $readme);
+        $meta = cad_project_meta($slug);
+        $meta['title'] = $names['title'];
+        $meta['status'] = 'Draft';
+        $meta['printer'] = 'Bambu Lab X2D';
+        $petg = function_exists('cad_print_preset_is_petg') && cad_print_preset_is_petg($presetId);
+        $meta['material'] = $petg ? 'PETG' : 'ASA';
+        $meta['description'] = cad_to_description($s);
+        $meta['tags'] = array_values(array_unique(array_filter(array_map('cad_tag_slug', ['gridfinity', 'tool-outline', 'tool-holder', $petg ? 'petg' : 'asa', 'bambu-x2d']))));
+        $meta['notes'] = "Generated by the CAD Repo Tool Outline Generator.\nGenerator: generate_tool_outline.php with generator-params.json.\nPrint preset: " . (string)($presets[$presetId]['label'] ?? $presetId) . '.';
+        $meta['file_settings'] = cad_3mf_gridfinity_file_settings($dir, $base, $brim);
+        $meta['generator'] = ['name' => 'tool-outline', 'script' => 'generate_tool_outline.php', 'print_preset' => $presetId, 'nozzle' => cad_nozzle_request($_POST['nozzle'] ?? null), 'parameters' => $params];
+        $meta['visibility'] = $visibility;
+        $meta['owner'] = cad_owner_identity($user);
+        cad_project_meta_write($slug, $meta);
+        cad_print_material_save($slug, $dir, $base, $presetId);
+        cad_project_stamp_creator($slug, $user);
+        cad_stamp_solidcraft_version($slug);
+        if (function_exists('cad_thumb_auto')) { cad_job_stage_safe('Rendering thumbnail', 92); cad_thumb_auto($slug); }
+        $c = cad_git_commit_paths([$slug], mb_substr($names['message'], 0, 200), $user);
+        if (function_exists('cad_revision_auto_initial')) cad_revision_auto_initial($slug, $user);
+        cad_to_unstage($id);
+        [$msg, $kind] = cad_commit_note($c, 'Saved ' . $slug . ' to CAD Repo and committed it.');
+        cad_flash($msg, $kind);
+        cad_job_finish_redirect('/project/' . rawurlencode($slug), 'Saved ' . $slug . ' to CAD Repo.');
+    } catch (Throwable $e) {
+        return 'Could not build the tool outline bin: ' . $e->getMessage();
+    } finally {
+        cad_to_unstage($id);
+    }
+    return '';
+}
+
+function cad_to_page(array $user): void {
+    require_once __DIR__ . '/autoname.php';
+    $method = (string)($_SERVER['REQUEST_METHOD'] ?? 'GET');
+    $action = $method === 'POST' ? (string)($_POST['action'] ?? '') : '';
+    if ($action === 'preview' || $action === 'autoname') {
+        header('Content-Type: application/json');
+        if (!cad_csrf_ok()) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'errors' => ['The form expired. Reload the page and try again.']]);
+            exit;
+        }
+        $r = cad_to_resolve($_POST);
+        if ($action === 'autoname') {
+            $auto = cad_to_names($r['spec']);
+            echo json_encode(['autoname' => function_exists('cad_autoname_payload') ? cad_autoname_payload($auto) : $auto], JSON_UNESCAPED_SLASHES);
+        } else {
+            $s = $r['spec'];
+            $rows = '';
+            foreach (cad_to_rows($s) as $row) $rows .= '<tr><th>' . cad_h($row[0]) . '</th><td>' . cad_h($row[1]) . '</td></tr>';
+            echo json_encode([
+                'ok' => $r['ok'], 'errors' => $r['errors'], 'warnings' => $r['warnings'],
+                'svg' => cad_to_svg($s), 'rows' => $rows,
+                'grid_x' => $s['grid_x'], 'grid_y' => $s['grid_y'], 'rotation_used' => $s['rotation_used'],
+                'pocket' => $s['pocket'], 'outline_placed' => $s['outline_placed'],
+            ], JSON_UNESCAPED_SLASHES);
+        }
+        exit;
+    }
+    cad_gen_sweep();
+    $in = $_GET; $error = '';
+    if ($method === 'POST') {
+        $in = $_POST;
+        $error = cad_job_handle_generator_post('tool-outline', $user) ?? '';
+    }
+    // Arrays restored from a project become JSON strings for the hidden fields.
+    foreach (['outline', 'scoops', 'paper_corners'] as $k) {
+        if (isset($in[$k]) && is_array($in[$k])) {
+            $in[$k] = json_encode($in[$k], JSON_UNESCAPED_SLASHES);
+        }
+    }
+    $r = cad_to_resolve($in); $s = $r['spec'];
+    $hasOutline = count($s['outline']) >= 3;
+    if (!$r['ok'] && $error === '' && $hasOutline) $error = implode(' ', $r['errors']);
+    $printPresets = cad_3mf_presets();
+    $printId = is_string($in['print_preset'] ?? null) && isset($printPresets[$in['print_preset']]) ? $in['print_preset'] : 'x2d-08-asa-fast';
+    $printId = cad_print_generator_preset($in, $printId);
+
+    $h = '<div class="bracket-page tool-outline-page"><h1>Tool Outline Generator</h1>'
+      . '<p class="muted">Make a Gridfinity bin with a pocket shaped like a tool. Photograph the tool lying on a sheet of paper, check the paper corners, trace and adjust the outline, then build the bin.</p>';
+    if ($error !== '') $h .= '<p class="flash err">' . cad_h($error) . '</p>';
+    $h .= '<style>
+main.wrap:has(.tool-outline-page){max-width:1500px}
+@media(min-width:1000px){.tool-outline-page .bracket-layout{grid-template-columns:minmax(0,5fr) minmax(0,6fr)}}
+.to-canvas-wrap{position:relative;width:100%;background:#f3f4f6;border:1px solid #d1d5db;border-radius:6px;overflow:hidden;touch-action:none}
+.to-canvas-wrap canvas{display:block;width:100%;height:auto}
+.to-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
+.to-tools button{padding:5px 10px}
+.to-status{margin:6px 0;display:block}
+.to-legend{clear:both;margin-top:4px}
+.to-legend span{display:inline-block;margin-right:12px}
+.to-legend i{display:inline-block;width:18px;height:0;border-top:3px solid;vertical-align:middle;margin-right:4px}
+</style>';
+    $h .= '<form method="post" action="' . cad_h(cad_url('/tool-outline')) . '" id="tool-outline-form" enctype="multipart/form-data">';
+    $h .= '<input type="hidden" name="csrf" value="' . cad_h(cad_csrf()) . '">';
+    $h .= '<input type="hidden" name="outline" id="to-outline" value="' . cad_h(is_string($in['outline'] ?? null) ? $in['outline'] : '') . '">';
+    $h .= '<input type="hidden" name="scoops" id="to-scoops" value="' . cad_h(is_string($in['scoops'] ?? null) ? $in['scoops'] : '[]') . '">';
+    $h .= '<input type="hidden" name="paper_corners" id="to-corners" value="' . cad_h(is_string($in['paper_corners'] ?? null) ? $in['paper_corners'] : '') . '">';
+    $h .= '<input type="hidden" name="image" id="to-image" value="' . cad_h($s['image']) . '">';
+    $h .= '<input type="hidden" name="detail" id="to-detail-field" value="' . (int)$s['detail'] . '">';
+    $h .= '<div class="bracket-layout"><div class="bracket-form-col">';
+
+    $num = static function (string $key, string $label, float $min, float $max, string $step, string $hint = '') use ($s): string {
+        return '<label>' . cad_h($label) . '<input type="number" name="' . $key . '" id="to-' . $key . '" min="' . $min . '" max="' . $max . '" step="' . $step . '" value="' . cad_h(cad_to_fmt((float)$s[$key], 2)) . '">'
+          . ($hint !== '' ? '<span class="small muted">' . cad_h($hint) . '</span>' : '') . '</label>';
+    };
+    $sel = static function (string $key, string $label, array $opts, string $value, string $hint = ''): string {
+        $o = '<label>' . cad_h($label) . '<select name="' . cad_h($key) . '" id="to-' . cad_h($key) . '">';
+        foreach ($opts as $k => $v) $o .= '<option value="' . cad_h((string)$k) . '"' . ((string)$k === $value ? ' selected' : '') . '>' . cad_h($v) . '</option>';
+        return $o . '</select>' . ($hint !== '' ? '<span class="small muted">' . cad_h($hint) . '</span>' : '') . '</label>';
+    };
+
+    $h .= '<section class="panel"><h2>1. Photo</h2><div class="bracket-fields">';
+    $papers = [];
+    foreach (cad_to_papers() as $k => $p) $papers[$k] = $p[0];
+    $h .= $sel('paper', 'Reference paper', $papers, $s['paper'], 'The sheet the tool lies on. Its corners set the scale.');
+    $h .= '<label>Tool name (optional)<input type="text" name="tool_name" id="to-tool_name" maxlength="60" value="' . cad_h($s['tool_name']) . '" placeholder="e.g. 10 mm wrench"><span class="small muted">Used in the automatic project name.</span></label>';
+    $h .= '<div style="grid-column:1/-1"><label>Photo of the tool on the paper<input type="file" id="to-file" accept="image/*"></label>'
+        . '<p class="small muted">Shoot from above in even light, with the whole sheet in view and a darker background around it. JPEG, PNG or iPhone photos your browser can open.</p></div>';
+    $h .= '</div>';
+    $h .= '<div class="to-tools"><button type="button" class="btn secondary" id="to-redetect">Detect paper corners again</button>'
+        . '<button type="button" class="btn" id="to-flatten">Flatten and trace</button>'
+        . '<span class="small muted">Drag the four corner handles onto the paper corners if needed.</span></div>';
+    $h .= '<div class="to-canvas-wrap" id="to-photo-wrap"><canvas id="to-photo" width="800" height="600"></canvas></div>';
+    $h .= '<p class="to-status small" id="to-photo-status">No photo loaded.</p>';
+    $h .= '</section>';
+
+    $h .= '<section class="panel"><h2>3. Pocket and bin</h2><div class="bracket-fields">';
+    $h .= $num('clearance', 'Clearance offset (mm)', 0, 10, '0.1', 'Added all around the outline. Default 1.5 mm.');
+    $h .= $num('pocket_depth', 'Pocket depth (mm)', 1, 200, '0.5', 'A photo cannot measure thickness. Enter how deep the tool should sit.');
+    $h .= $sel('rotation_mode', 'Rotation', ['auto' => 'Auto: fit the smallest grid', 'manual' => 'Manual angle'], $s['rotation_mode']);
+    $h .= $num('rotation', 'Manual rotation (degrees)', -360, 360, '1', 'Counter-clockwise, seen from above.');
+    $h .= $sel('grid_mode', 'Grid size', ['auto' => 'Auto: smallest Gridfinity footprint that fits', 'manual' => 'Manual'], $s['grid_mode']);
+    $h .= $num('grid_x', 'Grid width (units)', 1, 6, '1', '42 mm per unit.');
+    $h .= $num('grid_y', 'Grid depth (units)', 1, 6, '1');
+    $h .= $num('wall_margin', 'Minimum wall around pocket (mm)', 1.6, 20, '0.1', 'Default 3 mm.');
+    $h .= $sel('height_mode', 'Height units', ['u' => 'Gridfinity units (7 mm)', 'mm' => 'Millimetres'], $s['height_mode']);
+    $h .= $num('height_u', 'Height (U)', 1, 30, '0.5', 'Without the stacking lip.');
+    $h .= $num('height_mm', 'Height (mm)', 7, 210, '0.5');
+    $h .= '<label class="check"><input type="hidden" name="lip" value="0"><input type="checkbox" name="lip" value="1" id="to-lip"' . ($s['lip'] ? ' checked' : '') . '> Stacking lip</label>';
+    $h .= '<p class="small muted" style="grid-column:1/-1">At least 2 mm of material stays under the pocket, above the 4.75 mm Gridfinity feet.</p>';
+    $h .= cad_print_material_field($in, $printId);
+    $po = [];
+    foreach ($printPresets as $k => $p) $po[$k] = (string)$p['label'];
+    $h .= $sel('print_preset', 'Print preset', $po, $printId);
+    $h .= cad_3mf_gridfinity_brim_field($in);
+    $h .= cad_fuzzy_skin_field($in);
+    $h .= '</div></section>';
+
+    $h .= '<section class="panel"><h2>4. Generate</h2>';
+    $h .= '<div class="actions preview-actions"><button class="btn secondary" type="submit" name="action" value="render">Preview</button></div>';
+    $h .= '<p class="small muted">Preview builds the bin and shows an isometric picture. Nothing is downloaded.</p>';
+    $h .= '<div class="actions">' . cad_nozzle_generator_field($in) . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button><button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button></div>';
+    $h .= cad_autoname_fields(cad_autoname_payload(cad_to_names($s)), $in);
+    $h .= cad_visibility_select((string)(is_string($in['visibility'] ?? null) ? $in['visibility'] : CAD_DEFAULT_VISIBILITY));
+    $h .= '<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button></div>';
+    $h .= '<p class="small muted">Saving creates a project with the SolidCraft design, a Bambu Studio .3mf, the generator script and its parameters (including the outline and flattened photo), a thumbnail, and Rev A.</p></section>';
+    $h .= '</div>';
+
+    $rows = '';
+    foreach (cad_to_rows($s) as $row) $rows .= '<tr><th>' . cad_h($row[0]) . '</th><td>' . cad_h($row[1]) . '</td></tr>';
+    $h .= '<div class="bracket-side-col"><section class="panel"><h2>2. Outline</h2>'
+      . '<p class="small muted">Drag points to adjust. Double-click an edge to add a point. Right-click or Alt-click a point to delete it. The dashed line is the traced tool; the solid blue line is the pocket after the clearance offset and finger scoops.</p>'
+      . '<div class="to-tools"><label class="small">Detail <input type="range" id="to-detail" min="0" max="100" step="1" value="' . (int)$s['detail'] . '"></label>'
+      . '<button type="button" class="btn secondary" id="to-undo">Undo</button>'
+      . '<button type="button" class="btn secondary" id="to-reset">Reset to auto trace</button>'
+      . '<button type="button" class="btn secondary" id="to-scoop-add">Add finger scoop</button>'
+      . '<button type="button" class="btn secondary" id="to-scoop-auto">Auto scoop at widest point</button>'
+      . '<button type="button" class="btn secondary" id="to-scoop-clear">Remove scoops</button></div>'
+      . '<div class="to-canvas-wrap" id="to-edit-wrap"><canvas id="to-edit" width="800" height="1000"></canvas></div>'
+      . '<p class="to-status small" id="to-edit-status" style="clear:both">Flatten a photo to trace the tool, or reopen a saved project.</p>'
+      . '<p class="small muted to-legend"><span><i style="border-color:#111827;border-top-style:dashed"></i>Traced outline</span><span><i style="border-color:#1d4ed8"></i>Pocket with clearance</span><span><i style="border-color:#dc2626"></i>Finger scoop</span></p>'
+      . '</section>'
+      . '<section class="panel"><h2>Bin top view</h2><div id="to-svg">' . cad_to_svg($s) . '</div><div id="to-live-notes"></div>'
+      . '<div id="to-render"><p class="small muted" id="to-render-hint">Click Preview to render an isometric picture of the bin.</p>'
+      . '<img id="to-render-img" alt="Isometric preview of the tool outline bin" hidden style="max-width:100%;height:auto;border:1px solid #ddd;background:#fff">'
+      . '<p id="to-render-stale" class="flash warn" hidden>Stale: the options changed after this preview. Click Preview again.</p></div></section>'
+      . '<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="to-spec"><tbody>' . $rows . '</tbody></table></section></div></div></form></div>';
+    $h .= '<script src="' . cad_h(cad_url('/js/tool-outline.js')) . '"></script>';
+    $h .= cad_job_progress_js();
+    cad_layout('Tool Outline Generator', $h, $user, '/tool-outline');
+}
+
+// Standalone regeneration of a saved project.
+if (PHP_SAPI === 'cli' && isset($_SERVER['SCRIPT_FILENAME']) && realpath($_SERVER['SCRIPT_FILENAME']) === __FILE__) {
+    if (($argc ?? 0) < 3) {
+        fwrite(STDERR, "Usage: php generate_tool_outline.php generator-params.json output.json\n");
+        exit(1);
+    }
+    $input = json_decode((string)file_get_contents($argv[1]), true);
+    if (!is_array($input)) { fwrite(STDERR, "Could not read parameters.\n"); exit(1); }
+    $result = cad_to_resolve($input);
+    if (!$result['ok']) { fwrite(STDERR, implode("\n", $result['errors']) . "\n"); exit(1); }
+    if (file_put_contents($argv[2], cad_to_json($result['spec'])) === false) { fwrite(STDERR, "Could not write output.\n"); exit(1); }
+    echo cad_to_description($result['spec']), "\n";
+}

@@ -91,6 +91,7 @@ function cad_delete_project_jobs(string $slug): array {
                 $resolve = [
                     'gridfinity-base' => 'cad_gbase_resolve',
                     'tool-holder' => 'cad_th_resolve',
+                    'tool-outline' => 'cad_to_resolve',
                     'bin' => 'cad_bin_resolve',
                     'bit-holder' => 'cad_bit_resolve',
                     'brackets' => 'cad_bracket_resolve',
@@ -101,6 +102,7 @@ function cad_delete_project_jobs(string $slug): array {
                         $autoFn = [
                             'gridfinity-base' => 'cad_gbase_autoname',
                             'tool-holder' => 'cad_th_names',
+                            'tool-outline' => 'cad_to_names',
                             'bin' => 'cad_bin_autoname',
                             'bit-holder' => 'cad_bit_autoname',
                             'brackets' => 'cad_bracket_autoname',

@@ -886,7 +886,7 @@ function cad_fuzzy_skin_project_enabled(string $slug): bool {
         return false;
     }
     $name = (string)($doc['generator']['name'] ?? '');
-    if (!in_array($name, ['gridfinity-bin', 'gridfinity-base', 'bit-holder', 'tool-holder'], true)) {
+    if (!in_array($name, ['gridfinity-bin', 'gridfinity-base', 'bit-holder', 'tool-holder', 'tool-outline'], true)) {
         return false;
     }
     $params = $doc['generator']['parameters'] ?? null;

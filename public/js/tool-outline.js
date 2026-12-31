@@ -1,0 +1,865 @@
+(function () {
+  'use strict';
+  var form = document.getElementById('tool-outline-form');
+  if (!form) return;
+  var PAPERS = { letter: [215.9, 279.4], a4: [210, 297], tabloid: [279.4, 431.8] };
+  var PPM = 4; // rectified pixels per mm
+
+  var $ = function (id) { return document.getElementById(id); };
+  var photoCanvas = $('to-photo'), editCanvas = $('to-edit');
+  var photoStatus = $('to-photo-status'), editStatus = $('to-edit-status');
+  var outlineField = $('to-outline'), scoopsField = $('to-scoops'), cornersField = $('to-corners'), imageField = $('to-image');
+  var detailEl = $('to-detail'), detailField = $('to-detail-field');
+
+  var photo = null;          // HTMLImageElement or canvas of the uploaded photo
+  var photoScale = 1;        // photoCanvas pixels per photo pixel
+  var corners = null;        // 4 points in photo pixels: TL, TR, BR, BL (of the displayed orientation)
+  var rect = null;           // {canvas, w, h, pw, ph} rectified image
+  var rawContour = null;     // traced contour in rectified px, dense
+  var outline = [];          // editable points, rectified px
+  var autoOutline = [];      // last automatic trace
+  var scoops = [];           // {x, y, r} rectified px, r in px
+  var undoStack = [];
+  var pocketPx = null;       // preview pocket polygon in rectified px
+  var restoredOutlineMm = null;
+
+  function paperSize() {
+    var p = PAPERS[$('to-paper').value] || PAPERS.letter;
+    return [p[0], p[1]];
+  }
+
+  // ------------------------------------------------------------ image helpers
+  function grayOf(data) {
+    var g = new Uint8Array(data.length / 4);
+    for (var i = 0, j = 0; i < data.length; i += 4, j++) {
+      g[j] = (data[i] * 299 + data[i + 1] * 587 + data[i + 2] * 114) / 1000;
+    }
+    return g;
+  }
+  function otsu(gray, mask) {
+    var hist = new Float64Array(256), total = 0;
+    for (var i = 0; i < gray.length; i++) {
+      if (mask && !mask[i]) continue;
+      hist[gray[i]]++; total++;
+    }
+    if (!total) return 128;
+    var sum = 0;
+    for (var t = 0; t < 256; t++) sum += t * hist[t];
+    var sumB = 0, wB = 0, best = 0, thr = 128;
+    for (t = 0; t < 256; t++) {
+      wB += hist[t];
+      if (!wB) continue;
+      var wF = total - wB;
+      if (!wF) break;
+      sumB += t * hist[t];
+      var mB = sumB / wB, mF = (sum - sumB) / wF;
+      var between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > best) { best = between; thr = t; }
+    }
+    return thr;
+  }
+  function morph(mask, w, h, r, dilate) {
+    // separable square structuring element
+    var tmp = new Uint8Array(w * h), out = new Uint8Array(w * h);
+    var x, y, k, v;
+    for (y = 0; y < h; y++) {
+      for (x = 0; x < w; x++) {
+        v = dilate ? 0 : 1;
+        for (k = -r; k <= r; k++) {
+          var xx = x + k;
+          var m = (xx < 0 || xx >= w) ? 0 : mask[y * w + xx];
+          if (dilate) { if (m) { v = 1; break; } } else { if (!m) { v = 0; break; } }
+        }
+        tmp[y * w + x] = v;
+      }
+    }
+    for (y = 0; y < h; y++) {
+      for (x = 0; x < w; x++) {
+        v = dilate ? 0 : 1;
+        for (k = -r; k <= r; k++) {
+          var yy = y + k;
+          var m2 = (yy < 0 || yy >= h) ? 0 : tmp[yy * w + x];
+          if (dilate) { if (m2) { v = 1; break; } } else { if (!m2) { v = 0; break; } }
+        }
+        out[y * w + x] = v;
+      }
+    }
+    return out;
+  }
+
+  // Largest connected component of mask (4-connected). Returns labels info.
+  function largestComponent(mask, w, h) {
+    var labels = new Int32Array(w * h);
+    var best = null, cur = 0;
+    var stack = new Int32Array(w * h);
+    for (var i = 0; i < w * h; i++) {
+      if (!mask[i] || labels[i]) continue;
+      cur++;
+      var sp = 0, count = 0, touchesBorder = false;
+      stack[sp++] = i; labels[i] = cur;
+      var minX = w, minY = h, maxX = 0, maxY = 0;
+      while (sp) {
+        var p = stack[--sp];
+        count++;
+        var px = p % w, py = (p - px) / w;
+        if (px < minX) minX = px; if (px > maxX) maxX = px;
+        if (py < minY) minY = py; if (py > maxY) maxY = py;
+        if (px === 0 || py === 0 || px === w - 1 || py === h - 1) touchesBorder = true;
+        if (px > 0 && mask[p - 1] && !labels[p - 1]) { labels[p - 1] = cur; stack[sp++] = p - 1; }
+        if (px < w - 1 && mask[p + 1] && !labels[p + 1]) { labels[p + 1] = cur; stack[sp++] = p + 1; }
+        if (py > 0 && mask[p - w] && !labels[p - w]) { labels[p - w] = cur; stack[sp++] = p - w; }
+        if (py < h - 1 && mask[p + w] && !labels[p + w]) { labels[p + w] = cur; stack[sp++] = p + w; }
+      }
+      if (!best || count > best.count) best = { label: cur, count: count, touchesBorder: touchesBorder, box: [minX, minY, maxX, maxY] };
+    }
+    return { labels: labels, best: best };
+  }
+
+  function detectPaper() {
+    if (!photo) return null;
+    var maxSide = 700;
+    var s = Math.min(1, maxSide / Math.max(photo.width, photo.height));
+    var w = Math.max(8, Math.round(photo.width * s)), h = Math.max(8, Math.round(photo.height * s));
+    var c = document.createElement('canvas'); c.width = w; c.height = h;
+    var ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(photo, 0, 0, w, h);
+    var gray = grayOf(ctx.getImageData(0, 0, w, h).data);
+    var thr = otsu(gray);
+    var bright = new Uint8Array(w * h);
+    for (var i = 0; i < w * h; i++) bright[i] = gray[i] > thr ? 1 : 0;
+    // close small gaps, then open to drop thin bright clutter
+    bright = morph(bright, w, h, 2, true);
+    bright = morph(bright, w, h, 2, false);
+    var comp = largestComponent(bright, w, h);
+    if (!comp.best) return null;
+    var lab = comp.best.label;
+    var tl = null, tr = null, br = null, bl = null;
+    var a1 = Infinity, a2 = -Infinity, a3 = -Infinity, a4 = Infinity;
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        if (comp.labels[y * w + x] !== lab) continue;
+        var sm = x + y, df = x - y;
+        if (sm < a1) { a1 = sm; tl = [x, y]; }
+        if (sm > a2) { a2 = sm; br = [x, y]; }
+        if (df > a3) { a3 = df; tr = [x, y]; }
+        if (df < a4) { a4 = df; bl = [x, y]; }
+      }
+    }
+    if (!tl || !tr || !br || !bl) return null;
+    var pts = [tl, tr, br, bl].map(function (p) { return [(p[0] + 0.5) / s, (p[1] + 0.5) / s]; });
+    var frac = comp.best.count / (w * h);
+    return { corners: pts, fraction: frac, touchesBorder: comp.best.touchesBorder };
+  }
+
+  // ------------------------------------------------------------ homography
+  // Solve H mapping destination (rectified) -> source (photo).
+  function homography(dst, src) {
+    var A = [], b = [];
+    for (var i = 0; i < 4; i++) {
+      var x = dst[i][0], y = dst[i][1], u = src[i][0], v = src[i][1];
+      A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+      A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+    }
+    var n = 8;
+    for (var col = 0; col < n; col++) {
+      var piv = col;
+      for (var r = col + 1; r < n; r++) if (Math.abs(A[r][col]) > Math.abs(A[piv][col])) piv = r;
+      if (Math.abs(A[piv][col]) < 1e-12) return null;
+      var t = A[col]; A[col] = A[piv]; A[piv] = t;
+      var tb = b[col]; b[col] = b[piv]; b[piv] = tb;
+      for (r = 0; r < n; r++) {
+        if (r === col) continue;
+        var f = A[r][col] / A[col][col];
+        for (var k = col; k < n; k++) A[r][k] -= f * A[col][k];
+        b[r] -= f * b[col];
+      }
+    }
+    var hv = [];
+    for (i = 0; i < n; i++) hv.push(b[i] / A[i][i]);
+    hv.push(1);
+    return hv;
+  }
+
+  function dist(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
+
+  function flatten() {
+    if (!photo || !corners) return false;
+    var ps = paperSize();
+    // Orientation: compare average horizontal edge length with vertical edge length in the photo.
+    var horiz = (dist(corners[0], corners[1]) + dist(corners[3], corners[2])) / 2;
+    var vert = (dist(corners[0], corners[3]) + dist(corners[1], corners[2])) / 2;
+    var pw = ps[0], ph = ps[1];
+    if (horiz > vert) { pw = ps[1]; ph = ps[0]; }
+    var w = Math.round(pw * PPM), h = Math.round(ph * PPM);
+    var dst = [[0, 0], [w, 0], [w, h], [0, h]];
+    var H = homography(dst, corners);
+    if (!H) { photoStatus.textContent = 'The paper corners are degenerate. Drag them apart.'; return false; }
+    var src = document.createElement('canvas');
+    src.width = photo.width; src.height = photo.height;
+    var sctx = src.getContext('2d', { willReadFrequently: true });
+    sctx.drawImage(photo, 0, 0);
+    var sd = sctx.getImageData(0, 0, src.width, src.height).data;
+    var sw = src.width, sh = src.height;
+    var out = document.createElement('canvas');
+    out.width = w; out.height = h;
+    var octx = out.getContext('2d');
+    var img = octx.createImageData(w, h);
+    var od = img.data;
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        var X = x + 0.5, Y = y + 0.5;
+        var den = H[6] * X + H[7] * Y + 1;
+        var u = (H[0] * X + H[1] * Y + H[2]) / den - 0.5;
+        var v = (H[3] * X + H[4] * Y + H[5]) / den - 0.5;
+        var o = (y * w + x) * 4;
+        if (u < 0 || v < 0 || u > sw - 1 || v > sh - 1) { od[o] = od[o + 1] = od[o + 2] = 255; od[o + 3] = 255; continue; }
+        var x0 = Math.floor(u), y0 = Math.floor(v), fx = u - x0, fy = v - y0;
+        var x1 = Math.min(sw - 1, x0 + 1), y1 = Math.min(sh - 1, y0 + 1);
+        for (var ch = 0; ch < 3; ch++) {
+          var p00 = sd[(y0 * sw + x0) * 4 + ch], p10 = sd[(y0 * sw + x1) * 4 + ch];
+          var p01 = sd[(y1 * sw + x0) * 4 + ch], p11 = sd[(y1 * sw + x1) * 4 + ch];
+          od[o + ch] = (p00 * (1 - fx) + p10 * fx) * (1 - fy) + (p01 * (1 - fx) + p11 * fx) * fy;
+        }
+        od[o + 3] = 255;
+      }
+    }
+    octx.putImageData(img, 0, 0);
+    rect = { canvas: out, w: w, h: h, pw: pw, ph: ph, data: od };
+    return true;
+  }
+
+  // ------------------------------------------------------------ tracing
+  function traceOuter(mask, w, h) {
+    // find first mask pixel
+    var start = -1;
+    for (var i = 0; i < w * h; i++) if (mask[i]) { start = i; break; }
+    if (start < 0) return null;
+    var sx = start % w, sy = (start - sx) / w;
+    function at(x, y) { return x >= 0 && y >= 0 && x < w && y < h && mask[y * w + x] === 1; }
+    // crack following, filled region on the right side of travel direction (y down)
+    // direction 0: +x (right). left pixel is above, right pixel is below.
+    function sides(cx, cy, d) {
+      if (d === 0) return [[cx, cy - 1], [cx, cy]];
+      if (d === 1) return [[cx, cy], [cx - 1, cy]];
+      if (d === 2) return [[cx - 1, cy], [cx - 1, cy - 1]];
+      return [[cx - 1, cy - 1], [cx, cy - 1]];
+    }
+    var dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+    var cx = sx, cy = sy, dir = 0;
+    var out = [], guard = 0;
+    do {
+      out.push([cx, cy]);
+      cx += dirs[dir][0]; cy += dirs[dir][1];
+      var order = [(dir + 3) % 4, dir, (dir + 1) % 4, (dir + 2) % 4]; // right turn first in y-down? choose below
+      var next = -1;
+      for (var k = 0; k < 4; k++) {
+        var sd = sides(cx, cy, order[k]);
+        if (at(sd[1][0], sd[1][1]) && !at(sd[0][0], sd[0][1])) { next = order[k]; break; }
+      }
+      if (next < 0) return null;
+      dir = next;
+      guard++;
+    } while (!(cx === sx && cy === sy) && guard < 4 * w * h);
+    return out.length >= 4 ? out : null;
+  }
+
+  function segment() {
+    if (!rect) return null;
+    var w = rect.w, h = rect.h;
+    var gray = grayOf(rect.data);
+    var m = Math.round(3 * PPM); // ignore 3 mm near the paper edge
+    var inner = new Uint8Array(w * h);
+    for (var y = m; y < h - m; y++) for (var x = m; x < w - m; x++) inner[y * w + x] = 1;
+    var thr = otsu(gray, inner);
+    // Paper brightness: median of bright pixels. Shadows are darker than paper but lighter than the tool.
+    var vals = [];
+    for (var i = 0; i < w * h; i += 7) if (inner[i] && gray[i] > thr) vals.push(gray[i]);
+    vals.sort(function (a, b) { return a - b; });
+    var paperLevel = vals.length ? vals[Math.floor(vals.length / 2)] : 230;
+    var dark = [];
+    for (i = 0; i < w * h; i += 5) if (inner[i] && gray[i] <= thr) dark.push(gray[i]);
+    dark.sort(function (a, b) { return a - b; });
+    var toolLevel = dark.length ? dark[Math.floor(dark.length / 2)] : 40;
+    // Bias the threshold toward the paper so soft shadows drop out, but keep it below paper.
+    var t2 = Math.min(thr + 0.15 * (paperLevel - thr), paperLevel - 0.35 * (paperLevel - toolLevel));
+    t2 = Math.max(t2, thr - 10);
+    var mask = new Uint8Array(w * h);
+    for (i = 0; i < w * h; i++) mask[i] = (inner[i] && gray[i] <= t2) ? 1 : 0;
+    // open removes thin shadows / specks, close fills highlights inside the tool
+    var r = Math.max(1, Math.round(0.6 * PPM));
+    mask = morph(mask, w, h, r, false);
+    mask = morph(mask, w, h, r, true);
+    mask = morph(mask, w, h, r + 1, true);
+    mask = morph(mask, w, h, r + 1, false);
+    var comp = largestComponent(mask, w, h);
+    if (!comp.best || comp.best.count < 20 * PPM * PPM / 4) return { error: 'No tool shape found on the paper. Check the corners, or use a photo with better contrast.' };
+    var blob = new Uint8Array(w * h);
+    for (i = 0; i < w * h; i++) blob[i] = comp.labels[i] === comp.best.label ? 1 : 0;
+    var contour = traceOuter(blob, w, h);
+    if (!contour) return { error: 'The tool outline could not be traced.' };
+    return { contour: contour, threshold: t2, paper: paperLevel };
+  }
+
+  function dp(pts, eps) {
+    var n = pts.length;
+    if (n < 3) return pts.slice();
+    var keep = new Uint8Array(n); keep[0] = 1; keep[n - 1] = 1;
+    var stack = [[0, n - 1]];
+    while (stack.length) {
+      var ab = stack.pop(), a = ab[0], b = ab[1];
+      var x1 = pts[a][0], y1 = pts[a][1], x2 = pts[b][0], y2 = pts[b][1];
+      var dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+      var maxD = 0, idx = -1;
+      for (var i = a + 1; i < b; i++) {
+        var x = pts[i][0], y = pts[i][1];
+        var d = len < 1e-12 ? Math.hypot(x - x1, y - y1) : Math.abs(dy * x - dx * y + x2 * y1 - y2 * x1) / len;
+        if (d > maxD) { maxD = d; idx = i; }
+      }
+      if (idx >= 0 && maxD > eps) { keep[idx] = 1; stack.push([a, idx]); stack.push([idx, b]); }
+    }
+    var out = [];
+    for (i = 0; i < n; i++) if (keep[i]) out.push(pts[i]);
+    return out;
+  }
+  function simplifyClosed(pts, eps) {
+    var n = pts.length;
+    if (n < 4) return pts.slice();
+    var far = 0, fd = -1;
+    for (var i = 1; i < n; i++) {
+      var d = Math.hypot(pts[i][0] - pts[0][0], pts[i][1] - pts[0][1]);
+      if (d > fd) { fd = d; far = i; }
+    }
+    var a = dp(pts.slice(0, far + 1), eps);
+    var b = dp(pts.slice(far).concat([pts[0]]), eps);
+    return a.slice(0, -1).concat(b.slice(0, -1));
+  }
+  function detailEpsilon() {
+    var d = parseInt(detailEl.value, 10) || 0; // 0..100
+    // high detail -> small epsilon. 100 -> 0.15 mm, 0 -> 4 mm
+    var mm = 4.0 * Math.pow(0.15 / 4.0, d / 100);
+    return mm * PPM;
+  }
+  function autoTrace() {
+    if (!rawContour) return;
+    var eps = detailEpsilon();
+    var pts = simplifyClosed(rawContour, eps);
+    // keep within 3..200 points by nudging epsilon
+    var tries = 0;
+    while (pts.length > 80 && tries++ < 16) { eps *= 1.25; pts = simplifyClosed(rawContour, eps); }
+    tries = 0;
+    while (pts.length < 8 && eps > 0.2 && tries++ < 12) { eps *= 0.75; pts = simplifyClosed(rawContour, eps); }
+    autoOutline = pts.map(function (p) { return [p[0], p[1]]; });
+    outline = autoOutline.map(function (p) { return [p[0], p[1]]; });
+  }
+
+  // ------------------------------------------------------------ pocket preview (raster dilation)
+  function pocketPreview() {
+    pocketPx = null;
+    if (!rect || outline.length < 3) return;
+    var clear = parseFloat($('to-clearance').value) || 0;
+    var res = 0.25; // mm
+    var step = res * PPM; // px
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    outline.forEach(function (p) { minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); });
+    scoops.forEach(function (c) { minX = Math.min(minX, c.x - c.r); maxX = Math.max(maxX, c.x + c.r); minY = Math.min(minY, c.y - c.r); maxY = Math.max(maxY, c.y + c.r); });
+    var pad = (clear + 3) * PPM;
+    var ox = minX - pad, oy = minY - pad;
+    var w = Math.ceil((maxX - minX + 2 * pad) / step) + 1, h = Math.ceil((maxY - minY + 2 * pad) / step) + 1;
+    var mask = new Uint8Array(w * h);
+    var n = outline.length;
+    for (var py = 0; py < h; py++) {
+      var yc = oy + (py + 0.5) * step;
+      var xs = [];
+      for (var i = 0, j = n - 1; i < n; j = i++) {
+        var yi = outline[i][1], yj = outline[j][1];
+        if ((yi > yc) !== (yj > yc)) xs.push(outline[i][0] + (yc - yi) * (outline[j][0] - outline[i][0]) / (yj - yi));
+      }
+      xs.sort(function (a, b) { return a - b; });
+      for (var k = 0; k + 1 < xs.length; k += 2) {
+        var a = Math.max(0, Math.ceil((xs[k] - ox) / step - 0.5)), b = Math.min(w - 1, Math.floor((xs[k + 1] - ox) / step - 0.5));
+        for (var x = a; x <= b; x++) mask[py * w + x] = 1;
+      }
+    }
+    if (clear > 0.001) {
+      var INF = 1e9;
+      var d = new Float64Array(w * h);
+      for (i = 0; i < w * h; i++) d[i] = mask[i] ? 0 : INF;
+      var A = 5, B = 7, C = 11;
+      for (var y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        i = y * w + x; var v = d[i]; if (!v) continue;
+        if (x > 0) v = Math.min(v, d[i - 1] + A);
+        if (y > 0) {
+          v = Math.min(v, d[i - w] + A);
+          if (x > 0) v = Math.min(v, d[i - w - 1] + B);
+          if (x < w - 1) v = Math.min(v, d[i - w + 1] + B);
+          if (y > 1) {
+            if (x > 1) v = Math.min(v, d[i - 2 * w - 1] + C);
+            if (x < w - 2) v = Math.min(v, d[i - 2 * w + 1] + C);
+          }
+        }
+        d[i] = v;
+      }
+      for (y = h - 1; y >= 0; y--) for (x = w - 1; x >= 0; x--) {
+        i = y * w + x; v = d[i]; if (!v) continue;
+        if (x < w - 1) v = Math.min(v, d[i + 1] + A);
+        if (y < h - 1) {
+          v = Math.min(v, d[i + w] + A);
+          if (x < w - 1) v = Math.min(v, d[i + w + 1] + B);
+          if (x > 0) v = Math.min(v, d[i + w - 1] + B);
+        }
+        if (y < h - 2) {
+          if (x < w - 1) v = Math.min(v, d[i + 2 * w + 1] + C);
+          if (x > 0) v = Math.min(v, d[i + 2 * w - 1] + C);
+        }
+        d[i] = v;
+      }
+      var lim = clear / res * 5 + 0.6;
+      for (i = 0; i < w * h; i++) if (d[i] <= lim) mask[i] = 1;
+    }
+    scoops.forEach(function (c) {
+      var cx = (c.x - ox) / step, cy = (c.y - oy) / step, rr = c.r / step;
+      for (var yy = Math.max(0, Math.floor(cy - rr)); yy <= Math.min(h - 1, Math.ceil(cy + rr)); yy++) {
+        var dy = yy + 0.5 - cy, dx2 = rr * rr - dy * dy;
+        if (dx2 <= 0) continue;
+        var dx = Math.sqrt(dx2);
+        var a = Math.max(0, Math.ceil(cx - dx - 0.5)), b = Math.min(w - 1, Math.floor(cx + dx - 0.5));
+        for (var xx = a; xx <= b; xx++) mask[yy * w + xx] = 1;
+      }
+    });
+    var cont = traceOuter(mask, w, h);
+    if (!cont) return;
+    var pts = cont.map(function (p) { return [ox + p[0] * step, oy + p[1] * step]; });
+    pocketPx = simplifyClosed(pts, 0.25 * PPM);
+  }
+
+  // ------------------------------------------------------------ drawing
+  function drawPhoto() {
+    var ctx = photoCanvas.getContext('2d');
+    if (!photo) {
+      photoCanvas.width = 800; photoCanvas.height = 500;
+      ctx.fillStyle = '#f3f4f6'; ctx.fillRect(0, 0, 800, 500);
+      ctx.fillStyle = '#6b7280'; ctx.font = '22px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('Choose a photo of the tool on paper', 400, 250);
+      return;
+    }
+    var W = Math.min(1000, photo.width);
+    photoScale = W / photo.width;
+    photoCanvas.width = W; photoCanvas.height = Math.round(photo.height * photoScale);
+    ctx.drawImage(photo, 0, 0, photoCanvas.width, photoCanvas.height);
+    if (corners) {
+      ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      corners.forEach(function (p, i) { var x = p[0] * photoScale, y = p[1] * photoScale; if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+      ctx.closePath(); ctx.stroke();
+      var names = ['1', '2', '3', '4'];
+      corners.forEach(function (p, i) {
+        var x = p[0] * photoScale, y = p[1] * photoScale;
+        ctx.beginPath(); ctx.arc(x, y, 11, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(34,197,94,0.35)'; ctx.fill();
+        ctx.strokeStyle = '#15803d'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#052e16'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(names[i], x, y);
+      });
+    }
+  }
+
+  var editView = { scale: 1, ox: 0, oy: 0 };
+  function drawEdit() {
+    var ctx = editCanvas.getContext('2d');
+    if (!rect) {
+      editCanvas.width = 800; editCanvas.height = 600;
+      ctx.fillStyle = '#f3f4f6'; ctx.fillRect(0, 0, 800, 600);
+      ctx.fillStyle = '#6b7280'; ctx.font = '22px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('The flattened photo and outline appear here', 400, 300);
+      return;
+    }
+    editCanvas.width = rect.w; editCanvas.height = rect.h;
+    ctx.drawImage(rect.canvas, 0, 0);
+    // mm grid
+    ctx.lineWidth = 1;
+    for (var mm = 0; mm <= rect.pw + 0.01; mm += 10) {
+      ctx.strokeStyle = (mm % 50 === 0) ? 'rgba(37,99,235,0.45)' : 'rgba(37,99,235,0.2)';
+      ctx.beginPath(); ctx.moveTo(mm * PPM + 0.5, 0); ctx.lineTo(mm * PPM + 0.5, rect.h); ctx.stroke();
+      if (mm % 50 === 0 && mm > 0) { ctx.fillStyle = 'rgba(30,64,175,0.8)'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.fillText(mm + '', mm * PPM + 2, 12); }
+    }
+    for (mm = 0; mm <= rect.ph + 0.01; mm += 10) {
+      ctx.strokeStyle = (mm % 50 === 0) ? 'rgba(37,99,235,0.45)' : 'rgba(37,99,235,0.2)';
+      ctx.beginPath(); ctx.moveTo(0, mm * PPM + 0.5); ctx.lineTo(rect.w, mm * PPM + 0.5); ctx.stroke();
+      if (mm % 50 === 0 && mm > 0) { ctx.fillStyle = 'rgba(30,64,175,0.8)'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.fillText(mm + '', 2, mm * PPM - 2); }
+    }
+    ctx.fillStyle = 'rgba(30,64,175,0.8)'; ctx.font = '11px sans-serif'; ctx.fillText('grid 10 mm', 4, rect.h - 6);
+    function poly(pts, close) {
+      ctx.beginPath();
+      pts.forEach(function (p, i) { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+      if (close) ctx.closePath();
+    }
+    if (pocketPx) {
+      poly(pocketPx, true);
+      ctx.fillStyle = 'rgba(59,130,246,0.18)'; ctx.fill();
+      ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = 2; ctx.stroke();
+    }
+    scoops.forEach(function (c) {
+      ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
+      ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = 'rgba(220,38,38,0.12)'; ctx.fill();
+      ctx.beginPath(); ctx.arc(c.x, c.y, 4, 0, Math.PI * 2); ctx.fillStyle = '#dc2626'; ctx.fill();
+    });
+    if (outline.length) {
+      poly(outline, true);
+      ctx.setLineDash([6, 4]); ctx.strokeStyle = '#111827'; ctx.lineWidth = 1.5; ctx.stroke(); ctx.setLineDash([]);
+      outline.forEach(function (p) {
+        ctx.beginPath(); ctx.arc(p[0], p[1], 5, 0, Math.PI * 2);
+        ctx.fillStyle = '#f59e0b'; ctx.fill(); ctx.strokeStyle = '#78350f'; ctx.lineWidth = 1.5; ctx.stroke();
+      });
+    }
+  }
+
+  // ------------------------------------------------------------ state sync
+  function snapshot() {
+    undoStack.push(JSON.stringify({ outline: outline, scoops: scoops }));
+    if (undoStack.length > 60) undoStack.shift();
+  }
+  function syncFields() {
+    if (rect) {
+      outlineField.value = JSON.stringify(outline.map(function (p) { return [+(p[0] / PPM).toFixed(3), +(p[1] / PPM).toFixed(3)]; }));
+      scoopsField.value = JSON.stringify(scoops.map(function (c) { return { x: +(c.x / PPM).toFixed(3), y: +(c.y / PPM).toFixed(3), r: +(c.r / PPM).toFixed(3) }; }));
+    }
+    if (corners) cornersField.value = JSON.stringify(corners.map(function (p) { return [+p[0].toFixed(1), +p[1].toFixed(1)]; }));
+    detailField.value = detailEl.value;
+  }
+  var refreshTimer = null;
+  function changed(serverToo) {
+    pocketPreview();
+    drawEdit();
+    syncFields();
+    if (serverToo !== false) {
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(serverPreview, 250);
+    }
+    if (outline.length) {
+      var bb = bbox(outline);
+      editStatus.textContent = outline.length + ' outline points. Traced size ' + ((bb[2] - bb[0]) / PPM).toFixed(1) + ' × ' + ((bb[3] - bb[1]) / PPM).toFixed(1) + ' mm' + (scoops.length ? ', ' + scoops.length + ' finger scoop' + (scoops.length === 1 ? '' : 's') : '') + '.';
+    }
+  }
+  function bbox(pts) {
+    var b = [Infinity, Infinity, -Infinity, -Infinity];
+    pts.forEach(function (p) { b[0] = Math.min(b[0], p[0]); b[1] = Math.min(b[1], p[1]); b[2] = Math.max(b[2], p[0]); b[3] = Math.max(b[3], p[1]); });
+    return b;
+  }
+
+  function serverPreview() {
+    if (outline.length < 3) return;
+    var fd = new FormData(form);
+    fd.set('action', 'preview');
+    fetch(form.getAttribute('action') || window.location.pathname, { method: 'POST', body: fd, credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (o) {
+        if (o.svg) $('to-svg').innerHTML = o.svg;
+        if (o.rows) $('to-spec').innerHTML = o.rows;
+        var notes = '';
+        (o.errors || []).forEach(function (e) { notes += '<p class="flash err">' + esc(e) + '</p>'; });
+        (o.warnings || []).forEach(function (e) { notes += '<p class="flash warn">' + esc(e) + '</p>'; });
+        $('to-live-notes').innerHTML = notes;
+        form.dispatchEvent(new Event('change', { bubbles: false }));
+        autoname();
+      }).catch(function () {});
+  }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function autoname() {
+    var row = document.querySelector('.autoname-row');
+    if (!row) return;
+    var nameEl = form.querySelector('[name="project_slug"]'), msgEl = form.querySelector('[name="commit_message"]');
+    if (!nameEl || !msgEl) return;
+    var fd = new FormData(form); fd.set('action', 'autoname');
+    fetch(form.getAttribute('action') || window.location.pathname, { method: 'POST', body: fd, credentials: 'same-origin' })
+      .then(function (r) { return r.json(); }).then(function (o) {
+        if (!o.autoname) return;
+        if (nameEl.getAttribute('data-auto') === '1') nameEl.value = o.autoname.slug;
+        if (msgEl.getAttribute('data-auto') === '1') msgEl.value = o.autoname.message;
+      }).catch(function () {});
+  }
+
+  function storeImage() {
+    if (!rect) return;
+    var c = document.createElement('canvas');
+    var s = Math.min(1, 2.5 / PPM);
+    c.width = Math.round(rect.w * s); c.height = Math.round(rect.h * s);
+    c.getContext('2d').drawImage(rect.canvas, 0, 0, c.width, c.height);
+    imageField.value = c.toDataURL('image/jpeg', 0.72);
+  }
+
+  // ------------------------------------------------------------ events: photo
+  function canvasPoint(canvas, ev) {
+    var r = canvas.getBoundingClientRect();
+    return [(ev.clientX - r.left) * canvas.width / r.width, (ev.clientY - r.top) * canvas.height / r.height];
+  }
+  $('to-file').addEventListener('change', function (e) {
+    var f = e.target.files && e.target.files[0];
+    if (!f) return;
+    var url = URL.createObjectURL(f);
+    var img = new Image();
+    img.onload = function () {
+      photo = img;
+      var det = detectPaper();
+      corners = det ? det.corners : [[img.width * 0.1, img.height * 0.1], [img.width * 0.9, img.height * 0.1], [img.width * 0.9, img.height * 0.9], [img.width * 0.1, img.height * 0.9]];
+      drawPhoto();
+      photoStatus.textContent = det ? 'Paper corners detected (' + Math.round(det.fraction * 100) + '% of the photo). Drag any corner that is off, then click Flatten and trace.' : 'Could not detect the paper. Drag the four handles onto the paper corners.';
+      URL.revokeObjectURL(url);
+    };
+    img.onerror = function () { photoStatus.textContent = 'That file could not be opened as an image. If it is an iPhone HEIC photo, export it as JPEG.'; };
+    img.src = url;
+  });
+  $('to-redetect').addEventListener('click', function () {
+    if (!photo) { photoStatus.textContent = 'Choose a photo first.'; return; }
+    var det = detectPaper();
+    if (det) { corners = det.corners; photoStatus.textContent = 'Paper corners detected again.'; }
+    else photoStatus.textContent = 'Could not detect the paper. Drag the handles onto the corners.';
+    drawPhoto();
+  });
+  var dragCorner = -1;
+  photoCanvas.addEventListener('pointerdown', function (ev) {
+    if (!corners) return;
+    var p = canvasPoint(photoCanvas, ev);
+    var best = -1, bd = 28;
+    corners.forEach(function (c, i) { var d = Math.hypot(c[0] * photoScale - p[0], c[1] * photoScale - p[1]); if (d < bd) { bd = d; best = i; } });
+    if (best >= 0) { dragCorner = best; photoCanvas.setPointerCapture(ev.pointerId); ev.preventDefault(); }
+  });
+  photoCanvas.addEventListener('pointermove', function (ev) {
+    if (dragCorner < 0) return;
+    var p = canvasPoint(photoCanvas, ev);
+    corners[dragCorner] = [Math.max(0, Math.min(photo.width, p[0] / photoScale)), Math.max(0, Math.min(photo.height, p[1] / photoScale))];
+    drawPhoto();
+  });
+  photoCanvas.addEventListener('pointerup', function () { if (dragCorner >= 0) { dragCorner = -1; syncFields(); } });
+
+  function runTrace(keepScoops) {
+    if (!photo) { photoStatus.textContent = 'Choose a photo first.'; return; }
+    photoStatus.textContent = 'Flattening…';
+    setTimeout(function () {
+      if (!flatten()) return;
+      var seg = segment();
+      if (!seg || seg.error) { photoStatus.textContent = (seg && seg.error) || 'Tracing failed.'; rect = rect; drawEdit(); return; }
+      rawContour = seg.contour;
+      undoStack = [];
+      if (!keepScoops) scoops = [];
+      autoTrace();
+      storeImage();
+      photoStatus.textContent = 'Flattened to ' + rect.pw.toFixed(1) + ' × ' + rect.ph.toFixed(1) + ' mm at ' + PPM + ' px/mm and traced the tool.';
+      changed();
+    }, 20);
+  }
+  $('to-flatten').addEventListener('click', function () { runTrace(false); });
+  $('to-paper').addEventListener('change', function () { if (photo) runTrace(true); });
+
+  detailEl.addEventListener('change', function () {
+    if (!rawContour) return;
+    snapshot();
+    autoTrace();
+    changed();
+  });
+  $('to-reset').addEventListener('click', function () {
+    if (!autoOutline.length) return;
+    snapshot();
+    outline = autoOutline.map(function (p) { return [p[0], p[1]]; });
+    changed();
+  });
+  $('to-undo').addEventListener('click', function () {
+    if (!undoStack.length) return;
+    var s = JSON.parse(undoStack.pop());
+    outline = s.outline; scoops = s.scoops;
+    changed();
+  });
+
+  // scoops
+  function scoopRadiusPx() { return 8 * PPM; }
+  $('to-scoop-add').addEventListener('click', function () {
+    if (!rect || outline.length < 3) return;
+    snapshot();
+    var b = bbox(outline);
+    scoops.push({ x: (b[0] + b[2]) / 2, y: b[3], r: scoopRadiusPx() });
+    changed();
+  });
+  $('to-scoop-auto').addEventListener('click', function () {
+    if (!rect || outline.length < 3) return;
+    snapshot();
+    // widest point: scan horizontal and vertical chords, pick the longest chord, put scoops on both ends? one at the widest side.
+    var b = bbox(outline);
+    var best = null;
+    function chords(horizontal) {
+      var lo = horizontal ? b[1] : b[0], hi = horizontal ? b[3] : b[2];
+      for (var t = lo; t <= hi; t += PPM) {
+        var xs = [];
+        var n = outline.length;
+        for (var i = 0, j = n - 1; i < n; j = i++) {
+          var a = outline[i], c = outline[j];
+          var ai = horizontal ? a[1] : a[0], ci = horizontal ? c[1] : c[0];
+          if ((ai > t) !== (ci > t)) {
+            var f = (t - ai) / (ci - ai);
+            xs.push(horizontal ? a[0] + f * (c[0] - a[0]) : a[1] + f * (c[1] - a[1]));
+          }
+        }
+        xs.sort(function (p, q) { return p - q; });
+        for (var k = 0; k + 1 < xs.length; k += 2) {
+          var wdt = xs[k + 1] - xs[k];
+          if (!best || wdt > best.w) best = { w: wdt, horizontal: horizontal, t: t, a: xs[k], b: xs[k + 1] };
+        }
+      }
+    }
+    chords(true); chords(false);
+    if (best) {
+      var r = Math.max(6 * PPM, Math.min(10 * PPM, best.w * 0.6));
+      if (best.horizontal) scoops.push({ x: best.b, y: best.t, r: r });
+      else scoops.push({ x: best.t, y: best.b, r: r });
+    }
+    changed();
+  });
+  $('to-scoop-clear').addEventListener('click', function () {
+    if (!scoops.length) return;
+    snapshot(); scoops = []; changed();
+  });
+
+  // editor pointer
+  var drag = null;
+  function hitPoint(p) {
+    var best = -1, bd = 12;
+    outline.forEach(function (q, i) { var d = Math.hypot(q[0] - p[0], q[1] - p[1]); if (d < bd) { bd = d; best = i; } });
+    return best;
+  }
+  function hitScoop(p) {
+    for (var i = scoops.length - 1; i >= 0; i--) {
+      var c = scoops[i];
+      if (Math.hypot(c.x - p[0], c.y - p[1]) < 12 || Math.abs(Math.hypot(c.x - p[0], c.y - p[1]) - c.r) < 6) return i;
+    }
+    return -1;
+  }
+  function nearestEdge(p) {
+    var best = -1, bd = 10, bp = null;
+    var n = outline.length;
+    for (var i = 0; i < n; i++) {
+      var a = outline[i], b = outline[(i + 1) % n];
+      var dx = b[0] - a[0], dy = b[1] - a[1];
+      var L = dx * dx + dy * dy;
+      var t = L ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L)) : 0;
+      var q = [a[0] + t * dx, a[1] + t * dy];
+      var d = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      if (d < bd) { bd = d; best = i; bp = q; }
+    }
+    return best < 0 ? null : { index: best, point: bp };
+  }
+  editCanvas.addEventListener('contextmenu', function (ev) {
+    ev.preventDefault();
+    if (!rect) return;
+    var p = canvasPoint(editCanvas, ev);
+    var i = hitPoint(p);
+    if (i >= 0 && outline.length > 3) { snapshot(); outline.splice(i, 1); changed(); return; }
+    var s = hitScoop(p);
+    if (s >= 0) { snapshot(); scoops.splice(s, 1); changed(); }
+  });
+  editCanvas.addEventListener('pointerdown', function (ev) {
+    if (!rect || ev.button === 2) return;
+    var p = canvasPoint(editCanvas, ev);
+    var i = hitPoint(p);
+    if (i >= 0 && ev.altKey) {
+      if (outline.length > 3) { snapshot(); outline.splice(i, 1); changed(); }
+      ev.preventDefault();
+      return;
+    }
+    if (i >= 0) { snapshot(); drag = { type: 'pt', i: i }; editCanvas.setPointerCapture(ev.pointerId); ev.preventDefault(); return; }
+    var s = hitScoop(p);
+    if (s >= 0) {
+      snapshot();
+      var c = scoops[s];
+      var d = Math.hypot(c.x - p[0], c.y - p[1]);
+      drag = { type: Math.abs(d - c.r) < 6 && d > 12 ? 'scoop-r' : 'scoop', i: s };
+      editCanvas.setPointerCapture(ev.pointerId); ev.preventDefault();
+    }
+  });
+  editCanvas.addEventListener('pointermove', function (ev) {
+    if (!drag) return;
+    var p = canvasPoint(editCanvas, ev);
+    if (drag.type === 'pt') outline[drag.i] = p;
+    else if (drag.type === 'scoop') { scoops[drag.i].x = p[0]; scoops[drag.i].y = p[1]; }
+    else if (drag.type === 'scoop-r') { var c = scoops[drag.i]; c.r = Math.max(2 * PPM, Math.min(30 * PPM, Math.hypot(c.x - p[0], c.y - p[1]))); }
+    pocketPreview(); drawEdit();
+  });
+  editCanvas.addEventListener('pointerup', function () { if (drag) { drag = null; changed(); } });
+  editCanvas.addEventListener('dblclick', function (ev) {
+    if (!rect || outline.length < 2) return;
+    var p = canvasPoint(editCanvas, ev);
+    if (hitPoint(p) >= 0) return;
+    var e = nearestEdge(p);
+    if (!e) return;
+    snapshot();
+    outline.splice(e.index + 1, 0, e.point);
+    changed();
+    ev.preventDefault();
+  });
+
+  ['to-clearance'].forEach(function (id) { $(id).addEventListener('input', function () { pocketPreview(); drawEdit(); }); });
+  form.addEventListener('change', function (ev) {
+    if (ev.target && ev.target.id === 'to-detail') return;
+  });
+  form.addEventListener('submit', function () { syncFields(); });
+
+  // ------------------------------------------------------------ restore
+  function blankRect(pw, ph, img) {
+    var c = document.createElement('canvas');
+    c.width = Math.round(pw * PPM); c.height = Math.round(ph * PPM);
+    var ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    if (img) ctx.drawImage(img, 0, 0, c.width, c.height);
+    rect = { canvas: c, w: c.width, h: c.height, pw: pw, ph: ph, data: ctx.getImageData(0, 0, c.width, c.height).data };
+  }
+  function restore() {
+    var pts = null;
+    try { pts = JSON.parse(outlineField.value || 'null'); } catch (e) { pts = null; }
+    if (!Array.isArray(pts) || pts.length < 3) { drawPhoto(); drawEdit(); return; }
+    var sc = [];
+    try { sc = JSON.parse(scoopsField.value || '[]'); } catch (e) { sc = []; }
+    var ps = paperSize();
+    var maxX = 0, maxY = 0;
+    pts.forEach(function (p) { maxX = Math.max(maxX, p[0]); maxY = Math.max(maxY, p[1]); });
+    var landscape = maxX > ps[0] || (imageField.value && false);
+    var pw = ps[0], ph = ps[1];
+    function finish(img) {
+      if (img) {
+        if (img.width > img.height && ps[0] < ps[1]) { pw = ps[1]; ph = ps[0]; }
+      } else if (landscape) { pw = ps[1]; ph = ps[0]; }
+      blankRect(pw, ph, img);
+      outline = pts.map(function (p) { return [p[0] * PPM, p[1] * PPM]; });
+      autoOutline = outline.map(function (p) { return [p[0], p[1]]; });
+      scoops = (Array.isArray(sc) ? sc : []).map(function (c) { return { x: c.x * PPM, y: c.y * PPM, r: c.r * PPM }; });
+      drawPhoto();
+      changed();
+      editStatus.textContent = outline.length + ' outline points restored from the saved project.' + (img ? '' : ' The flattened photo was not stored.');
+    }
+    if (imageField.value) {
+      var im = new Image();
+      im.onload = function () { finish(im); };
+      im.onerror = function () { finish(null); };
+      im.src = imageField.value;
+    } else finish(null);
+  }
+
+  window.ToolOutline = {
+    state: function () { return { outline: outline, scoops: scoops, corners: corners, rect: rect ? { pw: rect.pw, ph: rect.ph } : null, raw: rawContour ? rawContour.length : 0, pocket: pocketPx }; },
+    loadPhotoUrl: function (url) {
+      return new Promise(function (resolve, reject) {
+        var img = new Image();
+        img.onload = function () {
+          photo = img;
+          var det = detectPaper();
+          corners = det ? det.corners : null;
+          drawPhoto();
+          resolve(det);
+        };
+        img.onerror = reject;
+        img.src = url;
+      });
+    },
+    trace: function () { runTrace(false); },
+    detect: detectPaper
+  };
+  drawPhoto();
+  restore();
+})();

@@ -7,6 +7,7 @@ require_once __DIR__ . '/config/bit_holders.php';
 require_once __DIR__ . '/config/bins.php';
 require_once __DIR__ . '/config/gridfinity_bases.php';
 require_once __DIR__ . '/config/tool_holders.php';
+require_once __DIR__ . '/config/tool_outline.php';
 require_once __DIR__ . '/config/delete_project.php';
 
 session_start();
@@ -44,13 +45,14 @@ function cad_layout(string $title, string $body, ?array $user, string $current =
             $cls = ($current === $href) ? ' class="current"' : '';
             echo '<a' . $cls . ' href="' . cad_h(cad_url($href)) . '">' . cad_h($label) . '</a>';
         }
-        $genCurrent = in_array($current, ['/brackets', '/bit-holder', '/bin', '/tool-holder', '/gridfinity-base'], true);
+        $genCurrent = in_array($current, ['/brackets', '/bit-holder', '/bin', '/tool-holder', '/tool-outline', '/gridfinity-base'], true);
         echo '<details class="nav-menu"><summary' . ($genCurrent ? ' class="current"' : '') . '>Generators</summary><div class="nav-menu-list">';
         echo '<a' . ($current === '/brackets' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/brackets')) . '">Shipping Brackets Generator</a>';
         echo '<a' . ($current === '/bit-holder' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/bit-holder')) . '">Bit Holder</a>';
         echo '<a' . ($current === '/bin' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/bin')) . '">Gridfinity Bin Generator</a>';
         echo '<a' . ($current === '/gridfinity-base' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/gridfinity-base')) . '">Gridfinity Base Creator</a>';
         echo '<a' . ($current === '/tool-holder' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/tool-holder')) . '">Tool Holder Generator</a>';
+        echo '<a' . ($current === '/tool-outline' ? ' class="current"' : '') . ' href="' . cad_h(cad_url('/tool-outline')) . '">Tool Outline Generator</a>';
         echo '</div></details>';
         // Only project pages pass an editor link (the project's assembly or primary design).
         if ($editorHref !== null && $editorHref !== '') {
@@ -1674,6 +1676,11 @@ if ($path === '/gridfinity-base') {
 
 if ($path === '/tool-holder') {
     cad_th_page($user);
+    exit;
+}
+
+if ($path === '/tool-outline') {
+    cad_to_page($user);
     exit;
 }
 

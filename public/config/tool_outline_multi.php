@@ -419,6 +419,7 @@ function cad_to_resolve_multi(array $in): array {
     $clear = cad_to_num($in['clearance'] ?? null, $d['clearance']);
     $s['clearance'] = max(0.0, min(10.0, $clear));
     cad_to_fillet_inputs($in, $s, $errors);
+    $s['scoop_shape'] = cad_to_scoop_shape_input($in, $errors);
 
     $count = 0;
     foreach ($layout['items'] as $raw) {
@@ -489,6 +490,14 @@ function cad_to_resolve_multi(array $in): array {
             $p = cad_to_place_point([$c['x'], $c['y']], $it);
             return ['x' => $p[0], 'y' => $p[1], 'r' => $c['r']];
         }, $localScoops);
+        $it['pocket_noscoop'] = [];
+        if ($localScoops) {
+            $pk0 = cad_to_pocket_polygon($flip, $ic, [], (float)($raw['fill_gaps'] ?? 0));
+            if ($pk0 !== null) {
+                $pp0 = array_map(static fn($p) => [$p[0], -$p[1]], $pk0['poly']);
+                $it['pocket_noscoop'] = array_map(static fn($p) => cad_to_place_point($p, $it), $pp0);
+            }
+        }
         $items[] = $it;
     }
     if (!$items && !$errors) {
@@ -588,12 +597,13 @@ function cad_to_resolve_multi(array $in): array {
         'grid_x' => $s['grid_x'], 'grid_y' => $s['grid_y'], 'gap' => $gap,
         'items' => array_map(static function ($it) {
             $o = $it;
-            unset($o['pocket'], $o['outline_placed'], $o['scoops_placed'], $o['edge']);
+            unset($o['pocket'], $o['outline_placed'], $o['scoops_placed'], $o['edge'], $o['pocket_noscoop']);
             return $o;
         }, $items),
     ];
     cad_to_fillet_clamp_multi($s, $warnings);
     cad_to_magnets_multi($in, $s, $errors, $warnings);
+    cad_to_magnet_display_multi($s);
     return ['ok' => !$errors, 'errors' => array_values(array_unique($errors)), 'warnings' => $warnings, 'spec' => $s];
 }
 
@@ -616,6 +626,7 @@ function cad_to_multi_params(array $s): array {
         'detail' => $s['detail'],
         'pocket_top_radius' => $s['pocket_top_radius'] ?? 0.0,
         'pocket_floor_radius' => $s['pocket_floor_radius'] ?? 0.0,
+        'scoop_shape' => $s['scoop_shape'] ?? 'straight',
         'magnet_mode' => $s['magnet_mode'] ?? 'glue',
         'magnet_clearance' => $s['magnet_clearance'] ?? 0.25,
     ];
@@ -654,7 +665,7 @@ function cad_to_multi_script(array $s): array {
         // Top fillet of a shallow pocket is limited by its own depth minus the floor fillet.
         $rf = (float)($s['pocket_floor_radius_used'] ?? 0.0);
         $rt = min((float)($s['pocket_top_radius_used'] ?? 0.0), max(0.0, (float)$it['depth'] - $rf));
-        cad_to_fillet_pocket_cuts($it['pocket'], $zb, $H, (float)$s['top'], $rt, $rf, $name, $add);
+        cad_to_scoop_pocket($s, $it['pocket_noscoop'] ?? [], $it['pocket'], $it['scoops_placed'] ?? [], $zb, (float)$it['depth'], $rt, $rf, $name, $add);
     }
     cad_to_magnet_cuts($s, $add);
     return $cmds;
@@ -692,6 +703,7 @@ function cad_to_multi_rows(array $s): array {
     $rows[] = ['Deepest pocket', cad_to_fmt((float)$s['pocket_depth']) . ' mm'];
     $rows[] = ['Pocket top edge radius', cad_to_fillet_row((float)($s['pocket_top_radius'] ?? 0), (float)($s['pocket_top_radius_used'] ?? 0))];
     $rows[] = ['Pocket floor fillet radius', (float)($s['pocket_floor_radius'] ?? 0) > 0 ? cad_to_fmt((float)$s['pocket_floor_radius'], 2) . ' mm' : 'off'];
+    $rows[] = ['Scoop shape', cad_to_scoop_shape_row($s)];
     $rows[] = ['Pocket area share', cad_to_fmt(100 * (float)$s['density']) . ' % of the bin footprint'];
     $rows[] = ['Height', cad_to_fmt((float)$s['height_u']) . 'U (' . cad_to_fmt((float)$s['H']) . ' mm)' . ($s['lip'] ? ' + 4.4 mm stacking lip' : ', no stacking lip')];
     $rows[] = ['Material under deepest pocket', cad_to_fmt((float)$s['floor_under']) . ' mm above the feet'];
@@ -723,13 +735,40 @@ function cad_to_multi_svg(array $s): string {
         $h .= '<path d="' . $path($it['outline_placed']) . '" fill="none" stroke="#111827" stroke-width="0.4" stroke-dasharray="1.5 1"/>';
         $h .= '<text x="' . round((float)$it['x'], 2) . '" y="' . round(-(float)$it['y'], 2) . '" transform="scale(1,-1)" font-size="4" text-anchor="middle" fill="#1f2937">' . cad_h((string)$it['name']) . '</text>';
     }
-    foreach (($s['magnets_placed'] ?? []) as $m) {
-        if ($m['shape'] === 'disc') {
-            $h .= '<circle cx="' . round($m['x'], 3) . '" cy="' . round($m['y'], 3) . '" r="' . round(((float)$m['d']) / 2, 3) . '" fill="#f59e0b" fill-opacity="0.75" stroke="#b45309" stroke-width="0.4"/>';
-        } else {
-            $h .= '<rect x="' . round($m['x'] - $m['l'] / 2, 3) . '" y="' . round($m['y'] - $m['w'] / 2, 3) . '" width="' . round($m['l'], 3) . '" height="' . round($m['w'], 3) . '" transform="rotate(' . round((float)$m['rot'], 2) . ' ' . round($m['x'], 3) . ' ' . round($m['y'], 3) . ')" fill="#f59e0b" fill-opacity="0.75" stroke="#b45309" stroke-width="0.4"/>';
-        }
-    }
+    $h .= cad_to_svg_magnets($s['magnets_placed'] ?? []);
+    $h .= cad_to_svg_magnets($s['magnets_display'] ?? []);
     $h .= '</g></svg>';
     return $h;
+}
+
+/** Library magnets for layout items whose saved magnet list is empty. Shown in the top view only; they are not cut. */
+function cad_to_magnet_display_multi(array &$s): void {
+    $out = [];
+    foreach ($s['items'] ?? [] as $it) {
+        if (!empty($it['magnets']) || empty($it['tool_id']) || !cad_to_library_id_ok((string)$it['tool_id'])) continue;
+        $libDoc = cad_to_library_read((string)$it['tool_id']);
+        if (!is_array($libDoc) || empty($libDoc['magnets']) || !is_array($libDoc['magnets'])) continue;
+        $errs = [];
+        $mags = cad_to_clean_magnets($libDoc['magnets'], $errs, (string)$it['name']);
+        $outline = $libDoc['outline'] ?? [];
+        if (is_string($outline)) $outline = json_decode($outline, true) ?: [];
+        $cx = 0.0; $cy = 0.0;
+        if (count($outline) >= 3) {
+            [$bx0, $by0, $bx1, $by1] = cad_to_bbox($outline);
+            $cx = ($bx0 + $bx1) / 2; $cy = ($by0 + $by1) / 2;
+        }
+        foreach ($mags as $m) {
+            $m['x'] = (float)$m['x'] - $cx;
+            $m['y'] = (float)$m['y'] - $cy;
+            $q = cad_to_place_point([$m['x'], $m['y']], $it);
+            $rot = (float)($m['rot'] ?? 0);
+            $ang = !empty($it['flip']) ? $rot : -$rot;
+            $m['x'] = $q[0];
+            $m['y'] = $q[1];
+            $m['rot'] = round($ang + (float)$it['rot'], 2);
+            $m['display_only'] = true;
+            $out[] = $m;
+        }
+    }
+    $s['magnets_display'] = $out;
 }

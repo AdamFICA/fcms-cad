@@ -552,6 +552,15 @@
     layoutChanged();
   });
 
+  // Layouts saved before magnets were added to the library stored an empty list. Show the library tool's magnets on the canvas (display only).
+  function magnetListFor(it) {
+    if (Array.isArray(it.magnets) && it.magnets.length) return it.magnets;
+    var lib = it.tool_id ? toolById(it.tool_id) : null;
+    if (lib && Array.isArray(lib.magnets) && lib.magnets.length) return lib.magnets;
+    if (it.pick && Array.isArray(it.pick.magnets) && it.pick.magnets.length) return it.pick.magnets;
+    return it.magnets || [];
+  }
+
   function shapeFor(it) {
     if (!it.shape || it.shapeClear !== it.clearance || it.shapeFill !== (it.fill_gaps || 0)) {
       it.shape = pocketLocal(it.outline, it.scoops, it.clearance, it.fill_gaps || 0);
@@ -1005,7 +1014,7 @@
         ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), c.r * sc, 0, Math.PI * 2);
         ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 1; ctx.stroke();
       });
-      (it.magnets || []).forEach(function (m) {
+      magnetListFor(it).forEach(function (m) {
         var lp = [m.x, -m.y];
         var pp = placePts([lp], it)[0];
         var ang = (it.flip ? (m.rot || 0) : -(m.rot || 0)) + it.rot;

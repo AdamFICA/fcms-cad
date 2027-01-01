@@ -67,6 +67,7 @@ function cad_to_defaults(): array {
         'fill_gaps' => 0.0,
         'pocket_top_radius' => 1.5,
         'pocket_floor_radius' => 1.0,
+        'scoop_shape' => 'filleted',
         'paper_corners' => [],
         'image' => '',
         'magnets' => [],
@@ -632,6 +633,7 @@ function cad_to_resolve(array $in): array {
     }
     $s['fill_gaps'] = $fill;
     cad_to_fillet_inputs($in, $s, $errors);
+    $s['scoop_shape'] = cad_to_scoop_shape_input($in, $errors);
     $depth = cad_to_num($in['pocket_depth'] ?? null, $d['pocket_depth']);
     if ($depth < 1.0 || $depth > 200.0) {
         $errors[] = 'Pocket depth must be 1 to 200 mm.';
@@ -767,6 +769,11 @@ function cad_to_resolve(array $in): array {
                 $p = $place([[$c['x'], $c['y']]])[0];
                 return ['x' => $p[0], 'y' => $p[1], 'r' => $c['r']];
             }, $flipScoops);
+            $s['pocket_noscoop'] = [];
+            if ($flipScoops) {
+                $pk0 = cad_to_pocket_polygon($flip, $clear, [], (float)($s['fill_gaps'] ?? 0));
+                if ($pk0 !== null) $s['pocket_noscoop'] = $place($pk0['poly']);
+            }
             if (!$best['fits']) {
                 if ($gridMode === 'manual') {
                     $errors[] = 'The pocket does not fit a ' . $gxIn . ' × ' . $gyIn . ' grid with ' . cad_to_fmt($margin) . ' mm walls. Use a larger grid, Auto grid, or rotate the outline.';
@@ -828,6 +835,7 @@ function cad_to_params(array $s): array {
     $out['grid_x'] = $s['grid_x'];
     $out['grid_y'] = $s['grid_y'];
     $out['rotation_used'] = $s['rotation_used'];
+    $out['scoop_shape'] = $s['scoop_shape'] ?? 'straight';
     return $out;
 }
 
@@ -888,7 +896,7 @@ function cad_to_script(array $s): array {
         $add('parameters.add', ['name' => 'pocket_top_radius', 'expression' => $mm($rt), 'unit' => 'mm']);
         $add('parameters.add', ['name' => 'pocket_floor_radius', 'expression' => $mm($rf), 'unit' => 'mm']);
     }
-    cad_to_fillet_pocket_cuts($s['pocket'], $zb, $H, (float)$s['top'], $rt, $rf, 'ToolPocket', $add);
+    cad_to_scoop_pocket($s, $s['pocket_noscoop'] ?? [], $s['pocket'], $s['scoops_placed'] ?? [], $zb, $H - $zb, $rt, $rf, 'ToolPocket', $add);
     cad_to_magnet_cuts($s, $add);
     return $cmds;
 }
@@ -938,6 +946,7 @@ function cad_to_rows(array $s): array {
     $rows[] = ['Pocket size', cad_to_fmt((float)$s['pocket_w']) . ' × ' . cad_to_fmt((float)$s['pocket_d']) . ' mm'];
     $rows[] = ['Pocket depth', cad_to_fmt((float)$s['pocket_depth']) . ' mm'];
     $rows[] = ['Finger scoops', $s['scoops'] ? (string)count($s['scoops']) : 'none'];
+    if ($s['scoops']) $rows[] = ['Scoop shape', cad_to_scoop_shape_row($s)];
     $rows[] = ['Pocket top edge radius', cad_to_fillet_row((float)($s['pocket_top_radius'] ?? 0), (float)($s['pocket_top_radius_used'] ?? 0))];
     $rows[] = ['Pocket floor fillet radius', (float)($s['pocket_floor_radius'] ?? 0) > 0 ? cad_to_fmt((float)$s['pocket_floor_radius'], 2) . ' mm' : 'off'];
     $rows[] = ['Rotation', cad_to_fmt((float)$s['rotation_used'], 1) . '°' . ($s['rotation_mode'] === 'auto' ? ' (auto)' : '')];
@@ -947,6 +956,24 @@ function cad_to_rows(array $s): array {
     $rows[] = ['Material under pocket', cad_to_fmt((float)$s['floor_under']) . ' mm above the feet'];
     foreach (cad_to_magnet_rows($s) as $row) $rows[] = $row;
     return $rows;
+}
+
+function cad_to_svg_magnets(array $mags): string {
+    // Same high-contrast style as the editor: amber fill, white halo, dark brown outline.
+    $h = '';
+    foreach ($mags as $m) {
+        $x = round((float)$m['x'], 3); $y = round((float)$m['y'], 3);
+        if (($m['shape'] ?? 'disc') === 'disc') {
+            $rr = round(((float)$m['d']) / 2, 3);
+            $h .= '<circle cx="' . $x . '" cy="' . $y . '" r="' . $rr . '" fill="none" stroke="#ffffff" stroke-width="1.3" stroke-opacity="0.95"/>';
+            $h .= '<circle cx="' . $x . '" cy="' . $y . '" r="' . $rr . '" fill="#f59e0b" fill-opacity="0.9" stroke="#7c2d12" stroke-width="0.6"/>';
+        } else {
+            $geo = ' x="' . round($x - $m['l'] / 2, 3) . '" y="' . round($y - $m['w'] / 2, 3) . '" width="' . round((float)$m['l'], 3) . '" height="' . round((float)$m['w'], 3) . '" transform="rotate(' . round((float)$m['rot'], 2) . ' ' . $x . ' ' . $y . ')"';
+            $h .= '<rect' . $geo . ' fill="none" stroke="#ffffff" stroke-width="1.3" stroke-opacity="0.95"/>';
+            $h .= '<rect' . $geo . ' fill="#f59e0b" fill-opacity="0.9" stroke="#7c2d12" stroke-width="0.6"/>';
+        }
+    }
+    return $h;
 }
 
 function cad_to_svg(array $s): string {
@@ -982,13 +1009,7 @@ function cad_to_svg(array $s): string {
     } else {
         $h .= '<text x="0" y="0" transform="scale(1,-1)" font-size="5" text-anchor="middle" fill="#6b7280">No outline yet</text>';
     }
-    foreach (($s['magnets_placed'] ?? []) as $m) {
-        if ($m['shape'] === 'disc') {
-            $h .= '<circle cx="' . round($m['x'], 3) . '" cy="' . round($m['y'], 3) . '" r="' . round(((float)$m['d']) / 2, 3) . '" fill="#f59e0b" fill-opacity="0.75" stroke="#b45309" stroke-width="0.4"/>';
-        } else {
-            $h .= '<rect x="' . round($m['x'] - $m['l'] / 2, 3) . '" y="' . round($m['y'] - $m['w'] / 2, 3) . '" width="' . round($m['l'], 3) . '" height="' . round($m['w'], 3) . '" transform="rotate(' . round((float)$m['rot'], 2) . ' ' . round($m['x'], 3) . ' ' . round($m['y'], 3) . ')" fill="#f59e0b" fill-opacity="0.75" stroke="#b45309" stroke-width="0.4"/>';
-        }
-    }
+    $h .= cad_to_svg_magnets($s['magnets_placed'] ?? []);
     $h .= '</g></svg>';
     return $h;
 }
@@ -1322,6 +1343,8 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '<button type="button" class="btn secondary" id="to-scoop-clear">Remove scoops</button>'
       . '<label class="small">Finger scoop diameter (mm) <input type="number" id="to-scoop-diameter" min="4" max="60" step="0.5" value="16" style="width:70px"></label>'
       . '<span class="small muted">New scoops use this size. Click a scoop to select it, then change the diameter or drag its square handle.</span></div>'
+      . '<div class="to-tools"><label class="small">Scoop shape <select name="scoop_shape" id="to-scoop-shape">' . implode('', array_map(static fn($k, $v) => '<option value="' . cad_h($k) . '"' . ((($s['scoop_shape'] ?? 'filleted') === $k) ? ' selected' : '') . '>' . cad_h($v) . '</option>', array_keys(cad_to_scoop_shapes()), cad_to_scoop_shapes())) . '</select></label>'
+      . '<span class="small muted">Filleted (default for new designs) rounds the corner where the scoop wall meets the scoop floor and rounds the top rim like the pocket. Bowl is a fully rounded dish down to the pocket depth. Straight is the original vertical cylinder. Filleted and Bowl also round the vertical seams where a scoop meets the pocket wall. Projects saved before 0.33.0 reopen as Straight.</span></div>'
       . '<div class="to-tools" id="to-magnet-tools"><button type="button" class="btn secondary" id="to-magnet-tool" aria-pressed="false">Magnet</button>'
       . '<span class="small to-magnet-count" id="to-magnet-count">Magnets: 0</span>'
       . '<label class="small">Type <select id="to-magnet-preset">' . implode('', array_map(static fn($k, $p) => '<option value="' . cad_h($k) . '">' . cad_h($p['label']) . '</option>', array_keys(cad_to_magnet_presets()), cad_to_magnet_presets())) . '</select></label>'
@@ -1383,9 +1406,9 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '<button type="button" class="btn secondary" id="tm-pin">Pin</button>'
       . '<label class="small">Depth (mm) <input type="number" id="tm-depth" min="1" max="200" step="0.5" style="width:70px"></label>'
       . '<button type="button" class="btn secondary" id="tm-remove">Remove</button></div>'
-      . '<p class="small muted to-legend"><span><i style="border-color:#1d4ed8"></i>Pocket with clearance</span><span><i style="border-color:#111827;border-top-style:dashed"></i>Traced outline</span><span><i style="border-color:#dc2626"></i>Too close (below minimum wall)</span><span><i style="border-color:#7c3aed"></i>Pinned</span></p>'
+      . '<p class="small muted to-legend"><span><i style="border-color:#1d4ed8"></i>Pocket with clearance</span><span><i style="border-color:#111827;border-top-style:dashed"></i>Traced outline</span><span><i style="border-color:#dc2626"></i>Too close (below minimum wall)</span><span><i style="border-color:#7c3aed"></i>Pinned</span><span><i style="border-color:#7c2d12;background:#f59e0b;height:10px;border:2px solid #7c2d12;border-radius:50%;width:10px"></i>Magnet</span></p>'
       . '</section>'
-      . '<section class="panel"><h2>Bin top view</h2><div id="to-svg">' . cad_to_svg($s) . '</div><div id="to-live-notes">' . implode('', array_map(static fn($w) => '<p class="flash warn">' . cad_h($w) . '</p>', $r['warnings'])) . '</div>'
+      . '<section class="panel"><h2>Bin top view</h2><div id="to-svg">' . cad_to_svg($s) . '</div><p class="small muted to-legend"><span><i style="border-color:#1d4ed8"></i>Pocket with clearance</span><span><i style="border-color:#111827;border-top-style:dashed"></i>Traced outline</span><span><i style="border-color:#7c2d12;background:#f59e0b;height:10px;border:2px solid #7c2d12;border-radius:50%;width:10px"></i>Magnet</span></p><div id="to-live-notes">' . implode('', array_map(static fn($w) => '<p class="flash warn">' . cad_h($w) . '</p>', $r['warnings'])) . '</div>'
       . '<div id="to-render"><p class="small muted" id="to-render-hint">Click Preview to render an isometric picture of the bin.</p>'
       . '<img id="to-render-img" alt="Isometric preview of the tool outline bin" hidden style="max-width:100%;height:auto;border:1px solid #ddd;background:#fff">'
       . '<p id="to-render-stale" class="flash warn" hidden>Stale: the options changed after this preview. Click Preview again.</p></div></section>'
@@ -1783,4 +1806,340 @@ function cad_to_fillet_row(float $req, float $used): string {
     $t = cad_to_fmt($used, 2) . ' mm';
     if ($used < $req - 1e-6) $t .= ' (limited from ' . cad_to_fmt($req, 2) . ' mm)';
     return $t;
+}
+
+// ---------------------------------------------------------------- scoop shapes (0.33.0)
+//
+// Straight: the finger scoop is part of the pocket outline and is cut straight down
+// to the pocket floor (the original behaviour; saved projects without the option).
+// Filleted (default for new designs): the pocket is cut without its scoops, then each
+// scoop is cut as a revolved profile: a floor fillet where the scoop wall meets the
+// scoop floor, a vertical wall, and a top rim rounded with the pocket top edge radius.
+// Bowl: same, but the scoop is an elliptical dish from the pocket floor up to the rim.
+// For Filleted and Bowl the vertical concave seams where the scoop meets the pocket
+// wall are rounded in plan with stacked slice cuts.
+
+
+function cad_to_scoop_shape_row(array $s): string {
+    $shape = (string)($s['scoop_shape'] ?? 'straight');
+    $names = ['filleted' => 'Filleted', 'bowl' => 'Bowl', 'straight' => 'Straight'];
+    $t = $names[$shape] ?? $shape;
+    if ($shape === 'filleted') $t .= ' (floor corner rounded, radius up to half the scoop radius; top rim uses the pocket top edge radius)';
+    if ($shape === 'bowl') $t .= ' (elliptical dish down to the pocket floor)';
+    if ($shape !== 'straight') $t .= '; seams with the pocket rounded in plan';
+    return $t;
+}
+
+function cad_to_scoop_shapes(): array {
+    return [
+        'filleted' => 'Filleted: rounded floor corner and rounded top rim',
+        'bowl' => 'Bowl: fully rounded dish, no flat floor',
+        'straight' => 'Straight: vertical cylinder (original)',
+    ];
+}
+
+/**
+ * Fresh pages default to Filleted. A saved project, a CLI regeneration or a restored
+ * form whose parameters predate 0.33.0 has no key and restores as Straight, so its
+ * geometry is unchanged.
+ */
+function cad_to_scoop_shape_input(array $in, array &$errors): string {
+    if (!array_key_exists('scoop_shape', $in) || $in['scoop_shape'] === '' || $in['scoop_shape'] === null) {
+        $saved = PHP_SAPI === 'cli' || !empty($in['outline']) || !empty($in['layout']) || isset($in['from_project']);
+        return $saved ? 'straight' : 'filleted';
+    }
+    $v = is_string($in['scoop_shape']) ? strtolower(trim($in['scoop_shape'])) : '';
+    if (!isset(cad_to_scoop_shapes()[$v])) {
+        $errors[] = 'Scoop shape must be Filleted, Bowl or Straight.';
+        return 'filleted';
+    }
+    return $v;
+}
+
+/** Floor fillet radius of a filleted scoop: scales with the scoop radius and the pocket depth. */
+function cad_to_scoop_floor_radius(float $R, float $depth, float $rt): float {
+    $rs = min(0.5 * $R, 0.5 * max(0.0, $depth - $rt), $R - 0.4);
+    return $rs >= 0.4 ? round($rs, 3) : 0.0;
+}
+
+/** Plan radius used to round the seam where a scoop meets the pocket wall. */
+function cad_to_scoop_seam_radius(float $R): float {
+    return round(min(2.0, 0.5 * $R), 3);
+}
+
+/** Horizontal radius of the scoop cavity at height $z (without the top rim rounding). */
+function cad_to_scoop_radius_at(string $shape, float $R, float $rs, float $zb, float $z): float {
+    $h = $z - $zb;
+    if ($shape === 'bowl') {
+        $depth = max(0.001, $GLOBALS['cad_to_scoop_depth'] ?? 1.0);
+        $u = max(0.0, min(1.0, ($depth - $h) / $depth));
+        return $R * sqrt(max(0.0, 1.0 - $u * $u));
+    }
+    if ($rs > 0.01 && $h < $rs) {
+        $h = max(0.0, $h);
+        return ($R - $rs) + sqrt(max(0.0, $rs * $rs - ($rs - $h) * ($rs - $h)));
+    }
+    return $R;
+}
+
+function cad_to_scoop_top_offset(float $rt, float $H, float $z): float {
+    if ($rt <= 0.01) return 0.0;
+    $u = $H - $z; // distance below the rim
+    if ($u >= $rt) return 0.0;
+    $u = max(0.0, $u);
+    return $rt - sqrt(max(0.0, $rt * $rt - ($u - $rt) * ($u - $rt)));
+}
+
+/** Append the revolved cut for one scoop. */
+function cad_to_scoop_revolve(string $shape, array $c, float $zb, float $depth, float $H, float $top, float $rt, float $rs, string $name, callable $add): void {
+    $mm = static fn($v) => cad_bin_mm(round((float)$v, 3));
+    $cx = (float)$c['x']; $cy = (float)$c['y']; $R = (float)$c['r'];
+    $zt = $top + 1.0;
+    $sk = $name . 'Prof';
+    $add('sketch.create', ['plane' => ['origin' => [$mm($cx), $mm($cy), 0], 'x_dir' => [1, 0, 0], 'y_dir' => [0, 0, 1]], 'name' => $sk]);
+    $line = static function (array $pts) use ($add, $sk, $mm): void {
+        $add('sketch.line', ['sketch' => $sk, 'points' => array_map(static fn($p) => [$mm($p[0]), $mm($p[1])], $pts)]);
+    };
+    $rimZ = $rt > 0.01 ? $H - $rt : $H;
+    if ($shape === 'bowl') {
+        $pts = [];
+        $n = 28;
+        for ($i = 0; $i <= $n; $i++) {
+            $z = $zb + ($rimZ - $zb) * $i / $n;
+            $u = max(0.0, min(1.0, ($depth - ($z - $zb)) / max(0.001, $depth)));
+            $rho = $R * sqrt(max(0.0, 1.0 - $u * $u));
+            if ($i === 0) $rho = 0.0;
+            $pts[] = [$rho, $z];
+        }
+        $line($pts);
+        $rhoRim = $pts[count($pts) - 1][0];
+    } else {
+        if ($rs > 0.01) {
+            $line([[0.0, $zb], [$R - $rs, $zb]]);
+            $add('sketch.arc.center_point', ['sketch' => $sk, 'center' => [$mm($R - $rs), $mm($zb + $rs)], 'start' => [$mm($R - $rs), $mm($zb)], 'sweep' => 90]);
+            $line([[$R, $zb + $rs], [$R, $rimZ]]);
+        } else {
+            $line([[0.0, $zb], [$R, $zb], [$R, $rimZ]]);
+        }
+        $rhoRim = $R;
+    }
+    if ($rt > 0.01) {
+        $add('sketch.arc.center_point', ['sketch' => $sk, 'center' => [$mm($rhoRim + $rt), $mm($H - $rt)], 'start' => [$mm($rhoRim), $mm($rimZ)], 'sweep' => -90]);
+        $line([[$rhoRim + $rt, $H], [$rhoRim + $rt, $zt], [0.0, $zt], [0.0, $zb]]);
+    } else {
+        $line([[$rhoRim, $zt], [0.0, $zt], [0.0, $zb]]);
+    }
+    $add('sketch.finish', new stdClass());
+    $add('solid.revolve', ['sketch' => $sk, 'axis' => ['origin' => [$mm($cx), $mm($cy), 0], 'dir' => [0, 0, 1]], 'angle' => 360, 'operation' => 'cut', 'targets' => ['Bin'], 'name' => $name]);
+}
+
+/** Rasterise a polygon into an existing grid. */
+function cad_to_scoop_fill(string &$mask, int $w, int $h, float $ox, float $oy, float $res, array $poly): void {
+    $n = count($poly);
+    if ($n < 3) return;
+    for ($py = 0; $py < $h; $py++) {
+        $yc = $oy + ($py + 0.5) * $res;
+        $xs = [];
+        for ($i = 0, $j = $n - 1; $i < $n; $j = $i++) {
+            [$xi, $yi] = $poly[$i]; [$xj, $yj] = $poly[$j];
+            if (($yi > $yc) !== ($yj > $yc)) $xs[] = $xi + ($yc - $yi) * ($xj - $xi) / ($yj - $yi);
+        }
+        sort($xs);
+        for ($k = 0; $k + 1 < count($xs); $k += 2) {
+            $a = max(0, (int)ceil(($xs[$k] - $ox) / $res - 0.5));
+            $b = min($w - 1, (int)floor(($xs[$k + 1] - $ox) / $res - 0.5));
+            if ($b >= $a) $mask = substr_replace($mask, str_repeat("\1", $b - $a + 1), $py * $w + $a, $b - $a + 1);
+        }
+    }
+}
+
+function cad_to_scoop_disk(string &$mask, int $w, int $h, float $ox, float $oy, float $res, float $cx, float $cy, float $r): void {
+    if ($r <= 0.05) return;
+    $gx = ($cx - $ox) / $res; $gy = ($cy - $oy) / $res; $rr = $r / $res;
+    $y0 = max(0, (int)floor($gy - $rr)); $y1 = min($h - 1, (int)ceil($gy + $rr));
+    for ($py = $y0; $py <= $y1; $py++) {
+        $dy = $py + 0.5 - $gy;
+        $dx = $rr * $rr - $dy * $dy;
+        if ($dx <= 0) continue;
+        $dx = sqrt($dx);
+        $a = max(0, (int)ceil($gx - $dx - 0.5));
+        $b = min($w - 1, (int)floor($gx + $dx - 0.5));
+        if ($b >= $a) $mask = substr_replace($mask, str_repeat("\1", $b - $a + 1), $py * $w + $a, $b - $a + 1);
+    }
+}
+
+/**
+ * Seam rounding cuts for one pocket. $pocket is the pocket without scoops.
+ * Each slice removes the material that a plan rounding of radius $rc takes out of the
+ * concave corners where a scoop meets the pocket wall (and fills a thin wall left
+ * between a scoop and the pocket).
+ */
+
+function cad_to_scoop_seam_cuts(array $pocket, array $scoops, string $shape, float $zb, float $depth, float $H, float $top, float $rt, float $rf, string $name, callable $add): void {
+    if (!$scoops || count($pocket) < 3) return;
+    foreach (array_values($scoops) as $k => $c) {
+        cad_to_scoop_seam_cuts_one($pocket, [$c], $shape, $zb, $depth, $H, $top, $rt, $rf, $name . 'S' . ($k + 1), $add);
+    }
+}
+
+function cad_to_scoop_seam_cuts_one(array $pocket, array $scoops, string $shape, float $zb, float $depth, float $H, float $top, float $rt, float $rf, string $name, callable $add): void {
+    if (!$scoops || count($pocket) < 3) return;
+    $mm = static fn($v) => cad_bin_mm(round((float)$v, 3));
+    $res = 0.15;
+    $rcMax = 0.0;
+    foreach ($scoops as $c) $rcMax = max($rcMax, cad_to_scoop_seam_radius((float)$c['r']));
+    $minX = INF; $minY = INF; $maxX = -INF; $maxY = -INF;
+    // Only the neighbourhood of this scoop can contain its seam corners.
+    foreach ($scoops as $c) { $minX = min($minX, $c['x'] - $c['r']); $maxX = max($maxX, $c['x'] + $c['r']); $minY = min($minY, $c['y'] - $c['r']); $maxY = max($maxY, $c['y'] + $c['r']); }
+    $pad = $rt + $rcMax + 2.0;
+    $ox = $minX - $pad; $oy = $minY - $pad;
+    $w = (int)ceil(($maxX - $minX + 2 * $pad) / $res) + 2;
+    $h = (int)ceil(($maxY - $minY + 2 * $pad) / $res) + 2;
+    $len = $w * $h;
+    $P = str_repeat("\0", $len);
+    cad_to_scoop_fill($P, $w, $h, $ox, $oy, $res, $pocket);
+    $dOut = ($rt > 0.01) ? cad_to_fillet_chamfer($P, $w, $h, true) : null;
+    $dOutP = cad_to_fillet_chamfer($P, $w, $h, true);
+    $dIn = ($rf > 0.01) ? cad_to_fillet_chamfer($P, $w, $h, false) : null;
+    $rcPx = [];
+    foreach ($scoops as $k => $c) $rcPx[$k] = cad_to_scoop_seam_radius((float)$c['r']);
+
+    // Slice boundaries.
+    $zTop = $top + 1.0;
+    $zs = [$zb];
+    $step = $shape === 'bowl' ? 1.0 : 0.6;
+    $marks = [$zb + $rf, $H - $rt, $H];
+    if ($shape === 'filleted') {
+        foreach ($scoops as $c) $marks[] = $zb + cad_to_scoop_floor_radius((float)$c['r'], $depth, $rt);
+    }
+    $bounds = [];
+    foreach ($marks as $m) if ($m > $zb + 0.01 && $m < $H - 0.01) $bounds[] = $m;
+    $bounds[] = $H;
+    sort($bounds);
+    $prev = $zb;
+    foreach ($bounds as $b) {
+        if ($b <= $prev + 0.01) continue;
+        $n = max(1, (int)ceil(($b - $prev) / $step - 1e-9));
+        // Middle band of a filleted scoop has a constant profile: one slice is enough.
+        if ($shape === 'filleted' && $prev >= $zb + $rf - 0.01 && $b <= $H - $rt + 0.01) {
+            $allAbove = true;
+            foreach ($scoops as $c) if ($prev < $zb + cad_to_scoop_floor_radius((float)$c['r'], $depth, $rt) - 0.01) $allAbove = false;
+            if ($allAbove) $n = 1;
+        }
+        for ($k = 1; $k <= $n; $k++) $zs[] = $prev + ($b - $prev) * $k / $n;
+        $prev = $b;
+    }
+    $slices = [];
+    $cnt = count($zs) - 1;
+    for ($i = 0; $i < $cnt; $i++) {
+        $za = $zs[$i]; $zbk = $zs[$i + 1];
+        // Sample near the bottom of the slice for floor zones, middle otherwise.
+        $z = $za + 0.25 * ($zbk - $za);
+        // Pocket cross-section at z.
+        $Pm = $P;
+        $hh = $z - $zb;
+        if ($rf > 0.01 && $hh < $rf) {
+            $inset = $rf - sqrt(max(0.0, $rf * $rf - ($hh - $rf) * ($hh - $rf)));
+            if ($inset > 0.005) {
+                $lim = $inset / $res * 5.0 - 2.5;
+                $Pm = str_repeat("\0", $len);
+                for ($q = 0; $q < $len; $q++) if ($P[$q] === "\1" && $dIn[$q] >= $lim) $Pm[$q] = "\1";
+            }
+        } elseif ($rt > 0.01 && $z > $H - $rt) {
+            $e = cad_to_scoop_top_offset($rt, $H, $z);
+            if ($e > 0.005) {
+                $lim = $e / $res * 5.0 + 2.5;
+                for ($q = 0; $q < $len; $q++) if ($Pm[$q] !== "\1" && $dOut[$q] <= $lim) $Pm[$q] = "\1";
+            }
+        }
+        $U = $Pm;
+        $radii = [];
+        foreach ($scoops as $k => $c) {
+            $R = (float)$c['r'];
+            $rs = $shape === 'filleted' ? cad_to_scoop_floor_radius($R, $depth, $rt) : 0.0;
+            $GLOBALS['cad_to_scoop_depth'] = $depth;
+            $rho = cad_to_scoop_radius_at($shape, $R, $rs, $zb, min($z, $H - $rt > $zb ? $H - $rt : $H));
+            if ($z > $H - $rt) $rho = ($shape === 'bowl' ? $R * sqrt(max(0.0, 1.0 - pow(max(0.0, ($depth - ($H - $rt - $zb)) / max(0.001, $depth)), 2))) : $R);
+            $rho += cad_to_scoop_top_offset($rt, $H, min($z, $H));
+            $radii[$k] = $rho;
+            cad_to_scoop_disk($U, $w, $h, $ox, $oy, $res, (float)$c['x'], (float)$c['y'], $rho);
+        }
+        // Closing with a disk of radius rc rounds concave corners.
+        $rc = $rcMax;
+        $dil = $U;
+        if ($rc > 0.05) {
+            $dU = cad_to_fillet_chamfer($U, $w, $h, true);
+            // Same threshold for dilation and erosion so the closing does not grow the boundary.
+            $lim = ($rc + 0.5 * $res) / $res * 5.0;
+            for ($q = 0; $q < $len; $q++) if ($dil[$q] !== "\1" && $dU[$q] <= $lim) $dil[$q] = "\1";
+            $dD = cad_to_fillet_chamfer($dil, $w, $h, false);
+            $lim2 = ($rc - 0.5 * $res) / $res * 5.0;
+            $C = str_repeat("\0", $len);
+            for ($q = 0; $q < $len; $q++) if ($dil[$q] === "\1" && $dD[$q] >= $lim2) $C[$q] = "\1";
+            unset($dU, $dD, $dil);
+        } else {
+            $C = $U;
+        }
+        // Keep only added pixels that lie outside the pocket and near a scoop.
+        $S = str_repeat("\0", $len);
+        $any = false;
+        for ($q = 0; $q < $len; $q++) {
+            if ($C[$q] !== "\1" || $U[$q] === "\1" || $Pm[$q] === "\1") continue;
+            $px = $ox + (($q % $w) + 0.5) * $res;
+            $py = $oy + (intdiv($q, $w) + 0.5) * $res;
+            // Keep only pixels close to both the pocket boundary and a scoop boundary
+            // (the concave seam corners, or a thin wall left between scoop and pocket).
+            $dPocket = ($Pm[$q] === "\1") ? 0.0 : (($dOutP[$q] ?? 0) / 5.0 * $res);
+            if ($dPocket > $rcMax + 0.8) continue;
+            foreach ($scoops as $k => $c) {
+                $d = abs(hypot($px - $c['x'], $py - $c['y']) - $radii[$k]);
+                if ($d <= $rcPx[$k] + 0.8) { $S[$q] = "\1"; $any = true; break; }
+            }
+        }
+        if (!$any) { $slices[] = null; continue; }
+        $polys = [];
+        foreach (cad_to_fillet_contours($S, $w, $h) as $ct) {
+            $pts = [];
+            foreach ($ct as [$gx, $gy]) $pts[] = [$ox + $gx * $res, $oy + $gy * $res];
+            $sp = cad_to_simplify_closed($pts, 0.08);
+            if (count($sp) >= 3 && abs(cad_to_area($sp)) > 0.25) $polys[] = $sp;
+        }
+        $slices[] = $polys ?: null;
+    }
+    // Merge consecutive identical slices.
+    $i = 0;
+    $idx = 0;
+    while ($i < $cnt) {
+        if ($slices[$i] === null) { $i++; continue; }
+        $j = $i;
+        $key = json_encode($slices[$i]);
+        while ($j + 1 < $cnt && $slices[$j + 1] !== null && json_encode($slices[$j + 1]) === $key) $j++;
+        $za = $zs[$i]; $zbk = $zs[$j + 1];
+        $up = ($j + 1 === $cnt) ? ($zTop - $H) : 0.0;
+        $nm = $name . 'Seam' . $idx++;
+        $add('sketch.create', ['plane' => 'XY', 'name' => $nm, 'offset' => $mm($za - 0.01)]);
+        foreach ($slices[$i] as $p) {
+            $pts = cad_bin_ccw($p);
+            $add('sketch.line', ['points' => array_map(static fn($q) => [$mm($q[0]), $mm($q[1])], $pts), 'closed' => true]);
+        }
+        $add('sketch.finish', new stdClass());
+        $add('solid.extrude', ['distance' => $mm($zbk - $za + 0.02 + $up), 'operation' => 'cut', 'targets' => ['Bin'], 'name' => $nm . 'Cut']);
+        $i = $j + 1;
+    }
+}
+
+/** Pocket cuts for Filleted / Bowl scoop shapes, plus the scoop and seam cuts. */
+function cad_to_scoop_pocket(array $s, array $pocketNoScoop, array $pocketWithScoops, array $scoops, float $zb, float $depth, float $rt, float $rf, string $name, callable $add): void {
+    $shape = (string)($s['scoop_shape'] ?? 'straight');
+    $H = (float)$s['H']; $top = (float)$s['top'];
+    if ($shape === 'straight' || !$scoops || count($pocketNoScoop) < 3) {
+        cad_to_fillet_pocket_cuts($pocketWithScoops, $zb, $H, $top, $rt, $rf, $name, $add);
+        return;
+    }
+    cad_to_fillet_pocket_cuts($pocketNoScoop, $zb, $H, $top, $rt, $rf, $name, $add);
+    foreach ($scoops as $k => $c) {
+        $rs = $shape === 'filleted' ? cad_to_scoop_floor_radius((float)$c['r'], $depth, $rt) : 0.0;
+        cad_to_scoop_revolve($shape, $c, $zb, $depth, $H, $top, $rt, $rs, $name . 'Scoop' . ($k + 1), $add);
+    }
+    cad_to_scoop_seam_cuts($pocketNoScoop, $scoops, $shape, $zb, $depth, $H, $top, $rt, $rf, $name, $add);
 }

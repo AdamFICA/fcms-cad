@@ -600,6 +600,7 @@
     return true;
   }
   function layoutChanged() {
+    if (TO && TO.markRenderStale) TO.markRenderStale();
     checkViolations();
     drawLayout();
     syncLayoutField();

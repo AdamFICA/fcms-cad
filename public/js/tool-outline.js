@@ -810,7 +810,31 @@
     if (nameEl.getAttribute('data-auto') === '1' && an.slug) nameEl.value = an.slug;
     if (msgEl.getAttribute('data-auto') === '1' && an.message) msgEl.value = an.message;
   }
+  var renderedPreview = false;
+  function markRenderStale() {
+    if (!renderedPreview) return;
+    var img = $('to-render-img'), st = $('to-render-stale');
+    if (img) img.style.opacity = '0.45';
+    if (st) st.hidden = false;
+  }
+  window.addEventListener('cad-bin-preview', function (e) {
+    var img = $('to-render-img');
+    var st = $('to-render-stale');
+    var hint = $('to-render-hint');
+    if (!img || !e.detail || !e.detail.preview) return;
+    img.hidden = false;
+    img.style.opacity = '1';
+    img.src = e.detail.preview + (e.detail.preview.indexOf('?') >= 0 ? '&' : '?') + 't=' + Date.now();
+    if (st) st.hidden = true;
+    if (hint) hint.hidden = true;
+    renderedPreview = true;
+    var box = $('to-render');
+    if (box && typeof box.scrollIntoView === 'function') {
+      try { box.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (err) {}
+    }
+  });
   function changed(serverToo) {
+    markRenderStale();
     pocketPreview();
     drawEdit();
     syncFields();
@@ -1234,8 +1258,17 @@
     scoops[selectedScoop].r = scoopRadiusPx();
     changed();
   });
+  function nonGeomField(t) {
+    var n = t && t.name;
+    return n === 'project_slug' || n === 'commit_message' || n === 'visibility' || n === 'print_preset' || n === 'print_material' || n === 'nozzle' || n === 'brim' || n === 'fuzzy_skin';
+  }
+  form.addEventListener('input', function (ev) {
+    if (ev.target && (ev.target.id === 'to-detail' || nonGeomField(ev.target))) return;
+    markRenderStale();
+  });
   form.addEventListener('change', function (ev) {
-    if (ev.target && ev.target.id === 'to-detail') return;
+    if (ev.target && (ev.target.id === 'to-detail' || nonGeomField(ev.target))) return;
+    markRenderStale();
   });
   form.addEventListener('submit', function () { syncFields(); });
 
@@ -1643,6 +1676,7 @@
       changed();
     },
     refresh: function () { changed(); },
+    markRenderStale: markRenderStale,
 
     loadPhotoUrl: function (url) {
       return new Promise(function (resolve, reject) {

@@ -297,3 +297,16 @@ tr.bom-group td { background: #f1f3f6; font-weight: 700; font-size: 0.85rem; tex
 .sc-update-result.err { background: #fbeaea; }
 .sc-compare { margin-top: 0.4em; }
 .sc-bad { color: #b00020; font-weight: 600; }
+
+.print-file-info { overflow-wrap: anywhere; line-height: 1.4; }
+@media (min-width: 721px) {
+  #print-files table { table-layout: fixed; }
+  #print-files th:nth-child(1) { width: 38%; }
+  #print-files th:nth-child(2) { width: 10%; }
+  #print-files th:nth-child(3) { width: 16%; }
+  #print-files th:nth-child(4) { width: 36%; }
+  #print-files .actions { gap: 6px 8px; }
+  #print-files .nozzle-form { order: 2; flex-basis: 100%; margin-top: 3px; }
+  #print-files .nozzle-form label { display: block; margin-bottom: 4px; }
+  #print-files .nozzle-select { max-width: 100%; }
+}

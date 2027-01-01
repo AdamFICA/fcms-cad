@@ -912,6 +912,51 @@ function cad_print_material_filename(string $base, string $presetId): string {
 
 /** Record the actual print material on a newly saved generator project. */
 function cad_print_material_save(string $slug, string $dir, string $base, string $presetId): void {
+    cad_print_material_save_name($slug, $dir, $base, $presetId);
+    if (!function_exists('cad_nozzle_setups')) {
+        return;
+    }
+    $name = cad_print_material_filename($base, $presetId);
+    $src = $dir . '/print-files/' . $name;
+    if (!is_file($src)) {
+        return;
+    }
+    $g = cad_project_meta($slug)['generator'] ?? [];
+    $saved = is_array($g) ? cad_nozzle_valid($g['nozzle'] ?? null) : '';
+    $setup = $saved !== '' ? $saved : cad_nozzle_generator_request($_POST['nozzle'] ?? null);
+
+    // Apply the selected nozzle to this newly saved file, as a direct generator download does.
+    if (!cad_nozzle_is_default($setup)) {
+        $info = cad_print_info_format(cad_print_info_extract($src));
+        if ($info['setup'] !== $setup) {
+            $tmp = $src . '.nozzle.tmp';
+            $res = cad_nozzle_rewrite_zip($src, $tmp, $setup);
+            if (!$res['ok']) {
+                @unlink($tmp);
+                throw new RuntimeException('Could not apply the selected nozzle to the saved print file: ' . ($res['error'] ?? 'unknown error'));
+            }
+            $mode = fileperms($src);
+            if ($mode !== false) @chmod($tmp, $mode & 0777);
+            if (!rename($tmp, $src)) {
+                @unlink($tmp);
+                throw new RuntimeException('Could not write the saved print file.');
+            }
+        }
+    }
+    $newName = cad_nozzle_download_name($name, $setup);
+    if ($newName !== $name) {
+        if (!cad_3mf_name_ok($newName)) {
+            $suffix = cad_nozzle_setups()[$setup]['suffix'];
+            $stem = (string)preg_replace('/\.3mf$/i', '', $name);
+            $newName = substr($stem, 0, 121 - strlen($suffix)) . $suffix . '.3mf';
+        }
+        if (!rename($src, $dir . '/print-files/' . $newName)) {
+            throw new RuntimeException('Could not rename the saved print file for its nozzle.');
+        }
+    }
+}
+
+function cad_print_material_save_name(string $slug, string $dir, string $base, string $presetId): void {
     if (!cad_print_material_new_petg($presetId)) {
         return;
     }

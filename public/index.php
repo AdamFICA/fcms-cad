@@ -676,9 +676,11 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
         $body .= '<table><thead><tr><th>File</th><th>Size</th><th>Modified</th><th></th></tr></thead><tbody>';
         foreach ($prints as $pf) {
             $rel = $slug . '/print-files/' . $pf['name'];
-            $body .= '<tr><td>' . cad_h($pf['name']) . '</td><td>' . cad_h(cad_human_size((int)$pf['size'])) . '</td><td>' . cad_time((int)$pf['mtime']) . '</td><td class="actions">';
+            $printInfo = cad_print_info(CAD_DESIGNS . '/' . $rel);
+            $printFallback = cad_nozzle_project($slug);
+            $body .= '<tr><td>' . cad_h($pf['name']) . cad_print_info_html($printInfo) . '</td><td>' . cad_h(cad_human_size((int)$pf['size'])) . '</td><td>' . cad_time((int)$pf['mtime']) . '</td><td class="actions">';
             $body .= '<a class="btn" href="' . cad_h(cad_url('/download?kind=print&path=' . rawurlencode($rel))) . '">Download .3mf</a>';
-            $body .= cad_nozzle_selector(['kind' => 'print', 'path' => $rel], 'nozzle-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $pf['name']));
+            $body .= cad_nozzle_selector(['kind' => 'print', 'path' => $rel], 'nozzle-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $pf['name']), cad_nozzle_file_selection($printInfo, $printFallback));
             $body .= '<form class="inline" method="post" action="' . cad_h(cad_url('/print-file/delete')) . '" onsubmit="return confirm(\'Delete this .3mf file?\');">';
             $body .= '<input type="hidden" name="csrf" value="' . $csrf . '"><input type="hidden" name="project" value="' . cad_h($slug) . '"><input type="hidden" name="file" value="' . cad_h($pf['name']) . '">';
             $body .= '<button class="danger" type="submit">Delete</button></form></td></tr>';
@@ -697,7 +699,7 @@ if (preg_match('#^/project/([a-z0-9][a-z0-9_-]{0,62})$#', $path, $m)) {
     $body .= '</div>';
     $body .= '<div class="grid-forms">';
     $body .= '<div><h3>Generate with presets</h3>';
-    $body .= '<p class="muted">Pick the designs for each plate, choose a Bambu Studio preset (X2D 0.8 mm or 0.4 mm ASA), adjust slicer settings if needed, then save the .3mf to this project or download it for a one-off test slice. Missing or outdated STL exports are rebuilt automatically.</p>';
+    $body .= '<p class="muted">Pick the designs for each plate, choose a Bambu Studio preset (X2D 0.6 mm, 0.8 mm or 0.4 mm; ASA or PETG), adjust slicer settings if needed, then save the .3mf to this project or download it for a one-off test slice. Missing or outdated STL exports are rebuilt automatically.</p>';
     $body .= '</div><div><h3>Upload .3mf</h3>';
     $body .= '<form class="card wide" method="post" action="' . cad_h(cad_url('/print-file/upload')) . '" enctype="multipart/form-data">';
     $body .= '<input type="hidden" name="csrf" value="' . $csrf . '"><input type="hidden" name="project" value="' . cad_h($slug) . '">';
@@ -1459,7 +1461,11 @@ if ($path === '/print-file/generate' && $method === 'POST') {
             $overrides[$k] = $_POST[$k];
         }
     }
-    [$presetId, $overrides] = cad_print_nozzle_dialog($_POST, $presetId, $overrides);
+    $dialogInput = $_POST;
+    if (!array_key_exists('nozzle', $dialogInput)) {
+        $dialogInput['nozzle'] = cad_nozzle_project($slug);
+    }
+    [$presetId, $overrides] = cad_print_nozzle_dialog($dialogInput, $presetId, $overrides);
     $brimOverride = cad_3mf_dialog_brim_override($_POST);
     $resolved = cad_3mf_resolve_settings($presetId, $overrides);
     if (!$resolved['ok']) {
@@ -1815,8 +1821,15 @@ function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf)
     $presets = cad_3mf_presets_for_ui();
     $noBrimFiles = cad_3mf_no_brim_files($slug);
     $default = null;
+    $dialogNozzle = cad_nozzle_project($slug);
+    $dialogDiameter = cad_nozzle_setups()[$dialogNozzle]['diameter'];
+    $dialogDefaultPreset = match ($dialogDiameter) {
+        '0.8' => 'x2d-08-asa-fast',
+        '0.4' => 'x2d-04-asa-detail',
+        default => 'x2d-06-asa-fast',
+    };
     foreach ($presets as $p) {
-        if ($p['id'] === CAD_3MF_DEFAULT_PRESET) {
+        if ($p['id'] === $dialogDefaultPreset) {
             $default = $p;
         }
     }
@@ -1828,6 +1841,14 @@ function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf)
             if ($p['id'] === $savedGenerator['print_preset']) {
                 $default = $p;
                 $savedPetg = $p['id'];
+            }
+        }
+    }
+    if ($savedPetg !== '') {
+        $petgPreset = cad_print_nozzle_preset(['nozzle' => $dialogNozzle], $savedPetg);
+        if ($petgPreset !== $savedPetg) {
+            foreach ($presets as $p) {
+                if ($p['id'] === $petgPreset) $default = $p;
             }
         }
     }
@@ -1966,7 +1987,7 @@ function cad_3mf_dialog(string $slug, array $files, array $prints, string $csrf)
     $h .= '<p class="modal-status" id="status-3mf" role="status" aria-live="polite"></p>';
     $h .= '<div class="modal-actions">';
     $h .= '<button type="submit" name="mode" value="save" id="save-3mf">Save to Project</button>';
-    $h .= cad_nozzle_generator_field([], true);
+    $h .= cad_nozzle_generator_field(['nozzle' => $dialogNozzle], true);
     $h .= '<button type="submit" name="mode" value="download" id="download-3mf" class="secondary">Download Only</button>';
     $h .= '<button type="button" class="quiet-btn" data-close-3mf>Cancel</button>';
     $h .= '<span class="busy" id="busy-3mf" hidden><span class="spinner" aria-hidden="true"></span> Generating… exporting meshes with solidcraft-cli and packing the .3mf.</span>';

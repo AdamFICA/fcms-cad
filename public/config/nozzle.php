@@ -18,7 +18,7 @@
 const CAD_NOZZLE_DEFAULT = '08hf';
 // Default for fresh generator pages: 0.6 mm High Flow left (main), 0.6 mm Standard right (aux).
 const CAD_NOZZLE_GENERATOR_DEFAULT = '06hf';
-const CAD_NOZZLE_CACHE_VERSION = 4;
+const CAD_NOZZLE_CACHE_VERSION = 5;
 
 /**
  * Nozzle setups offered in the download selector.
@@ -44,6 +44,8 @@ function cad_nozzle_profiles(): array {
             'default_filament' => 'Bambu PLA Basic @BBL X2D 0.8 nozzle',
             'max_layer_height' => '0.56',
             'min_layer_height' => '0.16',
+            'line_widths' => ['line_width' => '0.84', 'outer_wall_line_width' => '0.82', 'inner_wall_line_width' => '0.86', 'top_surface_line_width' => '0.82', 'sparse_infill_line_width' => '0.86', 'internal_solid_infill_line_width' => '0.86', 'initial_layer_line_width' => '0.90', 'initial_layer_infill_line_width' => '0.90', 'support_line_width' => '0.82', 'skeleton_infill_line_width' => '0.86', 'skin_infill_line_width' => '0.86'],
+            'outer_wall' => 0.82,
         ],
         '0.6' => [
             'printer' => 'Bambu Lab X2D 0.6 nozzle',
@@ -109,27 +111,28 @@ function cad_nozzle_download_name(string $name, string $setup): string {
     return preg_replace('/\.3mf$/i', '', $name) . $suffix . '.3mf';
 }
 
-/** Selector shown next to a print-file download link. $hidden: query fields for /download. */
-function cad_nozzle_selector(array $hidden, string $id): string {
+/** Conversion control shown next to a print-file download link. $hidden: query fields for /download. */
+function cad_nozzle_selector(array $hidden, string $id, string $selected = ''): string {
+    $selected = cad_nozzle_generator_request($selected);
+    $hidden['nozzle_convert'] = '1';
     $h = '<form class="inline nozzle-form" method="get" action="' . cad_h(cad_url('/download')) . '">';
     foreach ($hidden as $k => $v) {
         $h .= '<input type="hidden" name="' . cad_h((string)$k) . '" value="' . cad_h((string)$v) . '">';
     }
-    $h .= '<label class="small" for="' . cad_h($id) . '">Nozzles</label> ';
+    $h .= '<label class="small" for="' . cad_h($id) . '">Re-slice for another nozzle:</label> ';
     $h .= '<select name="nozzle" id="' . cad_h($id) . '" class="nozzle-select">';
     foreach (cad_nozzle_setups() as $sid => $s) {
-        $h .= '<option value="' . cad_h($sid) . '"' . ($sid === CAD_NOZZLE_DEFAULT ? ' selected' : '') . '>' . cad_h($s['label']) . '</option>';
+        $label = (string)preg_replace('/ \(default\)$/', '', $s['label']);
+        $h .= '<option value="' . cad_h($sid) . '"' . ($sid === $selected ? ' selected' : '') . '>' . cad_h($label) . '</option>';
     }
-    $h .= '</select> <button type="submit" class="secondary small">Download</button></form>';
+    $h .= '</select> <button type="submit" class="secondary small">Build for this nozzle</button></form>';
     return $h;
 }
 
 /** Selector for a generator form (posted as nozzle with the Download .3MF action).
- *  $projectDialog: the .3mf dialog of an existing project keeps its previous default. */
+ *  Both generators and the .3mf dialog fall back to the current default, 0.6 HF. */
 function cad_nozzle_generator_field(array $in = [], bool $projectDialog = false): string {
-    $selected = $projectDialog
-        ? cad_nozzle_request($in['nozzle'] ?? null)
-        : cad_nozzle_generator_request($in['nozzle'] ?? null);
+    $selected = cad_nozzle_generator_request($in['nozzle'] ?? null);
     $h = '<label class="small nozzle-gen" for="gen-nozzle">Nozzles <select name="nozzle" id="gen-nozzle">';
     foreach (cad_nozzle_setups() as $sid => $s) {
         $h .= '<option value="' . cad_h($sid) . '"' . ($sid === $selected ? ' selected' : '') . '>' . cad_h($s['label']) . '</option>';
@@ -260,10 +263,16 @@ function cad_nozzle_fmt(float $v): string {
 /** Map a filament preset name from the 0.8 mm X2D to another nozzle size. */
 function cad_nozzle_filament_name(string $name, string $dia): string {
     if ($name === '' || $dia === '0.8') {
+        if (preg_match('/^(.*) @BBL X2D(?: 0\.[468] nozzle)?$/', $name, $m) && str_contains($m[1], 'PETG')) {
+            return $m[1] . ' @BBL X2D 0.8 nozzle';
+        }
+        if (preg_match('/^(.*) @BBL X2D 0\.[46] nozzle$/', $name, $m)) {
+            return $m[1] . ' @BBL X2D';
+        }
         return $name;
     }
-    if (str_ends_with($name, ' @BBL X2D 0.8 nozzle')) {
-        $base = substr($name, 0, -strlen(' 0.8 nozzle'));
+    if (preg_match('/^(.* @BBL X2D) 0\.[468] nozzle$/', $name, $m)) {
+        $base = $m[1];
     } elseif (str_ends_with($name, ' @BBL X2D')) {
         $base = $name;
     } else {
@@ -285,6 +294,9 @@ function cad_nozzle_process_name(string $dia, float $layer): string {
             return '0.24mm Balanced Quality @BBL X2D 0.6 nozzle';
         }
         return '0.30mm Standard @BBL X2D 0.6 nozzle';
+    }
+    if ($dia === '0.8') {
+        return $layer <= 0.3201 ? '0.32mm Balanced Quality @BBL X2D 0.8 nozzle' : '0.40mm Standard @BBL X2D 0.8 nozzle';
     }
     return '';
 }
@@ -503,6 +515,7 @@ function cad_nozzle_transform_config(string $json, string $setup): array {
         }
         if (isset($doc['inherits_group']) && is_array($doc['inherits_group'])) {
             $g = $doc['inherits_group'];
+            $lastInherited = end($g);
             if (isset($g[0]) && (string)$g[0] !== '' && $newProc !== '') {
                 $g[0] = $newProc;
             }
@@ -511,7 +524,7 @@ function cad_nozzle_transform_config(string $json, string $setup): array {
                     $g[$i] = cad_nozzle_filament_name((string)$v, $dia);
                 }
             }
-            if ((string)($g[count($g) - 1] ?? '') === $srcProf['printer']) {
+            if ((string)$lastInherited === $srcProf['printer']) {
                 $g[count($g) - 1] = $prof['printer'];
             }
             $set['inherits_group'] = array_values($g);
@@ -746,7 +759,19 @@ function cad_nozzle_cached_bytes(string $bytes, string $setup): array {
  * Serve a stored print file for a setup. Default setup sends the stored file unchanged.
  */
 function cad_nozzle_send(string $src, string $name, string $setup): void {
-    if (cad_nozzle_is_default($setup)) {
+    $explicit = cad_nozzle_explicit_conversion();
+    if ($explicit) {
+        if (cad_nozzle_valid($_GET['nozzle'] ?? null) === '') {
+            http_response_code(400);
+            header('Content-Type: text/plain; charset=utf-8');
+            echo 'Unknown nozzle setup.';
+            return;
+        }
+        if ((cad_print_info($src)['setup'] ?? '') === $setup) {
+            cad_send_file($src, $name, true);
+            return;
+        }
+    } elseif (cad_nozzle_is_default($setup)) {
         cad_send_file($src, $name, true);
         return;
     }
@@ -757,7 +782,8 @@ function cad_nozzle_send(string $src, string $name, string $setup): void {
         echo 'Could not prepare this print file for that nozzle setup: ' . ($res['error'] ?? 'unknown error');
         return;
     }
-    cad_send_file($res['path'], cad_nozzle_download_name($name, $setup), true);
+    $download = $explicit ? cad_nozzle_conversion_name($name, $setup) : cad_nozzle_download_name($name, $setup);
+    cad_send_file($res['path'], $download, true);
 }
 
 /**
@@ -768,6 +794,9 @@ function cad_nozzle_apply_generated(string $path, string $name, bool $projectDia
     $setup = $projectDialog
         ? cad_nozzle_request($_POST['nozzle'] ?? null)
         : cad_nozzle_generator_request($_POST['nozzle'] ?? null);
+    if ($projectDialog && !array_key_exists('nozzle', $_POST) && is_string($_POST['project'] ?? null)) {
+        $setup = cad_nozzle_project($_POST['project']);
+    }
     if (cad_nozzle_is_default($setup) || !is_file($path)) {
         return $name;
     }
@@ -778,4 +807,231 @@ function cad_nozzle_apply_generated(string $path, string $name, bool $projectDia
     }
     @unlink($tmp);
     return $name;
+}
+
+// ---------------------------------------------------------------- stored print-file information
+
+/** Valid setup id, or ''. */
+function cad_nozzle_valid(mixed $v): string {
+    return is_string($v) && isset(cad_nozzle_setups()[$v]) ? $v : '';
+}
+
+/** The nozzle saved with a project, falling back to the current default. */
+function cad_nozzle_project(string $slug, ?array $meta = null): string {
+    if ($meta === null) {
+        $meta = $slug !== '' && cad_slug_ok($slug) ? cad_project_meta($slug) : [];
+    }
+    $g = is_array($meta['generator'] ?? null) ? $meta['generator'] : [];
+    $n = cad_nozzle_valid($g['nozzle'] ?? null);
+    return $n !== '' ? $n : CAD_NOZZLE_GENERATOR_DEFAULT;
+}
+
+/** Read only Metadata/project_settings.config from a .3mf path or byte string. */
+function cad_print_info_extract(?string $path, ?string $bytes = null): ?array {
+    $fh = null;
+    try {
+        if ($bytes === null) {
+            if ($path === null) return null;
+            $fh = @fopen($path, 'rb');
+            if ($fh === false) return null;
+            $st = fstat($fh);
+            $len = (int)($st['size'] ?? 0);
+        } else {
+            $len = strlen($bytes);
+        }
+        if ($len < 22) return null;
+        $read = static function (int $off, int $n) use ($fh, $bytes, $len): ?string {
+            if ($off < 0 || $n < 0 || $off + $n > $len) return null;
+            if ($n === 0) return '';
+            if ($bytes !== null) return substr($bytes, $off, $n);
+            if ($fh === false || $fh === null || fseek($fh, $off) !== 0) return null;
+            $s = '';
+            while (strlen($s) < $n) {
+                $part = fread($fh, $n - strlen($s));
+                if ($part === false || $part === '') return null;
+                $s .= $part;
+            }
+            return $s;
+        };
+        $tailLen = min($len, 22 + 65535);
+        $tail = $read($len - $tailLen, $tailLen);
+        if ($tail === null) return null;
+        $eocd = -1;
+        for ($i = $tailLen - 22; $i >= 0; $i--) {
+            if ($tail[$i] === 'P' && substr($tail, $i, 4) === "PK\x05\x06") {
+                $cl = unpack('v', substr($tail, $i + 20, 2))[1];
+                if ($i + 22 + $cl <= $tailLen) {
+                    $eocd = $i;
+                    break;
+                }
+            }
+        }
+        if ($eocd < 0) return null;
+        $e = unpack('vdisk/vcdDisk/vdiskEntries/ventries/VcdSize/VcdOffset/vcommentLen', substr($tail, $eocd + 4, 18));
+        if ($e['entries'] === 0xFFFF || $e['cdOffset'] === 0xFFFFFFFF) return null;
+        $off = (int)$e['cdOffset'];
+        for ($n = 0; $n < $e['entries']; $n++) {
+            $hd = $read($off, 46);
+            if ($hd === null || substr($hd, 0, 4) !== "PK\x01\x02") return null;
+            $c = unpack('vmade/vver/vflag/vmethod/vmtime/vmdate/Vcrc/Vcsize/Vusize/vnameLen/vextraLen/vcommentLen/vdisk/viattr/Veattr/Vlocal', substr($hd, 4, 42));
+            $name = $read($off + 46, (int)$c['nameLen']);
+            $off += 46 + $c['nameLen'] + $c['extraLen'] + $c['commentLen'];
+            if ($name !== 'Metadata/project_settings.config') continue;
+            if ($c['usize'] > 16 * 1024 * 1024 || $c['csize'] > 16 * 1024 * 1024) return null;
+            $lh = $read((int)$c['local'], 30);
+            if ($lh === null || substr($lh, 0, 4) !== "PK\x03\x04") return null;
+            $l = unpack('vnameLen/vextraLen', substr($lh, 26, 4));
+            $raw = $read((int)$c['local'] + 30 + $l['nameLen'] + $l['extraLen'], (int)$c['csize']);
+            if ($raw === null) return null;
+            if ($c['method'] === 8) {
+                $raw = @gzinflate($raw);
+            } elseif ($c['method'] !== 0) {
+                return null;
+            }
+            if (!is_string($raw) || strlen($raw) !== $c['usize'] || (crc32($raw) & 0xFFFFFFFF) !== ($c['crc'] & 0xFFFFFFFF)) return null;
+            $doc = json_decode(preg_replace('/^\xEF\xBB\xBF/', '', $raw) ?? $raw, true);
+            return is_array($doc) ? $doc : null;
+        }
+        return null;
+    } catch (Throwable $ex) {
+        return null;
+    } finally {
+        if (is_resource($fh)) fclose($fh);
+    }
+}
+
+/** Format the settings stored in a print file. */
+function cad_print_info_format(?array $doc): array {
+    $empty = ['setup' => '', 'label' => 'No readable Bambu Studio print settings'];
+    if ($doc === null) return $empty;
+    $list = static function (mixed $v): array {
+        if (!is_array($v)) $v = $v === null ? [] : [$v];
+        return array_values(array_map(static fn($x) => is_scalar($x) ? trim((string)$x) : '', $v));
+    };
+    $dias = $list($doc['nozzle_diameter'] ?? null);
+    $flows = $list($doc['nozzle_volume_type'] ?? ($doc['extruder_nozzle_volume_type'] ?? null));
+    $normFlow = static function (string $f): string {
+        $k = strtolower(str_replace([' ', '_', '-'], '', $f));
+        if ($k === 'highflow' || $k === 'hf') return 'High Flow';
+        if ($k === 'standard' || $k === 'std') return 'Standard';
+        return $f;
+    };
+    $dias = array_map(static fn($d) => is_numeric($d) ? cad_nozzle_fmt((float)$d) : $d, $dias);
+    $flows = array_map($normFlow, $flows);
+    $parts = [];
+    $setup = '';
+    if (isset($dias[0]) && $dias[0] !== '') {
+        $noz = [];
+        foreach ($dias as $i => $d) {
+            $f = $flows[$i] ?? '';
+            $short = $f === 'High Flow' ? 'HF' : ($f === 'Standard' ? 'Std' : $f);
+            $noz[] = trim($d . ' ' . $short);
+        }
+        $parts[] = implode(' + ', $noz);
+        foreach (cad_nozzle_setups() as $sid => $s) {
+            if ($dias[0] === $s['diameter'] && ($flows[0] ?? '') === $s['flow'][0]) {
+                if (count($dias) < 2 || ($dias[1] === $s['diameter'] && ($flows[1] ?? '') === $s['flow'][1])) {
+                    $setup = $sid;
+                    break;
+                }
+            }
+        }
+    }
+    $materials = [];
+    foreach ($list($doc['filament_settings_id'] ?? null) as $f) {
+        if ($f === '') continue;
+        $base = trim(explode(' @', $f)[0]);
+        if (preg_match('/\b(ASA|ABS|PETG|PET-CF|PETG-CF|PLA|TPU|PVA|PC|PA|PA6|PAHT|PPA|PPS|HIPS|BVOH|PEI|PEEK)(?:-(?:CF|GF))?\b/i', $base, $m)) {
+            $materials[] = strtoupper($m[0]);
+        } else {
+            $materials[] = $base;
+        }
+    }
+    if (!$materials) {
+        foreach ($list($doc['filament_type'] ?? null) as $f) {
+            if ($f !== '') $materials[] = $f;
+        }
+    }
+    if ($materials) $parts[] = implode(' + ', array_values(array_unique($materials)));
+    $layer = $doc['layer_height'] ?? null;
+    if (is_scalar($layer) && trim((string)$layer) !== '') $parts[] = trim((string)$layer) . ' mm';
+    $preset = $doc['print_settings_id'] ?? null;
+    if (is_array($preset)) $preset = $preset[0] ?? '';
+    if (is_scalar($preset) && trim((string)$preset) !== '') {
+        $preset = trim((string)$preset);
+        $dash = strpos($preset, ' - CAD Repo ');
+        $parts[] = $dash !== false ? substr($preset, $dash + 3) : $preset;
+    }
+    return $parts ? ['setup' => $setup, 'label' => implode(' · ', $parts)] : $empty;
+}
+
+function cad_print_info_cache(string $key, string $stamp, callable $load, bool $persistent = true): array {
+    static $memory = [];
+    $id = hash('sha256', $key);
+    if (isset($memory[$id]) && $memory[$id]['stamp'] === $stamp) {
+        return $memory[$id]['info'];
+    }
+    $dir = CAD_EXPORTS . '/.print-info-cache';
+    $file = $dir . '/' . $id . '.json';
+    if ($persistent && is_file($file)) {
+        $cached = json_decode((string)@file_get_contents($file), true);
+        if (is_array($cached) && ($cached['stamp'] ?? null) === $stamp && is_array($cached['info'] ?? null)
+            && isset($cached['info']['setup'], $cached['info']['label'])) {
+            $memory[$id] = ['stamp' => $stamp, 'info' => $cached['info']];
+            return $cached['info'];
+        }
+    }
+    $info = $load();
+    $memory[$id] = ['stamp' => $stamp, 'info' => $info];
+    if ($persistent && (is_dir($dir) || @mkdir($dir, 0775, true) || is_dir($dir))) {
+        $tmp = $file . '.' . bin2hex(random_bytes(4)) . '.tmp';
+        $json = json_encode(['stamp' => $stamp, 'info' => $info], JSON_UNESCAPED_UNICODE);
+        if ($json === false || @file_put_contents($tmp, $json) === false || !@rename($tmp, $file)) {
+            @unlink($tmp);
+        }
+    }
+    return $info;
+}
+
+/** Contents of a stored print file, cached by the file's modification time. */
+function cad_print_info(string $path): array {
+    clearstatcache(true, $path);
+    $st = @stat($path);
+    if ($st === false || !is_file($path)) return cad_print_info_format(null);
+    $stamp = 'v1:' . $st['mtime'] . ':' . $st['size'] . ':' . $st['ino'] . ':' . $st['ctime'];
+    return cad_print_info_cache('file:' . $path, $stamp, static fn() => cad_print_info_format(cad_print_info_extract($path)));
+}
+
+/** Contents of a print file in a revision snapshot. */
+function cad_print_info_revision(string $slug, string $commit, string $rel): array {
+    if ($commit === '') return cad_print_info(CAD_DESIGNS . '/' . $slug . '/' . $rel);
+    $full = cad_rev_full_commit($commit);
+    if ($full === '') return cad_print_info_format(null);
+    return cad_print_info_cache('revision:' . $slug . '/' . $rel . '@' . $full, 'v1', static function () use ($slug, $full, $rel): array {
+        $data = cad_rev_read($slug, $full, $rel);
+        return cad_print_info_format($data === null ? null : cad_print_info_extract(null, $data));
+    });
+}
+
+function cad_print_info_html(array $info): string {
+    return '<div class="muted small print-file-info" style="margin-top:3px">' . cad_h((string)($info['label'] ?? '')) . '</div>';
+}
+
+/** Fallback chain for a per-file conversion control. */
+function cad_nozzle_file_selection(array $info, string $fallback): string {
+    $n = cad_nozzle_valid($info['setup'] ?? null);
+    if ($n !== '') return $n;
+    $n = cad_nozzle_valid($fallback);
+    return $n !== '' ? $n : CAD_NOZZLE_GENERATOR_DEFAULT;
+}
+
+/** Replace an existing nozzle suffix when converting a newly named print file. */
+function cad_nozzle_conversion_name(string $name, string $setup): string {
+    $base = (string)preg_replace('/\.3mf$/i', '', $name);
+    $base = (string)preg_replace('/-0\.(?:8std|[64](?:hf|std))$/i', '', $base);
+    return cad_nozzle_download_name($base . '.3mf', $setup);
+}
+
+function cad_nozzle_explicit_conversion(): bool {
+    return ($_GET['nozzle_convert'] ?? null) === '1';
 }

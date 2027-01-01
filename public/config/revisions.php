@@ -725,7 +725,18 @@ function cad_revision_download(): void {
         }
         $nozzle = cad_nozzle_request($_GET['nozzle'] ?? null);
         $nozzleName = null;
-        if (!cad_nozzle_is_default($nozzle) && cad_rev_kind($rel) === 'print' && preg_match('/\.3mf$/i', $rel)) {
+        $convertNozzle = !cad_nozzle_is_default($nozzle);
+        if (cad_nozzle_explicit_conversion() && cad_rev_kind($rel) === 'print' && preg_match('/\.3mf$/i', $rel)) {
+            if (cad_nozzle_valid($_GET['nozzle'] ?? null) === '') {
+                http_response_code(400);
+                header('Content-Type: text/plain; charset=utf-8');
+                echo 'Unknown nozzle setup.';
+                exit;
+            }
+            $actualInfo = cad_print_info_format(cad_print_info_extract(null, $data));
+            $convertNozzle = $actualInfo['setup'] !== $nozzle;
+        }
+        if ($convertNozzle && cad_rev_kind($rel) === 'print' && preg_match('/\.3mf$/i', $rel)) {
             $conv = cad_nozzle_cached_bytes($data, $nozzle);
             if (!$conv['ok']) {
                 http_response_code(422);
@@ -734,7 +745,7 @@ function cad_revision_download(): void {
                 exit;
             }
             $data = (string)file_get_contents($conv['path']);
-            $nozzleName = cad_nozzle_download_name($name, $nozzle);
+            $nozzleName = cad_nozzle_explicit_conversion() ? cad_nozzle_conversion_name($name, $nozzle) : cad_nozzle_download_name($name, $nozzle);
         }
         $mime = cad_mime($name);
         if ($inline && !in_array($mime, ['image/png', 'image/jpeg', 'image/webp'], true)) {
@@ -928,7 +939,20 @@ function cad_rev_files_table(string $slug, array $rev, array $tree, string $comm
                 $h .= ' <span class="muted small">(source only)</span>';
             }
             if ($k === 'print' && preg_match('/\.3mf$/i', $f['rel'])) {
-                $h .= ' ' . cad_nozzle_selector(['kind' => 'revision', 'project' => $slug, 'rev' => $label, 'path' => $f['rel']], 'nozzle-rev-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $f['rel']));
+                $printInfo = cad_print_info_revision($slug, $commit, $f['rel']);
+                $h .= '<br>' . cad_print_info_html($printInfo);
+                if (!isset($revPrintFallback)) {
+                    $revPrintMeta = null;
+                    if ($commit !== '') {
+                        $revPrintText = array_key_exists('project.json', $tree) ? cad_rev_read($slug, $commit, 'project.json') : null;
+                        $revPrintMeta = $revPrintText !== null ? json_decode($revPrintText, true) : [];
+                        if (!is_array($revPrintMeta)) $revPrintMeta = [];
+                    }
+                    $revPrintFallback = cad_nozzle_project($slug, $revPrintMeta);
+                }
+                $revPrintHidden = ['kind' => 'revision', 'project' => $slug, 'rev' => $label, 'path' => $f['rel']];
+                if ($commit !== '') $revPrintHidden['commit'] = $commit;
+                $h .= ' ' . cad_nozzle_selector($revPrintHidden, 'nozzle-rev-' . preg_replace('/[^A-Za-z0-9_-]/', '-', $f['rel']), cad_nozzle_file_selection($printInfo, $revPrintFallback));
             }
             if ($k === 'source' && !empty($f['can_sc']) && ($editorLink = cad_rev_editor_link($slug, $label, $f['name'])) !== '') {
                 if (str_ends_with(strtolower($f['rel']), '.sc')) {

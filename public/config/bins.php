@@ -1632,12 +1632,14 @@ function cad_bin_unstage(string $id): void {
     cad_rmdir_tree(CAD_EXPORTS . '/' . $id);
 }
 
-function cad_bin_build(string $json, string $out, bool $sc = false): array {
+function cad_bin_build(string $json, string $out, bool $sc = false, string $gen = 'bin'): array {
     $argv = $sc ? [CAD_CLI, 'run', $json, '--save', $out, '--validation', 'off'] : [CAD_CLI, 'run', $json, '--out', $out, '--validation', 'off'];
+    $t0 = microtime(true);
     $run = cad_proc($argv, dirname($json), CAD_BUILD_TIMEOUT);
+    $elapsed = microtime(true) - $t0;
     if ($run['code'] !== 0 || !is_file($out) || filesize($out) < 16) {
         if (!empty($run['timed_out'])) {
-            return ['ok' => false, 'error' => cad_job_timeout_message('bin')];
+            return ['ok' => false, 'error' => cad_job_timeout_message($gen, $elapsed)];
         }
         $msg = trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']);
         return ['ok' => false, 'error' => 'SolidCraft could not build the bin.' . ($msg !== '' ? ' ' . mb_substr($msg, 0, 400) : '')];

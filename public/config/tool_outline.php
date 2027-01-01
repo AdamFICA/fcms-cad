@@ -1046,7 +1046,7 @@ function cad_to_handle_post(array $user): string {
         cad_job_stage_safe('Building with solidcraft-cli', 10, $action === 'save' ? ['build', 'pack', 'save'] : ($action === '3mf' ? ['build', 'pack'] : ['build']));
         if ($action === 'render' || $action === 'stl') {
             $stl = $tmp . '/' . $base . '.stl';
-            $b = cad_bin_build($json, $stl);
+            $b = cad_bin_build($json, $stl, false, 'tool-outline');
             if (!$b['ok']) return str_replace('the bin', 'the tool outline bin', $b['error']);
             if ($action === 'stl') { cad_job_deliver($stl, $base . '.stl', 'model/stl'); return ''; }
             cad_job_stage_safe('Rendering preview', 75, ['build']);
@@ -1084,7 +1084,7 @@ function cad_to_handle_post(array $user): string {
             cad_rmdir_tree($dir); return 'Could not create the project folder.';
         }
         $sc = $tmp . '/' . $base . '.sc';
-        $b = cad_bin_build($json, $sc, true);
+        $b = cad_bin_build($json, $sc, true, 'tool-outline');
         $params = cad_fuzzy_skin_params(cad_to_params($s), $_POST);
         $params['print_preset'] = $presetId;
         $ok = copy($json, $dir . '/' . $base . '.json')
@@ -1677,80 +1677,114 @@ function cad_to_fillet_contours(string $mask, int $w, int $h): array {
  * top[k]: outward offset for top slice k (k = 0 bottom of the fillet ... ), floor[k]: opening at floor slice k.
  */
 function cad_to_fillet_layers(array $pocket, float $rt, float $rf, float $step = 0.25): array {
-    $res = 0.1;
+    $res = 0.15;
     $pad = max($rt, 0.0) + 2.0;
     [$mask, $w, $h, $ox, $oy] = cad_to_fillet_raster([$pocket], $pad, $res);
-    if ($w * $h > 16000000) {
+    if ($w * $h > 9000000) {
         $res = 0.2;
         [$mask, $w, $h, $ox, $oy] = cad_to_fillet_raster([$pocket], $pad, $res);
     }
+    $len = $w * $h;
+
+    // 1-pass 4-neighbor spike smoother: removes 1-pixel staircase teeth from chamfer quantization
+    // that otherwise escape Douglas-Peucker simplification and explode polygon vertex counts.
+    $smooth = static function (string $mk) use ($w, $h): string {
+        $out = $mk;
+        for ($y = 1; $y < $h - 1; $y++) {
+            $row = $y * $w;
+            for ($x = 1; $x < $w - 1; $x++) {
+                $i = $row + $x;
+                $n4 = ($mk[$i - 1] === "\1" ? 1 : 0)
+                    + ($mk[$i + 1] === "\1" ? 1 : 0)
+                    + ($mk[$i - $w] === "\1" ? 1 : 0)
+                    + ($mk[$i + $w] === "\1" ? 1 : 0);
+                if ($mk[$i] === "\1" && $n4 <= 1) $out[$i] = "\0";
+                elseif ($mk[$i] !== "\1" && $n4 >= 3) $out[$i] = "\1";
+            }
+        }
+        return $out;
+    };
+
     $toMm = static function (array $contours) use ($ox, $oy, $res): array {
         $polys = [];
+        $eps = max(0.18, 1.2 * $res);
         foreach ($contours as $c) {
             $pts = [];
             foreach ($c as [$gx, $gy]) $pts[] = [$ox + $gx * $res, $oy + $gy * $res];
-            $s = cad_to_simplify_closed($pts, 0.12);
+            $s = cad_to_simplify_closed($pts, $eps);
             if (count($s) >= 3 && abs(cad_to_area($s)) > 0.5) $polys[] = $s;
         }
         return $polys;
     };
+
     $result = ['top' => [], 'floor' => [], 'res' => $res];
-    $len = $w * $h;
+    // Offsets smaller than ~1 pixel are visually identical to the straight wall and trigger
+    // chamfer quantization zigzags; skip them and let the main straight cut cover their Z band.
+    $minOff = max(0.12, 1.05 * $res);
+
     if ($rt > 0.01) {
         $dOut = cad_to_fillet_chamfer($mask, $w, $h, true); // distance to pocket, for outside pixels
-        $m = max(2, (int)ceil($rt / $step - 1e-9));
-        $result['steps_top'] = $m;
+        $m = max(3, min(6, (int)ceil($rt / 0.45) + 1));
+        $bands = [];
         for ($k = 0; $k < $m; $k++) {
-            // slice k spans u in [k, k+1]/m * Rt below the rim; use the middle
-            // Sample the top of the slice so the rim opens to the full radius.
-            $u = $k / $m * $rt;
-            $e = $rt - sqrt(max(0.0, $rt * $rt - ($u - $rt) * ($u - $rt)));
-            $lim = $e / $res * 5.0 + 2.5; // pixel centre to boundary ~ half a pixel
+            // Equal-angle quarter-circle bands from rim (phi=pi/2) down to straight wall (phi=0)
+            $phiHi = (M_PI / 2) * ($m - $k) / $m;
+            $phiLo = (M_PI / 2) * ($m - $k - 1) / $m;
+            $zHi = $rt * sin($phiHi);
+            $zLo = $rt * sin($phiLo);
+            $phiSample = ($k === 0) ? (M_PI / 2) : ($phiLo + 0.65 * ($phiHi - $phiLo));
+            $e = $rt * (1.0 - cos($phiSample));
+            if ($e < $minOff) continue;
+            $lim = $e / $res * 5.0 + 2.5;
             $mk = $mask;
-            if ($e > 0.005) {
-                for ($i = 0; $i < $len; $i++) {
-                    if ($mk[$i] !== "\1" && $dOut[$i] <= $lim) $mk[$i] = "\1";
-                }
+            for ($i = 0; $i < $len; $i++) {
+                if ($mk[$i] !== "\1" && $dOut[$i] <= $lim) $mk[$i] = "\1";
             }
-            $result['top'][$k] = $toMm(cad_to_fillet_contours($mk, $w, $h));
+            $mk = $smooth($mk);
+            $polys = $toMm(cad_to_fillet_contours($mk, $w, $h));
+            if ($polys) $bands[] = ['z_lo' => $zLo, 'z_hi' => $zHi, 'polys' => $polys, 'is_rim' => ($k === 0)];
         }
         unset($dOut);
+        $result['top'] = $bands;
     }
+
     if ($rf > 0.01) {
         $dIn = cad_to_fillet_chamfer($mask, $w, $h, false); // distance to outside, for inside pixels
-        $n = max(2, (int)ceil($rf / $step - 1e-9));
-        $result['steps_floor'] = $n;
+        $n = max(3, min(6, (int)ceil($rf / 0.45) + 1));
         $keep = 0.3; // mm of half-width that always stays open in thin features
+        $bands = [];
+        // Top-down: from wall tangent (phi=0, z=zb+rf) down to floor (phi=pi/2, z=zb)
         for ($k = 0; $k < $n; $k++) {
-            // Sample the bottom of the slice so the floor opening shrinks by the full radius.
-            $hh = $k / $n * $rf;
-            $inset = $rf - sqrt(max(0.0, $rf * $rf - ($hh - $rf) * ($hh - $rf)));
+            $phiLo = (M_PI / 2) * $k / $n;
+            $phiHi = (M_PI / 2) * ($k + 1) / $n;
+            $zHi = $rf * (1.0 - sin($phiLo));
+            $zLo = $rf * (1.0 - sin($phiHi));
+            $phiSample = ($k === $n - 1) ? (M_PI / 2) : ($phiLo + 0.65 * ($phiHi - $phiLo));
+            $inset = $rf * (1.0 - cos($phiSample));
+            if ($inset < $minOff) continue;
             $mk = str_repeat("\0", $len);
-            if ($inset < 0.005) {
-                $mk = $mask;
-            } else {
-                $win = (int)ceil($inset / $res) + 1;
-                $local = cad_to_fillet_maxfilter($dIn, $w, $h, $win);
-                for ($i = 0; $i < $len; $i++) {
-                    if ($mask[$i] !== "\1") continue;
-                    $half = $local[$i] / 5.0 * $res; // local half-width estimate
-                    $allow = min($inset, max(0.0, $half - $keep));
-                    // distance from pixel centre to boundary
-                    $dist = $dIn[$i] / 5.0 * $res;
-                    if ($dist > $allow + 0.5 * $res) $mk[$i] = "\1";
-                }
-                unset($local);
+            $win = (int)ceil($inset / $res) + 1;
+            $local = cad_to_fillet_maxfilter($dIn, $w, $h, $win);
+            for ($i = 0; $i < $len; $i++) {
+                if ($mask[$i] !== "\1") continue;
+                $half = $local[$i] / 5.0 * $res;
+                $allow = min($inset, max(0.0, $half - $keep));
+                $dist = $dIn[$i] / 5.0 * $res;
+                if ($dist > $allow + 0.5 * $res) $mk[$i] = "\1";
             }
-            $result['floor'][$k] = $toMm(cad_to_fillet_contours($mk, $w, $h));
+            unset($local);
+            $mk = $smooth($mk);
+            $polys = $toMm(cad_to_fillet_contours($mk, $w, $h));
+            if ($polys) $bands[] = ['z_lo' => $zLo, 'z_hi' => $zHi, 'polys' => $polys];
         }
         unset($dIn);
+        $result['floor'] = $bands;
     }
     return $result;
 }
 
 /**
- * Append the pocket cuts (main cut plus fillet layers) for one pocket.
- * $zb pocket floor, $H bin top surface (rim), $top overall top including lip.
+ * Emit sketch + extrude cut commands for one pocket with optional top and floor fillets.
  */
 function cad_to_fillet_pocket_cuts(array $pocket, float $zb, float $H, float $top, float $rt, float $rf, string $name, callable $add): void {
     $mm = 'cad_bin_mm';
@@ -1772,32 +1806,26 @@ function cad_to_fillet_pocket_cuts(array $pocket, float $zb, float $H, float $to
     }
     $L = cad_to_fillet_layers($pocket, $rt, $rf);
     $ov = 0.01;
-    // Main straight cut between the floor fillet and the top fillet.
-    $z0 = $zb + ($rf > 0.01 ? $rf : 0.0);
-    $z1 = $rt > 0.01 ? $H - $rt : $top + 1.0;
+    // Straight cut spans from top of highest floor band up to bottom of lowest top band.
+    $z0 = !empty($L['floor']) ? ($zb + $L['floor'][0]['z_hi']) : $zb;
+    $z1 = !empty($L['top']) ? (($H - $rt) + $L['top'][count($L['top']) - 1]['z_lo']) : ($top + 1.0);
+    // Cut top bands first (top-down from the open rim), then main straight pocket, then floor bands top-down
+    // so every boolean cut opens into an already-cut region and never creates a closed internal cavity.
+    foreach ($L['top'] as $k => $b) {
+        $zBot = ($H - $rt) + $b['z_lo'];
+        $zTop = ($H - $rt) + $b['z_hi'];
+        $up = $b['is_rim'] ? ($top + 1.0 - $H) : $ov;
+        $polyCut($name . 'Top' . $k, $zBot - $ov, ($zTop - $zBot) + $ov + $up, $b['polys']);
+    }
     if ($z1 > $z0 + 0.001) {
-        $polyCut($name, $z0 - ($rf > 0.01 ? $ov : 0.0), $z1 - $z0 + ($rf > 0.01 ? $ov : 0.0) + ($rt > 0.01 ? $ov : 0.0), $nominal);
+        $hasFloor = !empty($L['floor']);
+        $hasTop = !empty($L['top']);
+        $polyCut($name, $z0 - ($hasFloor ? $ov : 0.0), $z1 - $z0 + ($hasFloor ? $ov : 0.0) + ($hasTop ? $ov : 0.0), $nominal);
     }
-    if ($rf > 0.01) {
-        $n = $L['steps_floor'];
-        for ($k = 0; $k < $n; $k++) {
-            $za = $zb + $k / $n * $rf;
-            $zbk = $zb + ($k + 1) / $n * $rf;
-            $polys = $L['floor'][$k] ?: [];
-            $polyCut($name . 'Floor' . $k, $za, $zbk - $za + $ov, $polys);
-        }
-    }
-    if ($rt > 0.01) {
-        $m = $L['steps_top'];
-        for ($k = 0; $k < $m; $k++) {
-            // k = 0 is the bottom slice of the top fillet
-            $zTop = $H - $k / $m * $rt;
-            $zBot = $H - ($k + 1) / $m * $rt;
-            $idx = $k; // top[0] is the slice nearest the rim
-            $polys = $L['top'][$idx] ?: $nominal;
-            $up = $k === 0 ? ($top + 1.0 - $H) : $ov; // top slice continues up through the lip
-            $polyCut($name . 'Top' . $k, $zBot - $ov, ($zTop - $zBot) + $ov + $up, $polys);
-        }
+    foreach ($L['floor'] as $k => $b) {
+        $za = $zb + $b['z_lo'];
+        $zbk = $zb + $b['z_hi'];
+        $polyCut($name . 'Floor' . $k, $za, ($zbk - $za) + $ov, $b['polys']);
     }
 }
 
@@ -1998,8 +2026,8 @@ function cad_to_scoop_seam_cuts_one(array $pocket, array $scoops, string $shape,
     $len = $w * $h;
     $P = str_repeat("\0", $len);
     cad_to_scoop_fill($P, $w, $h, $ox, $oy, $res, $pocket);
-    $dOut = ($rt > 0.01) ? cad_to_fillet_chamfer($P, $w, $h, true) : null;
     $dOutP = cad_to_fillet_chamfer($P, $w, $h, true);
+    $dOut = ($rt > 0.01) ? $dOutP : null;
     $dIn = ($rf > 0.01) ? cad_to_fillet_chamfer($P, $w, $h, false) : null;
     $rcPx = [];
     foreach ($scoops as $k => $c) $rcPx[$k] = cad_to_scoop_seam_radius((float)$c['r']);
@@ -2007,7 +2035,7 @@ function cad_to_scoop_seam_cuts_one(array $pocket, array $scoops, string $shape,
     // Slice boundaries.
     $zTop = $top + 1.0;
     $zs = [$zb];
-    $step = $shape === 'bowl' ? 1.0 : 0.6;
+    $step = $shape === 'bowl' ? 1.5 : 0.8;
     $marks = [$zb + $rf, $H - $rt, $H];
     if ($shape === 'filleted') {
         foreach ($scoops as $c) $marks[] = $zb + cad_to_scoop_floor_radius((float)$c['r'], $depth, $rt);
@@ -2101,7 +2129,7 @@ function cad_to_scoop_seam_cuts_one(array $pocket, array $scoops, string $shape,
         foreach (cad_to_fillet_contours($S, $w, $h) as $ct) {
             $pts = [];
             foreach ($ct as [$gx, $gy]) $pts[] = [$ox + $gx * $res, $oy + $gy * $res];
-            $sp = cad_to_simplify_closed($pts, 0.08);
+            $sp = cad_to_simplify_closed($pts, 0.14);
             if (count($sp) >= 3 && abs(cad_to_area($sp)) > 0.25) $polys[] = $sp;
         }
         $slices[] = $polys ?: null;

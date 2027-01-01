@@ -196,7 +196,7 @@ function cad_under(string $root, string $rel): ?string {
  * Hard limit for one solidcraft-cli run, in seconds. The largest supported
  * generator design (6x6 bit holder, dense spacing) measured about 165 s.
  */
-const CAD_BUILD_TIMEOUT = 240;
+const CAD_BUILD_TIMEOUT = 600;
 
 /** Kill a process and every descendant (depth first). */
 function cad_kill_tree(int $pid, int $signal = 9): void {

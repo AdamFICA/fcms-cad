@@ -600,18 +600,24 @@ function cad_job_current(): ?string {
     return is_string($id) ? $id : null;
 }
 
-function cad_job_timeout_message(string $gen): string {
+function cad_job_timeout_message(string $gen, ?float $elapsed = null): string {
     $limit = CAD_BUILD_TIMEOUT;
+    $prefix = ($elapsed !== null && $elapsed > 0)
+        ? 'The build stopped after ' . (int)round($elapsed) . ' seconds (limit ' . $limit . ' s).'
+        : 'The build took longer than ' . $limit . ' seconds and was stopped.';
     if ($gen === 'bit-holder') {
-        return 'The build took longer than ' . $limit . ' seconds and was stopped. Try a smaller grid, fewer columns or rows, or turn off the Gridfinity foot magnet holes.';
+        return $prefix . ' Try a smaller grid, fewer columns or rows, or turn off the Gridfinity foot magnet holes.';
     }
     if ($gen === 'bin') {
-        return 'The build took longer than ' . $limit . ' seconds and was stopped. Try a smaller grid, fewer compartments, or turn off magnet holes.';
+        return $prefix . ' Try a smaller grid, fewer compartments, or turn off magnet holes.';
+    }
+    if ($gen === 'tool-outline') {
+        return $prefix . ' Try a smaller grid, fewer tools in one bin, Straight finger scoops, or smaller pocket fillets.';
     }
     if ($gen === 'brackets') {
-        return 'The build took longer than ' . $limit . ' seconds and was stopped. Try fewer brackets per plate.';
+        return $prefix . ' Try fewer brackets per plate.';
     }
-    return 'The build took longer than ' . $limit . ' seconds and was stopped.';
+    return $prefix;
 }
 
 /**

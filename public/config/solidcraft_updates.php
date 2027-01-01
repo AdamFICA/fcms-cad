@@ -284,7 +284,38 @@ function cad_sc_update_js(): string {
   var box = document.getElementById('sc-update-progress');
   if (!box) return;
   var statusBase = form ? form.getAttribute('data-status') : null;
+  var timerEl = null;
+  var timerId = null;
+  var timeState = null;
+  var localStart = null;
+  var localStage = null;
+  var localStageStart = 0;
+  function now() { return (window.performance && window.performance.now) ? window.performance.now() : Date.now(); }
+  function fmt(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return (h ? h + 'h ' : '') + (h || m ? m + 'm ' : '') + s + 's';
+  }
+  function tick() {
+    if (!timerEl || !timeState) return;
+    var delta = timeState.running ? Math.max(0, (now() - timeState.at) / 1000) : 0;
+    timerEl.textContent = 'Elapsed: ' + fmt(timeState.total + delta) +
+      (timeState.running ? ' \u00b7 Current step: ' + fmt(timeState.step + delta) : '');
+  }
+  function stopTimer() {
+    if (timerId !== null) {
+      clearInterval(timerId);
+      timerId = null;
+    }
+  }
   function render(job) {
+    var t = now();
+    if (localStart === null) localStart = t;
+    var stageKey = (job.stage || job.state || '') + '|' + (job.percent || 0);
+    if (localStage !== stageKey) {
+      localStage = stageKey;
+      localStageStart = t;
+    }
     box.hidden = false;
     var pct = Math.max(0, Math.min(100, parseInt(job.percent || 0, 10)));
     box.innerHTML = '';
@@ -298,6 +329,22 @@ function cad_sc_update_js(): string {
     fill.style.width = pct + '%';
     bar.appendChild(fill);
     box.appendChild(bar);
+    var active = job.state !== 'done' && job.state !== 'failed';
+    timerEl = document.createElement('p');
+    timerEl.className = 'muted small sc-elapsed';
+    box.appendChild(timerEl);
+    timeState = {
+      at: t,
+      running: active,
+      total: typeof job.elapsed === 'number' ? job.elapsed : (t - localStart) / 1000,
+      step: typeof job.stage_elapsed === 'number' ? job.stage_elapsed : (t - localStageStart) / 1000
+    };
+    tick();
+    if (active) {
+      if (timerId === null) timerId = setInterval(tick, 1000);
+    } else {
+      stopTimer();
+    }
     if (job.state === 'failed') {
       var e = document.createElement('p');
       e.className = 'flash err';
@@ -307,7 +354,7 @@ function cad_sc_update_js(): string {
   }
   function poll(id) {
     if (!statusBase) return;
-    fetch(statusBase + encodeURIComponent(id), {credentials: 'same-origin', headers: {'Accept': 'application/json'}})
+    fetch(statusBase + encodeURIComponent(id), {credentials: 'same-origin', headers: {'Accept': 'application/json'}, cache: 'no-store'})
       .then(function (r) { return r.json(); })
       .then(function (job) {
         render(job);
@@ -332,6 +379,9 @@ function cad_sc_update_js(): string {
       if (btn) btn.disabled = true;
       var data = new FormData(form);
       data.append('ajax', '1');
+      localStart = null;
+      localStage = null;
+      render({state: 'running', stage: 'Starting update', percent: 1});
       fetch(form.getAttribute('action'), {method: 'POST', body: data, credentials: 'same-origin', headers: {'Accept': 'application/json'}})
         .then(function (r) { return r.json(); })
         .then(function (res) {
@@ -420,6 +470,40 @@ function cad_sc_install(string $from, string $to): bool {
     if (!@rename($tmp, $to)) {
         @unlink($tmp);
         return false;
+    }
+    return true;
+}
+
+/** Whether the build command wrote a complete measurement, so a separate eval is unnecessary. */
+function cad_sc_run_measurement_ok(string $path): bool {
+    if (!is_file($path)) {
+        return false;
+    }
+    $m = json_decode((string)file_get_contents($path), true);
+    if (!is_array($m) || !isset($m['bodies']) || !is_array($m['bodies']) || !array_is_list($m['bodies']) || !empty($m['error'])) {
+        return false;
+    }
+    if (isset($m['body_count']) && (int)$m['body_count'] !== count($m['bodies'])) {
+        return false;
+    }
+    if (!empty($m['total']['open_bodies_skipped'])) {
+        return false;
+    }
+    foreach ($m['bodies'] as $b) {
+        if (!is_array($b) || !isset($b['volume_mm3']) || !is_numeric($b['volume_mm3']) || !is_finite((float)$b['volume_mm3'])) {
+            return false;
+        }
+        foreach (['min', 'max'] as $side) {
+            $v = $b['bbox'][$side] ?? null;
+            if (!is_array($v)) {
+                return false;
+            }
+            for ($k = 0; $k < 3; $k++) {
+                if (!isset($v[$k]) || !is_numeric($v[$k]) || !is_finite((float)$v[$k])) {
+                    return false;
+                }
+            }
+        }
     }
     return true;
 }
@@ -523,6 +607,7 @@ function cad_sc_run_project_generator(string $slug, string $work, array &$notes)
     }
     foreach ($scripts as $script) {
         $name = basename($script);
+        cad_job_stage_safe('Running project generator ' . $name, 7);
         $src = (string)file_get_contents($script);
         $stage = $gen . '/' . pathinfo($name, PATHINFO_FILENAME);
         cad_sc_mkdir($stage);
@@ -772,6 +857,7 @@ function cad_sc_update_project(string $slug, array $user): array {
     $backup = $work . '/backup';
     cad_sc_mkdir($backup);
     $installs = []; // list of [from, to, existed]
+    $thumbBuilds = [];
     $notes = &$res['steps'];
     $validation = cad_sc_validation_off($slug) ? ['--validation', 'off'] : [];
 
@@ -791,34 +877,72 @@ function cad_sc_update_project(string $slug, array $user): array {
         $count = count($sources);
         foreach ($sources as $base => $rel) {
             $i++;
-            cad_job_stage_safe('Building ' . $base . ' (' . $i . '/' . $count . ')', 10 + (int)(55 * ($i - 1) / max(1, $count)));
+            $suffix = ' (' . $i . '/' . $count . ')';
+            $sub = static function (string $text, float $fraction) use ($i, $count, $suffix): void {
+                $pct = 10 + (int)floor(60 * (($i - 1) + $fraction) / max(1, $count));
+                cad_job_stage_safe($text . $suffix, $pct);
+            };
+            $sub('Building STEP, STL and SC and measuring ' . $base, 0.0);
             $src = $dir . '/' . $rel;
             if (isset($gen['files'][$base . '.json']) && str_ends_with($rel, '.json')) {
                 $src = $gen['files'][$base . '.json'];
             }
             $od = $built . '/' . $base;
             cad_sc_mkdir($od);
-            $run = cad_proc(array_merge([CAD_CLI, 'run', $src, '--out', $od . '/' . $base . '.step', '--out', $od . '/' . $base . '.stl', '--save', $od . '/' . $base . '.sc'], $validation), dirname($src), CAD_BUILD_TIMEOUT);
+            $measure = $od . '/' . $base . '.measure.json';
+            // The build writes the same body measurements as eval, so one pass does both.
+            $run = cad_proc(array_merge([CAD_CLI, 'run', $src, '--out', $od . '/' . $base . '.step', '--out', $od . '/' . $base . '.stl', '--save', $od . '/' . $base . '.sc', '--json-out', $measure], $validation), dirname($src), CAD_BUILD_TIMEOUT);
             if ($run['code'] !== 0 || !is_file($od . '/' . $base . '.stl')) {
                 throw new RuntimeException('Building ' . $rel . ' failed: ' . mb_substr(trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']), 0, 400));
             }
-            $ev = cad_proc(array_merge([CAD_CLI, 'eval', $src, '--json-out', $od . '/' . $base . '.measure.json'], $validation), dirname($src), CAD_BUILD_TIMEOUT);
-            if ($ev['code'] !== 0 || !is_file($od . '/' . $base . '.measure.json')) {
-                throw new RuntimeException('Measuring ' . $rel . ' failed: ' . mb_substr(trim($ev['stderr'] !== '' ? $ev['stderr'] : $ev['stdout']), 0, 400));
+            if (cad_sc_run_measurement_ok($measure)) {
+                $sub('Reading measurements for ' . $base, 0.75);
+            } else {
+                // Older or incomplete build reports: measure separately, as before.
+                $sub('Measuring ' . $base, 0.75);
+                @unlink($measure);
+                $ev = cad_proc(array_merge([CAD_CLI, 'eval', $src, '--json-out', $measure], $validation), dirname($src), CAD_BUILD_TIMEOUT);
+                if ($ev['code'] !== 0 || !is_file($measure)) {
+                    throw new RuntimeException('Measuring ' . $rel . ' failed: ' . mb_substr(trim($ev['stderr'] !== '' ? $ev['stderr'] : $ev['stdout']), 0, 400));
+                }
             }
+            $sub('Comparing ' . $base . ' to the previous geometry', 0.82);
             // Previous geometry: committed export measurement, else measure the previous saved .sc/.stl source.
             $prevPath = CAD_EXPORTS . '/' . $slug . '/' . $base . '/' . $base . '.measure.json';
             $before = cad_sc_measure_summary($prevPath);
             if ($before === null) {
                 $prevSrc = is_file($dir . '/' . $base . '.sc') ? $dir . '/' . $base . '.sc' : $dir . '/' . $rel;
-                $pm = $work . '/prev-' . $base . '.measure.json';
-                $pe = cad_proc(array_merge([CAD_CLI, 'eval', $prevSrc, '--json-out', $pm], $validation), dirname($prevSrc), CAD_BUILD_TIMEOUT);
-                if ($pe['code'] === 0) {
-                    $before = cad_sc_measure_summary($pm);
+                // Reuse the last successful update's measurement only if the previous file is exactly the same.
+                $lastUpdate = cad_sc_last_result($slug);
+                if ($lastUpdate !== null && !empty($lastUpdate['ok']) && is_file($prevSrc)) {
+                    $prevHash = hash_file('sha256', $prevSrc);
+                    foreach ((array)($lastUpdate['designs'] ?? []) as $lastDesign) {
+                        $cached = $lastDesign['after'] ?? null;
+                        if (($lastDesign['name'] ?? null) === (string)$base
+                            && ($lastDesign['cache_file'] ?? null) === basename($prevSrc)
+                            && is_string($prevHash) && ($lastDesign['cache_sha256'] ?? null) === $prevHash
+                            && is_array($cached) && isset($cached['bodies'], $cached['volume'], $cached['bbox'])
+                            && is_array($cached['bbox']) && count($cached['bbox']) === 3) {
+                            $before = $cached;
+                            break;
+                        }
+                    }
+                }
+                if ($before === null) {
+                    $pm = $work . '/prev-' . $base . '.measure.json';
+                    $sub('Measuring previous geometry of ' . $base, 0.83);
+                    $pe = cad_proc(array_merge([CAD_CLI, 'eval', $prevSrc, '--json-out', $pm], $validation), dirname($prevSrc), CAD_BUILD_TIMEOUT);
+                    if ($pe['code'] === 0) {
+                        $before = cad_sc_measure_summary($pm);
+                    }
+                    $sub('Comparing ' . $base . ' to the previous geometry', 0.95);
                 }
             }
-            $after = cad_sc_measure_summary($od . '/' . $base . '.measure.json');
-            $res['designs'][] = ['name' => $base, 'before' => $before, 'after' => $after, 'same' => cad_sc_geom_same($before, $after)];
+            $after = cad_sc_measure_summary($measure);
+
+            $res['designs'][] = ['name' => (string)$base, 'before' => $before, 'after' => $after, 'same' => cad_sc_geom_same($before, $after)];
+
+            $thumbBuilds['_' . $base] = ['rel' => $rel, 'src' => $src];
 
             // Regenerated source JSON, only when the generator changed it.
             if ($src !== $dir . '/' . $rel && md5_file($src) !== md5_file($dir . '/' . $rel)) {
@@ -957,6 +1081,10 @@ function cad_sc_update_project(string $slug, array $user): array {
                     $notes[] = 'Left ' . $name . ' unchanged: its plates do not match the project design files.';
                     continue;
                 }
+                $thumbPrintCount = count(glob($printDir . '/*.3mf') ?: []);
+                $printDone = $printDone ?? 0;
+                cad_job_stage_safe('Rebuilding print file ' . $name, 80 + (int)floor(7 * $printDone / max(1, $thumbPrintCount)));
+                $printDone++;
                 $tmp3 = $work . '/3mf-' . $name;
                 $b = cad_sc_rebuild_3mf($slug, $designs, $tmp3, $f);
                 if (!$b['ok']) {
@@ -987,6 +1115,30 @@ function cad_sc_update_project(string $slug, array $user): array {
 
             // 5. Thumbnail.
             cad_job_stage_safe('Rendering thumbnail', 88);
+            // Reuse the STLs from this build when the thumbnail source is still the file we saved.
+            $thumbStls = [];
+            $sameFile = static fn(string $x, string $y): bool => is_file($x) && is_file($y) && filesize($x) === filesize($y) && hash_file('sha256', $x) === hash_file('sha256', $y);
+            $designFiles = cad_design_files($slug);
+            foreach ($sources as $base => $rel) {
+                $od = $built . '/' . $base;
+                $stl = $od . '/' . $base . '.stl';
+                if (!is_file($stl) || filesize($stl) < 84 || !isset($thumbBuilds['_' . $base])) {
+                    continue;
+                }
+                foreach ($designFiles as $df) {
+                    $ext = strtolower(pathinfo($df['name'], PATHINFO_EXTENSION));
+                    $path = $dir . '/' . $df['rel'];
+                    $matches = false;
+                    if ($df['rel'] === $rel) {
+                        $matches = $sameFile($path, $thumbBuilds['_' . $base]['src']);
+                    } elseif ($ext === 'sc' && pathinfo($df['name'], PATHINFO_FILENAME) === (string)$base) {
+                        $matches = $sameFile($path, $od . '/' . $base . '.sc');
+                    }
+                    if ($matches) {
+                        $thumbStls['_path_' . $path] = $stl;
+                    }
+                }
+            }
             $meta = cad_project_meta($slug);
             if (cad_thumb_generated($slug, $meta)) {
                 foreach (cad_thumb_generated($slug, $meta) as $tf) {
@@ -997,7 +1149,7 @@ function cad_sc_update_project(string $slug, array $user): array {
                         $backups[] = [$tp, $bk];
                     }
                 }
-                $t = cad_thumb_update($slug, 'auto');
+                $t = cad_thumb_update($slug, 'auto', $thumbStls);
                 $notes[] = $t['ok'] ? ('Thumbnail: ' . ($t['changed'] ? 're-rendered' : 'unchanged') . '.') : ('Thumbnail not re-rendered: ' . $t['message']);
             } else {
                 $notes[] = 'No generated thumbnail to refresh.';
@@ -1021,6 +1173,7 @@ function cad_sc_update_project(string $slug, array $user): array {
             if (!cad_sc_raw_meta_write($slug, $doc)) {
                 throw new RuntimeException('Could not write project.json (permission denied?).');
             }
+            cad_job_stage_safe('Committing updated files', 97);
             $changed = [];
             $st = cad_git(['status', '--porcelain', '--untracked-files=all', '--', $slug]);
             foreach (explode("\n", $st['stdout']) as $line) {
@@ -1039,6 +1192,22 @@ function cad_sc_update_project(string $slug, array $user): array {
                 $notes[] = 'No project files changed.';
             }
             $diffs = array_filter($res['designs'], static fn($d) => ($d['same'] ?? null) === false);
+            // Remember measurements for the next update, tied to the exact saved file.
+            foreach ($res['designs'] as $di => $design) {
+                $cb = (string)$design['name'];
+                if (!isset($thumbBuilds['_' . $cb]) || !is_array($design['after'] ?? null)) {
+                    continue;
+                }
+                $currentFile = is_file($dir . '/' . $cb . '.sc') ? $dir . '/' . $cb . '.sc' : $dir . '/' . $thumbBuilds['_' . $cb]['rel'];
+                $expectedFile = is_file($dir . '/' . $cb . '.sc') ? $built . '/' . $cb . '/' . $cb . '.sc' : $thumbBuilds['_' . $cb]['src'];
+                if (is_file($currentFile) && is_file($expectedFile)) {
+                    $hash = hash_file('sha256', $currentFile);
+                    if (is_string($hash) && $hash === hash_file('sha256', $expectedFile)) {
+                        $res['designs'][$di]['cache_file'] = basename($currentFile);
+                        $res['designs'][$di]['cache_sha256'] = $hash;
+                    }
+                }
+            }
             $res['ok'] = true;
             $res['message'] = 'Updated ' . $slug . ' from SolidCraft ' . $fromTxt . ' to ' . $to . '. '
                 . ($diffs ? count($diffs) . ' design' . (count($diffs) === 1 ? '' : 's') . ' changed geometry; check the comparison below.' : 'Geometry matches the previous build (body count, volume and bounding box).');
@@ -1138,7 +1307,11 @@ function cad_sc_update_status(array $user, string $slug): void {
             $job = cad_job_read($id) ?? $job;
         }
     }
-    $out = ['ok' => true, 'id' => $id, 'state' => (string)($job['state'] ?? ''), 'stage' => (string)($job['stage'] ?? ''), 'percent' => (int)($job['percent'] ?? 0)];
+    $now = microtime(true);
+    $startAt = (float)($job['created'] ?? $job['started'] ?? $now);
+    $endAt = isset($job['finished']) ? (float)$job['finished'] : (!in_array($job['state'] ?? '', ['queued', 'running'], true) ? (float)($job['updated'] ?? $now) : $now);
+    $stageAt = (float)($job['sc_stage_started'] ?? $startAt);
+    $out = ['ok' => true, 'id' => $id, 'elapsed' => round(max(0.0, $endAt - $startAt), 3), 'stage_elapsed' => round(max(0.0, $endAt - $stageAt), 3), 'state' => (string)($job['state'] ?? ''), 'stage' => (string)($job['stage'] ?? ''), 'percent' => (int)($job['percent'] ?? 0)];
     if (($job['state'] ?? '') === 'failed') {
         $out['error'] = (string)($job['error'] ?? 'The update failed.');
     }

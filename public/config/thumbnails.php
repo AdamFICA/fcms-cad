@@ -169,6 +169,8 @@ function cad_thumb_render(string $src, string $out): array {
 /**
  * Render and store a project's thumbnail. Does not commit.
  *
+ * $freshStls (optional): '_path_' . source path => freshly built STL, so the source does not need exporting again.
+ *
  * $mode:
  *   auto       - refresh the generated thumbnail if there is one; otherwise create one only when the
  *                project has no pictures at all (hand-made pictures are left alone).
@@ -177,7 +179,7 @@ function cad_thumb_render(string $src, string $out): array {
  *
  * @return array{ok:bool, changed:bool, file:string, source:string, seconds:float, message:string}
  */
-function cad_thumb_update(string $slug, string $mode = 'auto'): array {
+function cad_thumb_update(string $slug, string $mode = 'auto', array $freshStls = []): array {
     $res = ['ok' => false, 'changed' => false, 'file' => '', 'source' => '', 'seconds' => 0.0, 'message' => ''];
     $dir = CAD_DESIGNS . '/' . $slug;
     if (!cad_slug_ok($slug) || !is_dir($dir)) {
@@ -206,7 +208,12 @@ function cad_thumb_update(string $slug, string $mode = 'auto'): array {
     }
     @chmod($photosDir, 0775);
     $tmp = $photosDir . '/.thumb-' . bin2hex(random_bytes(4)) . '.png';
-    $r = cad_thumb_render($src['path'], $tmp);
+    $renderSrc = $src['path'];
+    $fresh = $freshStls['_path_' . $renderSrc] ?? null;
+    if (is_string($fresh) && is_file($fresh) && filesize($fresh) >= 84) {
+        $renderSrc = $fresh;
+    }
+    $r = cad_thumb_render($renderSrc, $tmp);
     $res['seconds'] = $r['seconds'];
     if (!$r['ok']) {
         @unlink($tmp);

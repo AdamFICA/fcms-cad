@@ -59,6 +59,9 @@ function cad_job_update(string $id, array $fields): void {
     if ($job === null) {
         return;
     }
+    if (($job['generator'] ?? '') === 'sc-update' && array_key_exists('stage', $fields) && $fields['stage'] !== ($job['stage'] ?? null)) {
+        $fields['sc_stage_started'] = microtime(true);
+    }
     cad_job_write($id, array_merge($job, $fields));
 }
 

@@ -93,6 +93,8 @@ function cad_to_library_public(array $doc, array $user, bool $withShape = true):
         'clearance' => (float)($doc['clearance'] ?? 1.5),
         'fill_gaps' => (float)($doc['fill_gaps'] ?? 0),
         'pocket_depth' => (float)($doc['pocket_depth'] ?? 10),
+        'pocket_top_radius' => isset($doc['pocket_top_radius']) ? (float)$doc['pocket_top_radius'] : null,
+        'pocket_floor_radius' => isset($doc['pocket_floor_radius']) ? (float)$doc['pocket_floor_radius'] : null,
         'visibility' => ($doc['visibility'] ?? 'private') === 'public' ? 'public' : 'private',
         'owner_name' => (string)($doc['owner_name'] ?? ''),
         'mine' => is_array($doc['owner'] ?? null) && cad_to_same_owner($doc['owner'], $user),
@@ -260,6 +262,12 @@ function cad_to_library_api(array $user): never {
         $doc['clearance'] = round($clear, 3);
         $doc['fill_gaps'] = round(max(0.0, min(40.0, cad_to_num($_POST['fill_gaps'] ?? null, (float)($doc['fill_gaps'] ?? 0)))), 3);
         $doc['pocket_depth'] = round($depth, 3);
+        // Library defaults for the pocket fillets (0.29.0). Older clients that do not send them keep the stored values.
+        foreach (['pocket_top_radius' => 5.0, 'pocket_floor_radius' => 4.0] as $fk => $fmax) {
+            if (isset($_POST[$fk]) && is_numeric($_POST[$fk])) {
+                $doc[$fk] = round(max(0.0, min($fmax, (float)$_POST[$fk])), 3);
+            }
+        }
         $doc['visibility'] = $vis;
         $doc['thumb'] = $thumb;
         $doc['size'] = [round($x1 - $x0, 2), round($y1 - $y0, 2)];
@@ -405,6 +413,7 @@ function cad_to_resolve_multi(array $in): array {
     $s['wall_margin'] = $margin;
     $clear = cad_to_num($in['clearance'] ?? null, $d['clearance']);
     $s['clearance'] = max(0.0, min(10.0, $clear));
+    cad_to_fillet_inputs($in, $s, $errors);
 
     $count = 0;
     foreach ($layout['items'] as $raw) {
@@ -569,6 +578,7 @@ function cad_to_resolve_multi(array $in): array {
             return $o;
         }, $items),
     ];
+    cad_to_fillet_clamp_multi($s, $warnings);
     return ['ok' => !$errors, 'errors' => array_values(array_unique($errors)), 'warnings' => $warnings, 'spec' => $s];
 }
 
@@ -589,6 +599,8 @@ function cad_to_multi_params(array $s): array {
         'lip' => $s['lip'],
         'image' => $s['image'],
         'detail' => $s['detail'],
+        'pocket_top_radius' => $s['pocket_top_radius'] ?? 0.0,
+        'pocket_floor_radius' => $s['pocket_floor_radius'] ?? 0.0,
     ];
 }
 
@@ -602,6 +614,10 @@ function cad_to_multi_script(array $s): array {
     };
     $add('parameters.add', ['name' => 'pocket_gap', 'expression' => $mm((float)$s['pocket_gap']), 'unit' => 'mm']);
     $add('parameters.add', ['name' => 'tool_count', 'expression' => (string)count($s['items']), 'unit' => '']);
+    if ((float)($s['pocket_top_radius_used'] ?? 0) > 0.01 || (float)($s['pocket_floor_radius_used'] ?? 0) > 0.01) {
+        $add('parameters.add', ['name' => 'pocket_top_radius', 'expression' => $mm((float)($s['pocket_top_radius_used'] ?? 0)), 'unit' => 'mm']);
+        $add('parameters.add', ['name' => 'pocket_floor_radius', 'expression' => $mm((float)($s['pocket_floor_radius_used'] ?? 0)), 'unit' => 'mm']);
+    }
     $wall = (float)$bin['wall'];
     $floorZ = (float)$bin['floor_z'];
     $W = (float)$bin['W'];
@@ -618,11 +634,10 @@ function cad_to_multi_script(array $s): array {
     foreach ($s['items'] as $k => $it) {
         $zb = $H - (float)$it['depth'];
         $name = 'ToolPocket' . ($k + 1);
-        $add('sketch.create', ['plane' => 'XY', 'name' => $name, 'offset' => $mm($zb)]);
-        $pts = cad_bin_ccw($it['pocket']);
-        $add('sketch.line', ['points' => array_map(static fn($p) => [$mm(round($p[0], 3)), $mm(round($p[1], 3))], $pts), 'closed' => true]);
-        $add('sketch.finish', new stdClass());
-        $add('solid.extrude', ['distance' => $mm($s['top'] - $zb + 1.0), 'operation' => 'cut', 'targets' => [$body], 'name' => $name . 'Cut']);
+        // Top fillet of a shallow pocket is limited by its own depth minus the floor fillet.
+        $rf = (float)($s['pocket_floor_radius_used'] ?? 0.0);
+        $rt = min((float)($s['pocket_top_radius_used'] ?? 0.0), max(0.0, (float)$it['depth'] - $rf));
+        cad_to_fillet_pocket_cuts($it['pocket'], $zb, $H, (float)$s['top'], $rt, $rf, $name, $add);
     }
     return $cmds;
 }
@@ -657,6 +672,8 @@ function cad_to_multi_rows(array $s): array {
     $rows[] = ['Wall between pockets', cad_to_fmt((float)$s['pocket_gap']) . ' mm minimum' . ($s['min_gap_found'] !== null ? '; smallest ' . cad_to_fmt((float)$s['min_gap_found'], 2) . ' mm' : '')];
     $rows[] = ['Wall to bin edge', cad_to_fmt((float)$s['wall_margin']) . ' mm minimum' . ($s['min_edge_found'] !== null ? '; smallest ' . cad_to_fmt((float)$s['min_edge_found'], 2) . ' mm' : '')];
     $rows[] = ['Deepest pocket', cad_to_fmt((float)$s['pocket_depth']) . ' mm'];
+    $rows[] = ['Pocket top edge radius', cad_to_fillet_row((float)($s['pocket_top_radius'] ?? 0), (float)($s['pocket_top_radius_used'] ?? 0))];
+    $rows[] = ['Pocket floor fillet radius', (float)($s['pocket_floor_radius'] ?? 0) > 0 ? cad_to_fmt((float)$s['pocket_floor_radius'], 2) . ' mm' : 'off'];
     $rows[] = ['Pocket area share', cad_to_fmt(100 * (float)$s['density']) . ' % of the bin footprint'];
     $rows[] = ['Height', cad_to_fmt((float)$s['height_u']) . 'U (' . cad_to_fmt((float)$s['H']) . ' mm)' . ($s['lip'] ? ' + 4.4 mm stacking lip' : ', no stacking lip')];
     $rows[] = ['Material under deepest pocket', cad_to_fmt((float)$s['floor_under']) . ' mm above the feet'];

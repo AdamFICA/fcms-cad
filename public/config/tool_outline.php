@@ -64,6 +64,8 @@ function cad_to_defaults(): array {
         'tool_name' => '',
         'detail' => 50,
         'fill_gaps' => 0.0,
+        'pocket_top_radius' => 1.5,
+        'pocket_floor_radius' => 1.0,
         'paper_corners' => [],
         'image' => '',
     ];
@@ -625,6 +627,7 @@ function cad_to_resolve(array $in): array {
         $fill = max(0.0, min(40.0, $fill));
     }
     $s['fill_gaps'] = $fill;
+    cad_to_fillet_inputs($in, $s, $errors);
     $depth = cad_to_num($in['pocket_depth'] ?? null, $d['pocket_depth']);
     if ($depth < 1.0 || $depth > 200.0) {
         $errors[] = 'Pocket depth must be 1 to 200 mm.';
@@ -786,6 +789,7 @@ function cad_to_resolve(array $in): array {
     } else {
         $s['outline_w'] = $s['outline_h'] = 0.0;
     }
+    cad_to_fillet_clamp_single($s, $warnings);
     return ['ok' => !$errors, 'errors' => array_values(array_unique($errors)), 'warnings' => $warnings, 'spec' => $s];
 }
 
@@ -870,13 +874,16 @@ function cad_to_script(array $s): array {
     $add('sketch.finish', new stdClass());
     $add('solid.extrude', ['distance' => $mm($H - $floorZ + 0.01), 'operation' => 'join', 'targets' => [$body], 'name' => 'OutlineFill']);
 
-    // Pocket: outline + clearance + scoops, cut from the pocket floor up through the top.
+    // Pocket: outline + clearance + scoops, cut from the pocket floor up through the top,
+    // with the optional top edge fillet and floor fillet as stacked offset layers.
     $zb = (float)$s['pocket_bottom_z'];
-    $add('sketch.create', ['plane' => 'XY', 'name' => 'ToolPocket', 'offset' => $mm($zb)]);
-    $pts = cad_bin_ccw($s['pocket']);
-    $add('sketch.line', ['points' => array_map(static fn($p) => [$mm(round($p[0], 3)), $mm(round($p[1], 3))], $pts), 'closed' => true]);
-    $add('sketch.finish', new stdClass());
-    $add('solid.extrude', ['distance' => $mm($s['top'] - $zb + 1.0), 'operation' => 'cut', 'targets' => [$body], 'name' => 'ToolPocketCut']);
+    $rt = (float)($s['pocket_top_radius_used'] ?? 0.0);
+    $rf = (float)($s['pocket_floor_radius_used'] ?? 0.0);
+    if ($rt > 0.01 || $rf > 0.01) {
+        $add('parameters.add', ['name' => 'pocket_top_radius', 'expression' => $mm($rt), 'unit' => 'mm']);
+        $add('parameters.add', ['name' => 'pocket_floor_radius', 'expression' => $mm($rf), 'unit' => 'mm']);
+    }
+    cad_to_fillet_pocket_cuts($s['pocket'], $zb, $H, (float)$s['top'], $rt, $rf, 'ToolPocket', $add);
     return $cmds;
 }
 
@@ -925,6 +932,8 @@ function cad_to_rows(array $s): array {
     $rows[] = ['Pocket size', cad_to_fmt((float)$s['pocket_w']) . ' × ' . cad_to_fmt((float)$s['pocket_d']) . ' mm'];
     $rows[] = ['Pocket depth', cad_to_fmt((float)$s['pocket_depth']) . ' mm'];
     $rows[] = ['Finger scoops', $s['scoops'] ? (string)count($s['scoops']) : 'none'];
+    $rows[] = ['Pocket top edge radius', cad_to_fillet_row((float)($s['pocket_top_radius'] ?? 0), (float)($s['pocket_top_radius_used'] ?? 0))];
+    $rows[] = ['Pocket floor fillet radius', (float)($s['pocket_floor_radius'] ?? 0) > 0 ? cad_to_fmt((float)$s['pocket_floor_radius'], 2) . ' mm' : 'off'];
     $rows[] = ['Rotation', cad_to_fmt((float)$s['rotation_used'], 1) . '°' . ($s['rotation_mode'] === 'auto' ? ' (auto)' : '')];
     $rows[] = ['Grid', $s['grid_x'] . ' × ' . $s['grid_y'] . ' (' . cad_to_fmt((float)$s['W']) . ' × ' . cad_to_fmt((float)$s['D']) . ' mm)' . ($s['grid_mode'] === 'auto' ? ', auto' : '')];
     $rows[] = ['Minimum wall', cad_to_fmt((float)$s['wall_margin']) . ' mm'];
@@ -1248,6 +1257,8 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
     $h .= $sel('grid_mode', 'Grid size', ['auto' => 'Auto: smallest Gridfinity footprint that fits', 'manual' => 'Manual'], $s['grid_mode']);
     $h .= $num('grid_x', 'Grid width (units)', 1, 6, '1', '42 mm per unit.');
     $h .= $num('grid_y', 'Grid depth (units)', 1, 6, '1');
+    $h .= $num('pocket_top_radius', 'Pocket top edge radius (mm)', 0, 5, '0.1', 'Rounds the rim where the pocket and finger scoops meet the bin top. 0 = off. Default 1.5 mm; limited to 40% of the wall beside the pocket.');
+    $h .= $num('pocket_floor_radius', 'Pocket floor fillet radius (mm)', 0, 4, '0.1', 'Rounds the corner where the pocket floor meets its walls and the scoop bottoms. 0 = off. Default 1 mm; shrinks in narrow pockets.');
     $h .= $num('wall_margin', 'Minimum wall around pocket (mm)', 1.6, 20, '0.1', 'Default 3 mm.');
     $h .= $sel('height_mode', 'Height units', ['u' => 'Gridfinity units (7 mm)', 'mm' => 'Millimetres'], $s['height_mode']);
     $h .= $num('height_u', 'Height (U)', 1, 30, '0.5', 'Without the stacking lip.');
@@ -1325,7 +1336,7 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '<button type="button" class="btn secondary" id="tm-remove">Remove</button></div>'
       . '<p class="small muted to-legend"><span><i style="border-color:#1d4ed8"></i>Pocket with clearance</span><span><i style="border-color:#111827;border-top-style:dashed"></i>Traced outline</span><span><i style="border-color:#dc2626"></i>Too close (below minimum wall)</span><span><i style="border-color:#7c3aed"></i>Pinned</span></p>'
       . '</section>'
-      . '<section class="panel"><h2>Bin top view</h2><div id="to-svg">' . cad_to_svg($s) . '</div><div id="to-live-notes"></div>'
+      . '<section class="panel"><h2>Bin top view</h2><div id="to-svg">' . cad_to_svg($s) . '</div><div id="to-live-notes">' . implode('', array_map(static fn($w) => '<p class="flash warn">' . cad_h($w) . '</p>', $r['warnings'])) . '</div>'
       . '<div id="to-render"><p class="small muted" id="to-render-hint">Click Preview to render an isometric picture of the bin.</p>'
       . '<img id="to-render-img" alt="Isometric preview of the tool outline bin" hidden style="max-width:100%;height:auto;border:1px solid #ddd;background:#fff">'
       . '<p id="to-render-stale" class="flash warn" hidden>Stale: the options changed after this preview. Click Preview again.</p></div></section>'
@@ -1348,4 +1359,379 @@ if (PHP_SAPI === 'cli' && isset($_SERVER['SCRIPT_FILENAME']) && realpath($_SERVE
     if (!$result['ok']) { fwrite(STDERR, implode("\n", $result['errors']) . "\n"); exit(1); }
     if (file_put_contents($argv[2], cad_to_json($result['spec'])) === false) { fwrite(STDERR, "Could not write output.\n"); exit(1); }
     echo cad_to_description($result['spec']), "\n";
+}
+// ---------------------------------------------------------------- pocket fillets (0.29.0)
+//
+// Top edge fillet: the pocket widens toward the bin's top surface (z = H, inside
+// the stacking lip) along a quarter circle of radius Rt.
+// Floor fillet: material is added where the pocket floor meets the walls, along a
+// quarter circle of radius Rf, shrunk locally where the pocket is narrow.
+// Both are built as stacked offset layers (about 0.25 mm steps).
+
+/**
+ * Read a fillet radius. Fresh pages use the default; a saved project or CLI
+ * regeneration whose parameters predate 0.29.0 has no key and restores as 0,
+ * so its geometry is unchanged.
+ */
+function cad_to_fillet_param(array $in, string $key, float $default, float $max, array &$errors, string $label): float {
+    if (!array_key_exists($key, $in) || $in[$key] === '' || $in[$key] === null) {
+        $saved = PHP_SAPI === 'cli' || !empty($in['outline']) || !empty($in['layout']) || isset($in['from_project']);
+        return $saved ? 0.0 : $default;
+    }
+    $v = cad_to_num($in[$key], $default);
+    if ($v < 0.0 || $v > $max) {
+        $errors[] = $label . ' must be 0 to ' . cad_to_fmt($max) . ' mm.';
+        $v = max(0.0, min($max, $v));
+    }
+    return round($v, 3);
+}
+
+function cad_to_fillet_inputs(array $in, array &$s, array &$errors): void {
+    $s['pocket_top_radius'] = cad_to_fillet_param($in, 'pocket_top_radius', 1.5, 5.0, $errors, 'Pocket top edge radius');
+    $s['pocket_floor_radius'] = cad_to_fillet_param($in, 'pocket_floor_radius', 1.0, 4.0, $errors, 'Pocket floor fillet radius');
+}
+
+/**
+ * Clamp the top edge radius: at most 40% of the wall between pockets or to the
+ * bin edge, and no deeper than the pocket depth minus the floor fillet.
+ * $pockets: list of ['name','depth','edge','gap'] (gap null when no neighbour).
+ */
+function cad_to_fillet_clamp(array &$s, array $pockets, array &$warnings): void {
+    $rt = (float)$s['pocket_top_radius'];
+    $rf = (float)$s['pocket_floor_radius'];
+    $used = $rt;
+    $why = [];
+    foreach ($pockets as $p) {
+        $wall = (float)$p['edge'];
+        $between = false;
+        if ($p['gap'] !== null && (float)$p['gap'] < $wall) { $wall = (float)$p['gap']; $between = true; }
+        $capWall = max(0.0, 0.4 * $wall);
+        $capDepth = max(0.0, (float)$p['depth'] - $rf);
+        $cap = min($capWall, $capDepth);
+        if ($rt > $cap + 1e-6) {
+            $used = min($used, $cap);
+            $why[] = ($p['name'] !== '' ? $p['name'] . ': ' : '') . ($capWall <= $capDepth
+                ? '40% of the ' . cad_to_fmt($wall, 2) . ' mm wall ' . ($between ? 'between pockets' : 'to the bin edge')
+                : 'the ' . cad_to_fmt((float)$p['depth']) . ' mm pocket depth minus the ' . cad_to_fmt($rf) . ' mm floor fillet');
+        }
+    }
+    $used = round(max(0.0, $used), 2);
+    $s['pocket_top_radius_used'] = $used;
+    $s['pocket_floor_radius_used'] = $rf;
+    if ($rt > 0 && $used < $rt - 1e-6) {
+        $warnings[] = 'Pocket top edge radius reduced from ' . cad_to_fmt($rt, 2) . ' mm to ' . cad_to_fmt($used, 2) . ' mm (' . implode('; ', array_unique($why)) . ').';
+    }
+}
+
+/** Single-tool clamp inputs: distance from the pocket to the bin edge. */
+function cad_to_fillet_clamp_single(array &$s, array &$warnings): void {
+    $pk = [];
+    if (!empty($s['pocket'])) {
+        $pk[] = ['name' => '', 'depth' => (float)$s['pocket_depth'], 'edge' => cad_to_edge_clearance($s['pocket'], (float)$s['W'], (float)$s['D']), 'gap' => null];
+    }
+    cad_to_fillet_clamp($s, $pk, $warnings);
+}
+
+/** Multi-tool clamp inputs: edge wall and nearest neighbouring pocket for each item. */
+function cad_to_fillet_clamp_multi(array &$s, array &$warnings): void {
+    $items = $s['items'] ?? [];
+    $pk = [];
+    $n = count($items);
+    for ($i = 0; $i < $n; $i++) {
+        $gap = null;
+        for ($j = 0; $j < $n; $j++) {
+            if ($i === $j) continue;
+            $d = cad_to_poly_distance($items[$i]['pocket'], $items[$j]['pocket']);
+            $gap = $gap === null ? $d : min($gap, $d);
+        }
+        $pk[] = ['name' => (string)$items[$i]['name'], 'depth' => (float)$items[$i]['depth'], 'edge' => (float)($items[$i]['edge'] ?? cad_to_edge_clearance($items[$i]['pocket'], (float)$s['W'], (float)$s['D'])), 'gap' => $gap];
+    }
+    cad_to_fillet_clamp($s, $pk, $warnings);
+}
+
+/** Rasterise closed polygons (even-odd) into a padded mask. */
+function cad_to_fillet_raster(array $polys, float $pad, float $res): array {
+    $minX = INF; $minY = INF; $maxX = -INF; $maxY = -INF;
+    foreach ($polys as $poly) foreach ($poly as [$x, $y]) {
+        $minX = min($minX, $x); $maxX = max($maxX, $x);
+        $minY = min($minY, $y); $maxY = max($maxY, $y);
+    }
+    $ox = $minX - $pad; $oy = $minY - $pad;
+    $w = (int)ceil(($maxX - $minX + 2 * $pad) / $res) + 2;
+    $h = (int)ceil(($maxY - $minY + 2 * $pad) / $res) + 2;
+    $mask = str_repeat("\0", $w * $h);
+    foreach ($polys as $poly) {
+        $n = count($poly);
+        if ($n < 3) continue;
+        for ($py = 0; $py < $h; $py++) {
+            $yc = $oy + ($py + 0.5) * $res;
+            $xs = [];
+            for ($i = 0, $j = $n - 1; $i < $n; $j = $i++) {
+                [$xi, $yi] = $poly[$i]; [$xj, $yj] = $poly[$j];
+                if (($yi > $yc) !== ($yj > $yc)) $xs[] = $xi + ($yc - $yi) * ($xj - $xi) / ($yj - $yi);
+            }
+            sort($xs);
+            for ($k = 0; $k + 1 < count($xs); $k += 2) {
+                $a = max(0, (int)ceil(($xs[$k] - $ox) / $res - 0.5));
+                $b = min($w - 1, (int)floor(($xs[$k + 1] - $ox) / $res - 0.5));
+                if ($b >= $a) $mask = substr_replace($mask, str_repeat("\1", $b - $a + 1), $py * $w + $a, $b - $a + 1);
+            }
+        }
+    }
+    return [$mask, $w, $h, $ox, $oy];
+}
+
+/**
+ * Chamfer 5-7-11 distance transform. $toSet = true: distance from each pixel to
+ * the nearest set pixel; false: to the nearest unset pixel. Returns ints (units of 5).
+ */
+function cad_to_fillet_chamfer(string $mask, int $w, int $h, bool $toSet): array {
+    $big = 1 << 28;
+    $d = array_fill(0, $w * $h, 0);
+    for ($i = 0, $len = $w * $h; $i < $len; $i++) {
+        $isSet = $mask[$i] === "\1";
+        $d[$i] = ($isSet === $toSet) ? 0 : $big;
+    }
+    for ($y = 0; $y < $h; $y++) {
+        $row = $y * $w;
+        for ($x = 0; $x < $w; $x++) {
+            $i = $row + $x;
+            $v = $d[$i];
+            if ($v === 0) continue;
+            if ($x > 0) $v = min($v, $d[$i - 1] + 5);
+            if ($y > 0) {
+                $v = min($v, $d[$i - $w] + 5);
+                if ($x > 0) $v = min($v, $d[$i - $w - 1] + 7);
+                if ($x < $w - 1) $v = min($v, $d[$i - $w + 1] + 7);
+            }
+            if ($y > 1) {
+                if ($x > 1) $v = min($v, $d[$i - 2 * $w - 1] + 11);
+                if ($x < $w - 2) $v = min($v, $d[$i - 2 * $w + 1] + 11);
+            }
+            $d[$i] = $v;
+        }
+    }
+    for ($y = $h - 1; $y >= 0; $y--) {
+        $row = $y * $w;
+        for ($x = $w - 1; $x >= 0; $x--) {
+            $i = $row + $x;
+            $v = $d[$i];
+            if ($v === 0) continue;
+            if ($x < $w - 1) $v = min($v, $d[$i + 1] + 5);
+            if ($y < $h - 1) {
+                $v = min($v, $d[$i + $w] + 5);
+                if ($x < $w - 1) $v = min($v, $d[$i + $w + 1] + 7);
+                if ($x > 0) $v = min($v, $d[$i + $w - 1] + 7);
+            }
+            if ($y < $h - 2) {
+                if ($x < $w - 1) $v = min($v, $d[$i + 2 * $w + 1] + 11);
+                if ($x > 0) $v = min($v, $d[$i + 2 * $w - 1] + 11);
+            }
+            $d[$i] = $v;
+        }
+    }
+    return $d;
+}
+
+/** Separable sliding-window maximum (window 2r+1) over an int array. */
+function cad_to_fillet_maxfilter(array $d, int $w, int $h, int $r): array {
+    if ($r < 1) return $d;
+    $tmp = $d;
+    for ($y = 0; $y < $h; $y++) {
+        $row = $y * $w;
+        $q = []; $head = 0; // indices, values decreasing
+        $next = 0;
+        for ($x = 0; $x < $w; $x++) {
+            $limit = min($w - 1, $x + $r);
+            while ($next <= $limit) {
+                $v = $d[$row + $next];
+                while (count($q) > $head && $d[$row + $q[count($q) - 1]] <= $v) array_pop($q);
+                $q[] = $next;
+                $next++;
+            }
+            while ($q[$head] < $x - $r) $head++;
+            $tmp[$row + $x] = $d[$row + $q[$head]];
+            if ($head > 64) { $q = array_slice($q, $head); $head = 0; }
+        }
+    }
+    $out = $tmp;
+    for ($x = 0; $x < $w; $x++) {
+        $q = []; $head = 0;
+        $next = 0;
+        for ($y = 0; $y < $h; $y++) {
+            $limit = min($h - 1, $y + $r);
+            while ($next <= $limit) {
+                $v = $tmp[$next * $w + $x];
+                while (count($q) > $head && $tmp[$q[count($q) - 1] * $w + $x] <= $v) array_pop($q);
+                $q[] = $next;
+                $next++;
+            }
+            while ($q[$head] < $y - $r) $head++;
+            $out[$y * $w + $x] = $tmp[$q[$head] * $w + $x];
+            if ($head > 64) { $q = array_slice($q, $head); $head = 0; }
+        }
+    }
+    return $out;
+}
+
+/** Trace the outer boundary of every blob in a mask. */
+function cad_to_fillet_contours(string $mask, int $w, int $h): array {
+    $out = [];
+    for ($guard = 0; $guard < 200; $guard++) {
+        $start = strpos($mask, "\1");
+        if ($start === false) break;
+        $c = cad_to_trace($mask, $w, $h);
+        if ($c === null) break;
+        $out[] = $c;
+        // Flood fill this blob (4-connected) to "\2" so the next pass finds the next blob.
+        $sx = $start % $w; $sy = intdiv($start, $w);
+        $stack = [$sy * $w + $sx];
+        $mask[$sy * $w + $sx] = "\2";
+        while ($stack) {
+            $i = array_pop($stack);
+            $x = $i % $w;
+            if ($x > 0 && $mask[$i - 1] === "\1") { $mask[$i - 1] = "\2"; $stack[] = $i - 1; }
+            if ($x < $w - 1 && $mask[$i + 1] === "\1") { $mask[$i + 1] = "\2"; $stack[] = $i + 1; }
+            if ($i >= $w && $mask[$i - $w] === "\1") { $mask[$i - $w] = "\2"; $stack[] = $i - $w; }
+            if ($i + $w < $w * $h && $mask[$i + $w] === "\1") { $mask[$i + $w] = "\2"; $stack[] = $i + $w; }
+        }
+    }
+    return $out;
+}
+
+/**
+ * Offset layers of one pocket.
+ * Returns ['top' => [k => contours...], 'floor' => [k => contours...], 'steps_top'=>m, 'steps_floor'=>n, 'rf'=>Rf, 'rt'=>Rt]
+ * top[k]: outward offset for top slice k (k = 0 bottom of the fillet ... ), floor[k]: opening at floor slice k.
+ */
+function cad_to_fillet_layers(array $pocket, float $rt, float $rf, float $step = 0.25): array {
+    $res = 0.1;
+    $pad = max($rt, 0.0) + 2.0;
+    [$mask, $w, $h, $ox, $oy] = cad_to_fillet_raster([$pocket], $pad, $res);
+    if ($w * $h > 16000000) {
+        $res = 0.2;
+        [$mask, $w, $h, $ox, $oy] = cad_to_fillet_raster([$pocket], $pad, $res);
+    }
+    $toMm = static function (array $contours) use ($ox, $oy, $res): array {
+        $polys = [];
+        foreach ($contours as $c) {
+            $pts = [];
+            foreach ($c as [$gx, $gy]) $pts[] = [$ox + $gx * $res, $oy + $gy * $res];
+            $s = cad_to_simplify_closed($pts, 0.12);
+            if (count($s) >= 3 && abs(cad_to_area($s)) > 0.5) $polys[] = $s;
+        }
+        return $polys;
+    };
+    $result = ['top' => [], 'floor' => [], 'res' => $res];
+    $len = $w * $h;
+    if ($rt > 0.01) {
+        $dOut = cad_to_fillet_chamfer($mask, $w, $h, true); // distance to pocket, for outside pixels
+        $m = max(2, (int)ceil($rt / $step - 1e-9));
+        $result['steps_top'] = $m;
+        for ($k = 0; $k < $m; $k++) {
+            // slice k spans u in [k, k+1]/m * Rt below the rim; use the middle
+            // Sample the top of the slice so the rim opens to the full radius.
+            $u = $k / $m * $rt;
+            $e = $rt - sqrt(max(0.0, $rt * $rt - ($u - $rt) * ($u - $rt)));
+            $lim = $e / $res * 5.0 + 2.5; // pixel centre to boundary ~ half a pixel
+            $mk = $mask;
+            if ($e > 0.005) {
+                for ($i = 0; $i < $len; $i++) {
+                    if ($mk[$i] !== "\1" && $dOut[$i] <= $lim) $mk[$i] = "\1";
+                }
+            }
+            $result['top'][$k] = $toMm(cad_to_fillet_contours($mk, $w, $h));
+        }
+        unset($dOut);
+    }
+    if ($rf > 0.01) {
+        $dIn = cad_to_fillet_chamfer($mask, $w, $h, false); // distance to outside, for inside pixels
+        $n = max(2, (int)ceil($rf / $step - 1e-9));
+        $result['steps_floor'] = $n;
+        $keep = 0.3; // mm of half-width that always stays open in thin features
+        for ($k = 0; $k < $n; $k++) {
+            // Sample the bottom of the slice so the floor opening shrinks by the full radius.
+            $hh = $k / $n * $rf;
+            $inset = $rf - sqrt(max(0.0, $rf * $rf - ($hh - $rf) * ($hh - $rf)));
+            $mk = str_repeat("\0", $len);
+            if ($inset < 0.005) {
+                $mk = $mask;
+            } else {
+                $win = (int)ceil($inset / $res) + 1;
+                $local = cad_to_fillet_maxfilter($dIn, $w, $h, $win);
+                for ($i = 0; $i < $len; $i++) {
+                    if ($mask[$i] !== "\1") continue;
+                    $half = $local[$i] / 5.0 * $res; // local half-width estimate
+                    $allow = min($inset, max(0.0, $half - $keep));
+                    // distance from pixel centre to boundary
+                    $dist = $dIn[$i] / 5.0 * $res;
+                    if ($dist > $allow + 0.5 * $res) $mk[$i] = "\1";
+                }
+                unset($local);
+            }
+            $result['floor'][$k] = $toMm(cad_to_fillet_contours($mk, $w, $h));
+        }
+        unset($dIn);
+    }
+    return $result;
+}
+
+/**
+ * Append the pocket cuts (main cut plus fillet layers) for one pocket.
+ * $zb pocket floor, $H bin top surface (rim), $top overall top including lip.
+ */
+function cad_to_fillet_pocket_cuts(array $pocket, float $zb, float $H, float $top, float $rt, float $rf, string $name, callable $add): void {
+    $mm = 'cad_bin_mm';
+    $body = 'Bin';
+    $polyCut = static function (string $nm, float $z, float $dist, array $polys) use ($add, $mm, $body): void {
+        if (!$polys || $dist <= 0.001) return;
+        $add('sketch.create', ['plane' => 'XY', 'name' => $nm, 'offset' => $mm(round($z, 3))]);
+        foreach ($polys as $p) {
+            $pts = cad_bin_ccw($p);
+            $add('sketch.line', ['points' => array_map(static fn($q) => [$mm(round($q[0], 3)), $mm(round($q[1], 3))], $pts), 'closed' => true]);
+        }
+        $add('sketch.finish', new stdClass());
+        $add('solid.extrude', ['distance' => $mm(round($dist, 3)), 'operation' => 'cut', 'targets' => [$body], 'name' => $nm . 'Cut']);
+    };
+    $nominal = [cad_bin_ccw($pocket)];
+    if ($rt <= 0.01 && $rf <= 0.01) {
+        $polyCut($name, $zb, $top - $zb + 1.0, $nominal);
+        return;
+    }
+    $L = cad_to_fillet_layers($pocket, $rt, $rf);
+    $ov = 0.01;
+    // Main straight cut between the floor fillet and the top fillet.
+    $z0 = $zb + ($rf > 0.01 ? $rf : 0.0);
+    $z1 = $rt > 0.01 ? $H - $rt : $top + 1.0;
+    if ($z1 > $z0 + 0.001) {
+        $polyCut($name, $z0 - ($rf > 0.01 ? $ov : 0.0), $z1 - $z0 + ($rf > 0.01 ? $ov : 0.0) + ($rt > 0.01 ? $ov : 0.0), $nominal);
+    }
+    if ($rf > 0.01) {
+        $n = $L['steps_floor'];
+        for ($k = 0; $k < $n; $k++) {
+            $za = $zb + $k / $n * $rf;
+            $zbk = $zb + ($k + 1) / $n * $rf;
+            $polys = $L['floor'][$k] ?: [];
+            $polyCut($name . 'Floor' . $k, $za, $zbk - $za + $ov, $polys);
+        }
+    }
+    if ($rt > 0.01) {
+        $m = $L['steps_top'];
+        for ($k = 0; $k < $m; $k++) {
+            // k = 0 is the bottom slice of the top fillet
+            $zTop = $H - $k / $m * $rt;
+            $zBot = $H - ($k + 1) / $m * $rt;
+            $idx = $k; // top[0] is the slice nearest the rim
+            $polys = $L['top'][$idx] ?: $nominal;
+            $up = $k === 0 ? ($top + 1.0 - $H) : $ov; // top slice continues up through the lip
+            $polyCut($name . 'Top' . $k, $zBot - $ov, ($zTop - $zBot) + $ov + $up, $polys);
+        }
+    }
+}
+
+function cad_to_fillet_row(float $req, float $used): string {
+    if ($req <= 0) return 'off';
+    $t = cad_to_fmt($used, 2) . ' mm';
+    if ($used < $req - 1e-6) $t .= ' (limited from ' . cad_to_fmt($req, 2) . ' mm)';
+    return $t;
 }

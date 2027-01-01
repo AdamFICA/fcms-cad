@@ -432,6 +432,8 @@
       $('to-clearance').value = t.clearance;
       if ($('to-fill-gaps')) $('to-fill-gaps').value = t.fill_gaps || 0;
       $('to-pocket_depth').value = t.pocket_depth;
+      if ($('to-pocket_top_radius') && t.pocket_top_radius !== null && t.pocket_top_radius !== undefined) $('to-pocket_top_radius').value = t.pocket_top_radius;
+      if ($('to-pocket_floor_radius') && t.pocket_floor_radius !== null && t.pocket_floor_radius !== undefined) $('to-pocket_floor_radius').value = t.pocket_floor_radius;
       $('to-lib-cancel-edit').hidden = false;
       $('to-lib-save').textContent = 'Update library tool';
       $('to-lib-save-status').textContent = 'Editing “' + t.name + '”. Adjust the points, then update the library tool.';
@@ -455,7 +457,7 @@
   function saveShape(name, shape, thumb, id) {
     return api('library-save', {
       id: id || '', name: name, outline: JSON.stringify(shape.outline), scoops: JSON.stringify(shape.scoops || []),
-      clearance: $('to-clearance').value, fill_gaps: ($('to-fill-gaps') || {}).value || 0, pocket_depth: $('to-pocket_depth').value, visibility: $('to-lib-visibility').value, thumb: thumb || ''
+      clearance: $('to-clearance').value, fill_gaps: ($('to-fill-gaps') || {}).value || 0, pocket_depth: $('to-pocket_depth').value, pocket_top_radius: ($('to-pocket_top_radius') || {}).value, pocket_floor_radius: ($('to-pocket_floor_radius') || {}).value, visibility: $('to-lib-visibility').value, thumb: thumb || ''
     });
   }
   $('to-lib-save').addEventListener('click', function () {
@@ -1176,6 +1178,15 @@
       TO.refresh();
     }
   }
+  // Pocket fillet radii: refresh the preview through the existing deduped path.
+  ['to-pocket_top_radius', 'to-pocket_floor_radius'].forEach(function (id) {
+    var el = $(id);
+    if (!el) return;
+    el.addEventListener('change', function () {
+      if (isMulti()) layoutChanged();
+      else if (TO.refresh) TO.refresh();
+    });
+  });
   $('to-mode-single').addEventListener('click', function () { setMode('single'); });
   $('to-mode-multi').addEventListener('click', function () { setMode('multi'); });
   form.addEventListener('submit', function () { if (isMulti()) syncLayoutField(); });

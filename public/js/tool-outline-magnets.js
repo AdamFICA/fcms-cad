@@ -38,6 +38,36 @@
     if (preset === 'custom-block') return { shape: 'block', l: num('to-magnet-custom-l', 10), w: num('to-magnet-custom-w', 5), t: num('to-magnet-custom-t', 2) };
     return p;
   }
+  function presetLabel(preset) {
+    var sel = $('to-magnet-preset');
+    if (sel) {
+      for (var i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].value === preset) return sel.options[i].text;
+      }
+    }
+    var sp = specOf(preset);
+    if (sp.shape === 'disc') return 'Disc ' + sp.d + '×' + sp.t + ' mm';
+    return 'Block ' + sp.l + '×' + sp.w + '×' + sp.t + ' mm';
+  }
+  function setStatus(msg, warn) {
+    var el = $('to-magnet-status');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = 'small to-magnet-status' + (warn ? ' warn' : '');
+  }
+  function updateCount() {
+    var el = $('to-magnet-count');
+    if (el) el.textContent = 'Magnets: ' + magnets.length;
+  }
+  function pointInPoly(poly, x, y) {
+    if (!Array.isArray(poly) || poly.length < 3) return false;
+    var inside = false;
+    for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      var xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+      if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / ((yj - yi) || 1e-12) + xi)) inside = !inside;
+    }
+    return inside;
+  }
   function dims(m) {
     if (m.shape === 'disc') return { hx: m.d / 2, hy: m.d / 2 };
     return { hx: m.l / 2, hy: m.w / 2 };
@@ -46,6 +76,7 @@
     field.value = JSON.stringify(magnets.map(function (m) {
       return { x: +m.x.toFixed(3), y: +m.y.toFixed(3), rot: +((m.rot || 0).toFixed(2)), preset: m.preset, shape: m.shape, d: m.d || 0, l: m.l || 0, w: m.w || 0, t: m.t };
     }));
+    updateCount();
   }
   function redraw() { sync(); if (TO.refresh) TO.refresh(); drawLayoutMagnets(); }
   function imagePoint(ev) {
@@ -68,35 +99,65 @@
     }
     return -1;
   }
-  function drawMagnet(ctx, m, vs, sel) {
+  function drawMagnet(ctx, m, vs, sel, idx) {
+    vs = vs || 1;
+    var cx = m.x * PPM, cy = m.y * PPM;
     ctx.save();
-    ctx.translate(m.x * PPM, m.y * PPM);
+    ctx.translate(cx, cy);
     ctx.rotate((m.rot || 0) * Math.PI / 180);
     ctx.beginPath();
     if (m.shape === 'disc') ctx.arc(0, 0, m.d / 2 * PPM, 0, Math.PI * 2);
     else ctx.rect(-m.l / 2 * PPM, -m.w / 2 * PPM, m.l * PPM, m.w * PPM);
-    ctx.fillStyle = sel ? 'rgba(217,119,6,0.75)' : 'rgba(245,158,11,0.62)';
+    // High-contrast white outer halo so magnets stand out on both dark tool photos and light backgrounds.
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = (sel ? 5.2 : 3.8) / vs;
+    ctx.stroke();
+    ctx.fillStyle = sel ? 'rgba(234,88,12,0.90)' : 'rgba(245,158,11,0.85)';
     ctx.fill();
-    ctx.strokeStyle = sel ? '#7c2d12' : '#b45309';
-    ctx.lineWidth = (sel ? 2.5 : 1.6) / vs;
+    ctx.strokeStyle = sel ? '#431407' : '#7c2d12';
+    ctx.lineWidth = (sel ? 2.4 : 1.8) / vs;
     ctx.stroke();
     if (m.shape !== 'disc') {
       ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(m.l / 2 * PPM, 0);
-      ctx.strokeStyle = '#7c2d12'; ctx.lineWidth = 1.2 / vs; ctx.stroke();
+      ctx.strokeStyle = '#431407'; ctx.lineWidth = 1.4 / vs; ctx.stroke();
     }
     ctx.restore();
+    // Upright compact label ("M1", "M2", ...) centered on the magnet.
+    if (typeof idx === 'number') {
+      var label = 'M' + (idx + 1);
+      var fontPx = 11 / vs;
+      ctx.save();
+      ctx.font = 'bold ' + fontPx + 'px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3 / vs;
+      ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+      ctx.strokeText(label, cx, cy);
+      ctx.fillStyle = '#111827';
+      ctx.fillText(label, cx, cy);
+      ctx.restore();
+    }
   }
   var prevDraw = window.ToolOutlineAfterDraw;
   window.ToolOutlineAfterDraw = function (ctx, vs) {
     if (prevDraw) prevDraw(ctx, vs);
-    magnets.forEach(function (m, i) { drawMagnet(ctx, m, vs, i === selected); });
+    magnets.forEach(function (m, i) { drawMagnet(ctx, m, vs, i === selected, i); });
   };
 
   function setActive(on) {
     active = on;
     var b = $('to-magnet-tool');
-    if (b) b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (b) {
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.textContent = on ? 'Magnet: ON' : 'Magnet';
+    }
     canvas.style.cursor = on ? 'crosshair' : '';
+    if (on) {
+      var preset = ($('to-magnet-preset') || {}).value || 'd6x2';
+      setStatus('Magnet placement ON (' + presetLabel(preset) + '). Click inside the pocket to drop a magnet.', false);
+    } else {
+      setStatus('Magnet placement OFF. Magnets: ' + magnets.length + '.', false);
+    }
   }
   if ($('to-magnet-tool')) $('to-magnet-tool').addEventListener('click', function () { setActive(!active); });
   function customVis() {
@@ -109,6 +170,9 @@
   }
   if ($('to-magnet-preset')) $('to-magnet-preset').addEventListener('change', function () {
     customVis();
+    var p = $('to-magnet-preset').value || 'd6x2';
+    if (active) setStatus('Magnet placement ON (' + presetLabel(p) + '). Click inside the pocket to drop a magnet.', false);
+    else setStatus('Selected ' + presetLabel(p) + '. Click "Magnet" to drop magnets on the outline.', false);
   });
   ['to-magnet-custom-d', 'to-magnet-custom-l', 'to-magnet-custom-w', 'to-magnet-custom-t'].forEach(function (id) {
     if (!$(id)) return;
@@ -123,29 +187,52 @@
   });
   customVis();
   if ($('to-magnet-apply')) $('to-magnet-apply').addEventListener('click', function () {
-    if (selected < 0 || !magnets[selected]) return;
+    if (selected < 0 || !magnets[selected]) {
+      setStatus('Select a placed magnet first to change its type.', true);
+      return;
+    }
     var p = ($('to-magnet-preset') || {}).value || 'd6x2';
     var sp = specOf(p);
     magnets[selected].preset = p;
     magnets[selected].shape = sp.shape;
     magnets[selected].d = sp.d || 0; magnets[selected].l = sp.l || sp.d || 0; magnets[selected].w = sp.w || sp.d || 0; magnets[selected].t = sp.t;
+    setStatus('Updated magnet M' + (selected + 1) + ' to ' + presetLabel(p) + '.', false);
     redraw();
   });
   if ($('to-magnet-rotate')) $('to-magnet-rotate').addEventListener('click', function () {
-    if (selected < 0 || !magnets[selected] || magnets[selected].shape !== 'block') return;
+    if (selected < 0 || !magnets[selected]) {
+      setStatus('Select a placed block magnet first to rotate it.', true);
+      return;
+    }
+    if (magnets[selected].shape !== 'block') {
+      setStatus('Magnet M' + (selected + 1) + ' is a round disc and does not need rotation.', false);
+      return;
+    }
     magnets[selected].rot = ((magnets[selected].rot || 0) + 15) % 360;
+    setStatus('Rotated magnet M' + (selected + 1) + ' to ' + magnets[selected].rot + '°.', false);
     redraw();
   });
   function removeSelected() {
-    if (selected < 0) return;
+    if (selected < 0) {
+      setStatus('Select a placed magnet first to delete it.', true);
+      return;
+    }
+    var numRemoved = selected + 1;
     magnets.splice(selected, 1);
     selected = -1;
+    setStatus('Deleted magnet M' + numRemoved + '. Magnets remaining: ' + magnets.length + '.', false);
     redraw();
   }
   if ($('to-magnet-delete')) $('to-magnet-delete').addEventListener('click', removeSelected);
 
   canvas.addEventListener('pointerdown', function (ev) {
-    if (!TO.hasRect()) return;
+    if (!TO.hasRect()) {
+      if (active && ev.button === 0) {
+        setStatus('Cannot place a magnet yet: upload/rectify a photo or open a library tool first.', true);
+        ev.preventDefault(); ev.stopImmediatePropagation();
+      }
+      return;
+    }
     var p = imagePoint(ev);
     var i = hit(p);
     if (ev.button === 2 || ev.altKey) {
@@ -153,6 +240,7 @@
         magnets.splice(i, 1);
         if (selected === i) selected = -1;
         else if (selected > i) selected--;
+        setStatus('Deleted magnet M' + (i + 1) + '. Magnets remaining: ' + magnets.length + '.', false);
         redraw();
         ev.preventDefault(); ev.stopImmediatePropagation();
       }
@@ -163,15 +251,31 @@
       selected = i;
       drag = { i: i, dx: p[0] / PPM - magnets[i].x, dy: p[1] / PPM - magnets[i].y };
       try { canvas.setPointerCapture(ev.pointerId); } catch (e) {}
+      setStatus('Selected magnet M' + (i + 1) + ' (' + presetLabel(magnets[i].preset) + ') — drag to move, right-click or Alt-click to delete.', false);
       redraw();
       ev.preventDefault(); ev.stopImmediatePropagation();
       return;
     }
     if (!active) { if (selected >= 0) { selected = -1; redraw(); } return; }
+    var st = TO.state ? TO.state() : {};
+    var outline = st.outline || [];
+    if (outline.length < 3) {
+      setStatus('Cannot place a magnet yet: trace or load a tool outline first.', true);
+      ev.preventDefault(); ev.stopImmediatePropagation();
+      return;
+    }
     var preset = ($('to-magnet-preset') || {}).value || 'd6x2';
     var sp = specOf(preset);
-    magnets.push({ x: p[0] / PPM, y: p[1] / PPM, rot: 0, preset: preset, shape: sp.shape, d: sp.d || 0, l: sp.l || sp.d || 0, w: sp.w || sp.d || 0, t: sp.t });
+    var mx = p[0] / PPM, my = p[1] / PPM;
+    magnets.push({ x: mx, y: my, rot: 0, preset: preset, shape: sp.shape, d: sp.d || 0, l: sp.l || sp.d || 0, w: sp.w || sp.d || 0, t: sp.t });
     selected = magnets.length - 1;
+    var checkPoly = (st.pocket && st.pocket.length >= 3) ? st.pocket : outline;
+    var inside = pointInPoly(checkPoly, p[0], p[1]);
+    if (inside) {
+      setStatus('Placed magnet M' + magnets.length + ' (' + presetLabel(preset) + ') at (' + mx.toFixed(1) + ', ' + my.toFixed(1) + ') mm.', false);
+    } else {
+      setStatus('Placed magnet M' + magnets.length + ' (' + presetLabel(preset) + ') outside the pocket — drag it inside the blue pocket.', true);
+    }
     redraw();
     ev.preventDefault(); ev.stopImmediatePropagation();
   }, true);
@@ -185,7 +289,16 @@
   }, true);
   function endDrag(ev) {
     if (!drag) return;
+    var idx = drag.i;
     drag = null;
+    var m = magnets[idx];
+    if (m) {
+      var st = TO.state ? TO.state() : {};
+      var checkPoly = (st.pocket && st.pocket.length >= 3) ? st.pocket : (st.outline || []);
+      var inside = checkPoly.length < 3 || pointInPoly(checkPoly, m.x * PPM, m.y * PPM);
+      if (inside) setStatus('Moved magnet M' + (idx + 1) + ' to (' + m.x.toFixed(1) + ', ' + m.y.toFixed(1) + ') mm.', false);
+      else setStatus('Moved magnet M' + (idx + 1) + ' outside the pocket — drag it inside the blue pocket.', true);
+    }
     sync();
     if (ev) ev.stopImmediatePropagation();
   }

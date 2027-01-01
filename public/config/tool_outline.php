@@ -1198,6 +1198,10 @@ main.wrap:has(.tool-outline-page){max-width:1500px}
 body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align:right;padding:4px 18px 14px;margin:0}
 .to-modes{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
 .to-modes button[aria-pressed=true]{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
+#to-magnet-tool[aria-pressed=true]{background:#d97706;color:#fff;border-color:#b45309;font-weight:600}
+.to-magnet-count{font-weight:600;color:#92400e;background:#fef3c7;border:1px solid #f59e0b;border-radius:4px;padding:2px 8px}
+.to-magnet-status{display:block;margin:2px 0 6px;color:#1f2937}
+.to-magnet-status.warn{color:#b45309;font-weight:600}
 .to-lib{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-top:8px}
 .to-lib-card{border:1px solid #d1d5db;border-radius:6px;padding:6px;background:#fff;display:flex;flex-direction:column;gap:4px}
 .to-lib-card img,.to-lib-card .to-lib-nothumb{width:100%;height:80px;object-fit:contain;background:#f3f4f6;border-radius:4px}
@@ -1319,6 +1323,7 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '<label class="small">Finger scoop diameter (mm) <input type="number" id="to-scoop-diameter" min="4" max="60" step="0.5" value="16" style="width:70px"></label>'
       . '<span class="small muted">New scoops use this size. Click a scoop to select it, then change the diameter or drag its square handle.</span></div>'
       . '<div class="to-tools" id="to-magnet-tools"><button type="button" class="btn secondary" id="to-magnet-tool" aria-pressed="false">Magnet</button>'
+      . '<span class="small to-magnet-count" id="to-magnet-count">Magnets: 0</span>'
       . '<label class="small">Type <select id="to-magnet-preset">' . implode('', array_map(static fn($k, $p) => '<option value="' . cad_h($k) . '">' . cad_h($p['label']) . '</option>', array_keys(cad_to_magnet_presets()), cad_to_magnet_presets())) . '</select></label>'
       . '<label class="small" id="to-magnet-custom-d-wrap" hidden>D <input type="number" id="to-magnet-custom-d" min="2" max="60" step="0.1" value="6" style="width:60px"></label>'
       . '<label class="small" id="to-magnet-custom-l-wrap" hidden>L <input type="number" id="to-magnet-custom-l" min="2" max="80" step="0.1" value="10" style="width:60px"></label>'
@@ -1328,6 +1333,7 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '<button type="button" class="btn secondary" id="to-magnet-delete">Delete selected magnet</button>'
       . '<button type="button" class="btn secondary" id="to-magnet-apply">Set selected magnet to this type</button>'
       . '<span class="small muted">With Magnet on, click inside the pocket to drop a magnet. Drag to move. Right-click or Alt-click a magnet to delete it. Each magnet keeps its own type.</span></div>'
+      . '<div class="small to-magnet-status" id="to-magnet-status" role="status" aria-live="polite"></div>'
       . '<div class="to-tools"><label class="small">Magnet install <select name="magnet_mode" id="to-magnet-mode">'
       . '<option value="press"' . ((($s['magnet_mode'] ?? 'glue') === 'press') ? ' selected' : '') . '>Press-fit</option>'
       . '<option value="glue"' . ((($s['magnet_mode'] ?? 'glue') === 'glue') ? ' selected' : '') . '>Glue-in (super glue)</option>'

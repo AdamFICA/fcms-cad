@@ -480,8 +480,12 @@
       if (!o.ok) { st.textContent = o.error || 'Could not save.'; return; }
       st.textContent = 'Saved “' + o.tool.name + '” to the tool library.';
       if (activeDetected >= 0 && detected[activeDetected]) detected[activeDetected].saved = true;
-      if (editingLibId) {
-        // refresh placed snapshots that reference this tool? Keep snapshots; user can re-add.
+      if (editingLibId && o.tool) {
+        var changed = false;
+        var updatedMags = Array.isArray(o.tool.magnets) ? o.tool.magnets : [];
+        picks.forEach(function (p) { if (p.tool_id === editingLibId) { p.magnets = updatedMags.slice(); changed = true; } });
+        items.forEach(function (it) { if (it.tool_id === editingLibId) { it.magnets = updatedMags.slice(); changed = true; } });
+        if (changed) layoutChanged();
       }
       editingLibId = '';
       $('to-lib-cancel-edit').hidden = true;
@@ -1011,8 +1015,9 @@
         ctx.beginPath();
         if (m.shape === 'disc') ctx.arc(0, 0, (m.d || 6) / 2 * sc, 0, Math.PI * 2);
         else ctx.rect(-(m.l || 10) / 2 * sc, -(m.w || 5) / 2 * sc, (m.l || 10) * sc, (m.w || 5) * sc);
-        ctx.fillStyle = 'rgba(245,158,11,0.7)'; ctx.fill();
-        ctx.strokeStyle = '#b45309'; ctx.lineWidth = 1.4; ctx.stroke();
+        ctx.fillStyle = 'rgba(245,158,11,0.85)'; ctx.fill();
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.8; ctx.stroke();
+        ctx.strokeStyle = '#7c2d12'; ctx.lineWidth = 1.6; ctx.stroke();
         ctx.restore();
       });
       ctx.fillStyle = '#1f2937'; ctx.font = '12px sans-serif'; ctx.textAlign = 'center';
@@ -1264,19 +1269,22 @@
   };
 
   var colors = ['#2563eb', '#059669', '#d97706', '#db2777', '#7c3aed', '#0891b2'];
+  var prevAfterDraw = window.ToolOutlineAfterDraw;
   window.ToolOutlineAfterDraw = function (ctx, vs) {
     vs = vs || 1;
-    if (detected.length < 2) return;
-    detected.forEach(function (d, i) {
-      if (i === activeDetected) return;
-      ctx.beginPath();
-      d.outline.forEach(function (p, k) { if (k) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
-      ctx.closePath();
-      ctx.strokeStyle = colors[i % colors.length]; ctx.lineWidth = 3 / vs; ctx.stroke();
-      var b = bbox(d.outline);
-      ctx.fillStyle = colors[i % colors.length]; ctx.font = 'bold ' + (22 / vs) + 'px sans-serif'; ctx.textAlign = 'left';
-      ctx.fillText('Tool ' + (i + 1), b[0], Math.max(24, b[1] - 8));
-    });
+    if (detected.length >= 2) {
+      detected.forEach(function (d, i) {
+        if (i === activeDetected) return;
+        ctx.beginPath();
+        d.outline.forEach(function (p, k) { if (k) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); });
+        ctx.closePath();
+        ctx.strokeStyle = colors[i % colors.length]; ctx.lineWidth = 3 / vs; ctx.stroke();
+        var b = bbox(d.outline);
+        ctx.fillStyle = colors[i % colors.length]; ctx.font = 'bold ' + (22 / vs) + 'px sans-serif'; ctx.textAlign = 'left';
+        ctx.fillText('Tool ' + (i + 1), b[0], Math.max(24, b[1] - 8));
+      });
+    }
+    if (prevAfterDraw) prevAfterDraw(ctx, vs);
   };
 
   loadLibrary().then(function () { restoreLayout(); if (isMulti()) setMode('multi'); });

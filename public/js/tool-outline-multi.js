@@ -523,8 +523,8 @@
     tb.innerHTML = picks.map(function (p, i) {
       return '<tr data-i="' + i + '"><td>' + esc(p.name) + (p.tool_id && !toolById(p.tool_id) && library.length ? ' <span class="small muted">(snapshot)</span>' : '') + '</td>'
         + '<td><input type="number" min="0" max="20" step="1" value="' + p.qty + '" data-f="qty"></td>'
-        + '<td><input type="number" min="1" max="200" step="0.5" value="' + p.depth + '" data-f="depth"></td>'
-        + '<td><input type="number" min="0" max="10" step="0.1" value="' + p.clearance + '" data-f="clearance"></td>'
+        + '<td><input type="number" min="1" max="200" step="any" value="' + p.depth + '" data-f="depth"></td>'
+        + '<td><input type="number" min="0" max="10" step="any" value="' + p.clearance + '" data-f="clearance"></td>'
         + '<td><button type="button" class="btn secondary" data-act="drop">Remove</button></td></tr>';
     }).join('');
   }

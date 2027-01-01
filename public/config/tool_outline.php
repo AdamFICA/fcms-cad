@@ -1289,28 +1289,28 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
     $h .= '<div class="to-canvas-wrap" id="to-photo-wrap"><canvas id="to-photo" width="800" height="600"></canvas></div>';
     $h .= '<p class="to-status small" id="to-photo-status">No photo loaded.</p>';
     $h .= '<div id="to-detected-box" hidden><p class="small" id="to-detected-status"></p><div class="to-detected" id="to-detected"></div>'
-        . '<div class="to-tools"><label class="small">Minimum tool area (mm²) <input type="number" id="to-min-area" min="5" max="5000" step="5" value="40" style="width:80px"></label>'
-        . '<label class="small">Merge gap (mm) <input type="number" id="to-merge-gap" min="0" max="30" step="0.5" value="3" style="width:70px"></label>'
-        . '<label class="small">Edge margin (mm) <input type="number" id="to-edge-margin" min="0" max="20" step="0.5" value="4" style="width:70px"></label>'
+        . '<div class="to-tools"><label class="small">Minimum tool area (mm²) <input type="number" id="to-min-area" min="5" max="5000" step="any" value="40" style="width:80px"></label>'
+        . '<label class="small">Merge gap (mm) <input type="number" id="to-merge-gap" min="0" max="30" step="any" value="3" style="width:70px"></label>'
+        . '<label class="small">Edge margin (mm) <input type="number" id="to-edge-margin" min="0" max="20" step="any" value="4" style="width:70px"></label>'
         . '<button type="button" class="btn secondary" id="to-redetect-tools">Detect tools again</button>'
         . '<button type="button" class="btn secondary" id="to-merge-detected">Merge selected</button>'
         . '<button type="button" class="btn secondary" id="to-delete-detected">Delete selected</button></div></div>';
     $h .= '</section>';
 
     $h .= '<section class="panel"><h2>3. Pocket and bin</h2><div class="bracket-fields">';
-    $h .= $num('clearance', 'Clearance offset (mm)', 0, 10, '0.1', 'Added all around the outline. Default 1.5 mm.');
-    $h .= $num('pocket_depth', 'Pocket depth (mm)', 1, 200, '0.5', 'A photo cannot measure thickness. Enter how deep the tool should sit.');
+    $h .= $num('clearance', 'Clearance offset (mm)', 0, 10, 'any', 'Added all around the outline. Default 1.5 mm.');
+    $h .= $num('pocket_depth', 'Pocket depth (mm)', 1, 200, 'any', 'A photo cannot measure thickness. Enter how deep the tool should sit.');
     $h .= $sel('rotation_mode', 'Rotation', ['auto' => 'Auto: fit the smallest grid', 'manual' => 'Manual angle'], $s['rotation_mode']);
-    $h .= $num('rotation', 'Manual rotation (degrees)', -360, 360, '1', 'Counter-clockwise, seen from above.');
+    $h .= $num('rotation', 'Manual rotation (degrees)', -360, 360, 'any', 'Counter-clockwise, seen from above.');
     $h .= $sel('grid_mode', 'Grid size', ['auto' => 'Auto: smallest Gridfinity footprint that fits', 'manual' => 'Manual'], $s['grid_mode']);
     $h .= $num('grid_x', 'Grid width (units)', 1, 6, '1', '42 mm per unit.');
     $h .= $num('grid_y', 'Grid depth (units)', 1, 6, '1');
-    $h .= $num('pocket_top_radius', 'Pocket top edge radius (mm)', 0, 5, '0.1', 'Rounds the rim where the pocket and finger scoops meet the bin top. 0 = off. Default 1.5 mm; limited to 40% of the wall beside the pocket.');
-    $h .= $num('pocket_floor_radius', 'Pocket floor fillet radius (mm)', 0, 4, '0.1', 'Rounds the corner where the pocket floor meets its walls and the scoop bottoms. 0 = off. Default 1 mm; shrinks in narrow pockets.');
-    $h .= $num('wall_margin', 'Minimum wall around pocket (mm)', 1.6, 20, '0.1', 'Default 3 mm.');
+    $h .= $num('pocket_top_radius', 'Pocket top edge radius (mm)', 0, 5, 'any', 'Rounds the rim where the pocket and finger scoops meet the bin top. 0 = off. Default 1.5 mm; limited to 40% of the wall beside the pocket.');
+    $h .= $num('pocket_floor_radius', 'Pocket floor fillet radius (mm)', 0, 4, 'any', 'Rounds the corner where the pocket floor meets its walls and the scoop bottoms. 0 = off. Default 1 mm; shrinks in narrow pockets.');
+    $h .= $num('wall_margin', 'Minimum wall around pocket (mm)', 1.6, 20, 'any', 'Default 3 mm.');
     $h .= $sel('height_mode', 'Height units', ['u' => 'Gridfinity units (7 mm)', 'mm' => 'Millimetres'], $s['height_mode']);
-    $h .= $num('height_u', 'Height (U)', 1, 30, '0.5', 'Without the stacking lip.');
-    $h .= $num('height_mm', 'Height (mm)', 7, 210, '0.5');
+    $h .= $num('height_u', 'Height (U)', 1, 30, 'any', 'Without the stacking lip.');
+    $h .= $num('height_mm', 'Height (mm)', 7, 210, 'any');
     $h .= '<label class="check"><input type="hidden" name="lip" value="0"><input type="checkbox" name="lip" value="1" id="to-lip"' . ($s['lip'] ? ' checked' : '') . '> Stacking lip</label>';
     $h .= '<p class="small muted" style="grid-column:1/-1">At least 2 mm of material stays under the pocket, above the 4.75 mm Gridfinity feet.</p>';
     $h .= cad_print_material_field($in, $printId);
@@ -1341,17 +1341,17 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '<button type="button" class="btn secondary" id="to-scoop-add">Add finger scoop</button>'
       . '<button type="button" class="btn secondary" id="to-scoop-auto">Auto scoop at widest point</button>'
       . '<button type="button" class="btn secondary" id="to-scoop-clear">Remove scoops</button>'
-      . '<label class="small">Finger scoop diameter (mm) <input type="number" id="to-scoop-diameter" min="4" max="60" step="0.5" value="16" style="width:70px"></label>'
+      . '<label class="small">Finger scoop diameter (mm) <input type="number" id="to-scoop-diameter" min="4" max="60" step="any" value="16" style="width:70px"></label>'
       . '<span class="small muted">New scoops use this size. Click a scoop to select it, then change the diameter or drag its square handle.</span></div>'
       . '<div class="to-tools"><label class="small">Scoop shape <select name="scoop_shape" id="to-scoop-shape">' . implode('', array_map(static fn($k, $v) => '<option value="' . cad_h($k) . '"' . ((($s['scoop_shape'] ?? 'filleted') === $k) ? ' selected' : '') . '>' . cad_h($v) . '</option>', array_keys(cad_to_scoop_shapes()), cad_to_scoop_shapes())) . '</select></label>'
       . '<span class="small muted">Filleted (default for new designs) rounds the corner where the scoop wall meets the scoop floor and rounds the top rim like the pocket. Bowl is a fully rounded dish down to the pocket depth. Straight is the original vertical cylinder. Filleted and Bowl also round the vertical seams where a scoop meets the pocket wall. Projects saved before 0.33.0 reopen as Straight.</span></div>'
       . '<div class="to-tools" id="to-magnet-tools"><button type="button" class="btn secondary" id="to-magnet-tool" aria-pressed="false">Magnet</button>'
       . '<span class="small to-magnet-count" id="to-magnet-count">Magnets: 0</span>'
       . '<label class="small">Type <select id="to-magnet-preset">' . implode('', array_map(static fn($k, $p) => '<option value="' . cad_h($k) . '">' . cad_h($p['label']) . '</option>', array_keys(cad_to_magnet_presets()), cad_to_magnet_presets())) . '</select></label>'
-      . '<label class="small" id="to-magnet-custom-d-wrap" hidden>D <input type="number" id="to-magnet-custom-d" min="2" max="60" step="0.1" value="6" style="width:60px"></label>'
-      . '<label class="small" id="to-magnet-custom-l-wrap" hidden>L <input type="number" id="to-magnet-custom-l" min="2" max="80" step="0.1" value="10" style="width:60px"></label>'
-      . '<label class="small" id="to-magnet-custom-w-wrap" hidden>W <input type="number" id="to-magnet-custom-w" min="2" max="80" step="0.1" value="5" style="width:60px"></label>'
-      . '<label class="small" id="to-magnet-custom-t-wrap" hidden>T <input type="number" id="to-magnet-custom-t" min="0.5" max="20" step="0.1" value="2" style="width:60px"></label>'
+      . '<label class="small" id="to-magnet-custom-d-wrap" hidden>D <input type="number" id="to-magnet-custom-d" min="2" max="60" step="any" value="6" style="width:60px"></label>'
+      . '<label class="small" id="to-magnet-custom-l-wrap" hidden>L <input type="number" id="to-magnet-custom-l" min="2" max="80" step="any" value="10" style="width:60px"></label>'
+      . '<label class="small" id="to-magnet-custom-w-wrap" hidden>W <input type="number" id="to-magnet-custom-w" min="2" max="80" step="any" value="5" style="width:60px"></label>'
+      . '<label class="small" id="to-magnet-custom-t-wrap" hidden>T <input type="number" id="to-magnet-custom-t" min="0.5" max="20" step="any" value="2" style="width:60px"></label>'
       . '<button type="button" class="btn secondary" id="to-magnet-rotate">Rotate selected 15°</button>'
       . '<button type="button" class="btn secondary" id="to-magnet-delete">Delete selected magnet</button>'
       . '<button type="button" class="btn secondary" id="to-magnet-apply">Set selected magnet to this type</button>'
@@ -1362,10 +1362,10 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '<option value="glue"' . ((($s['magnet_mode'] ?? 'glue') === 'glue') ? ' selected' : '') . '>Glue-in (super glue)</option>'
       . '<option value="hidden"' . ((($s['magnet_mode'] ?? 'glue') === 'hidden') ? ' selected' : '') . '>Hidden (print pause)</option>'
       . '</select></label>'
-      . '<label class="small">Magnet fit clearance (mm, radial) <input type="number" name="magnet_clearance" id="to-magnet-clearance" min="0" max="1" step="0.05" value="' . cad_h(cad_to_fmt((float)($s['magnet_clearance'] ?? 0.25), 2)) . '" style="width:70px"></label>'
+      . '<label class="small">Magnet fit clearance (mm, radial) <input type="number" name="magnet_clearance" id="to-magnet-clearance" min="0" max="1" step="any" value="' . cad_h(cad_to_fmt((float)($s['magnet_clearance'] ?? 0.25), 2)) . '" style="width:70px"></label>'
       . '<span class="small muted" id="to-magnet-mode-hint"></span></div>'
       . '<div class="small muted"><div>Press-fit: tight recess, about 0.10 mm radial clearance; the magnet sits flush and friction holds it.</div><div>Glue-in (super glue): looser recess, about 0.25 mm radial clearance; seat depth equals the magnet thickness so it sits flush, and discs get a 0.4 mm deeper center dimple for glue.</div><div>Hidden (print pause): enclosed cavity under the pocket floor with a thin skin; the 3MF pauses so the magnets can be inserted. About 0.25 mm radial clearance.</div></div>'
-      . '<div class="to-tools"><label class="small">Fill gaps narrower than (mm) <input type="number" name="fill_gaps" id="to-fill-gaps" min="0" max="40" step="0.5" value="' . cad_h(cad_to_fmt((float)($s['fill_gaps'] ?? 0), 2)) . '" style="width:70px"></label>'
+      . '<div class="to-tools"><label class="small">Fill gaps narrower than (mm) <input type="number" name="fill_gaps" id="to-fill-gaps" min="0" max="40" step="any" value="' . cad_h(cad_to_fmt((float)($s['fill_gaps'] ?? 0), 2)) . '" style="width:70px"></label>'
       . '<span class="small muted">0 = off. Closes narrow gaps in the pocket, for example between the keys of a hex key set. Shown live in the editor.</span></div>'
       . '<div class="to-canvas-wrap" id="to-edit-wrap"><canvas id="to-edit" width="800" height="1000"></canvas></div>'
       . '<p class="to-status small" id="to-edit-status" style="clear:both">Flatten a photo to trace the tool, or reopen a saved project.</p>'
@@ -1384,7 +1384,7 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '<p class="small muted">Pick tools from the library and set a quantity. Auto-pack places them largest first, trying rotations every 15° and keeping the smallest Gridfinity footprint that fits. Drag a tool to move it, use the round handle to rotate it, and pin tools to keep them in place when packing again.</p>'
       . '<table class="to-pick" id="tm-pick"><thead><tr><th>Tool</th><th>Qty</th><th>Depth (mm)</th><th>Clearance</th><th></th></tr></thead><tbody></tbody></table>'
       . '<div class="bracket-fields" style="margin-top:8px">'
-      . '<label>Minimum wall between pockets (mm)<input type="number" name="pocket_gap" id="tm-gap" min="1.2" max="20" step="0.1" value="' . cad_h(cad_to_fmt((float)(is_numeric($in['pocket_gap'] ?? null) ? $in['pocket_gap'] : 2.5), 2)) . '"><span class="small muted">Default 2.5 mm. The wall to the bin edge uses the minimum wall around pocket setting.</span></label>'
+      . '<label>Minimum wall between pockets (mm)<input type="number" name="pocket_gap" id="tm-gap" min="1.2" max="20" step="any" value="' . cad_h(cad_to_fmt((float)(is_numeric($in['pocket_gap'] ?? null) ? $in['pocket_gap'] : 2.5), 2)) . '"><span class="small muted">Default 2.5 mm. The wall to the bin edge uses the minimum wall around pocket setting.</span></label>'
       . '<label>Grid size<select id="tm-grid-mode"><option value="auto">Auto: smallest footprint that fits</option><option value="manual">Lock grid size</option></select></label>'
       . '<label>Locked grid width (units)<input type="number" id="tm-grid-x" min="1" max="6" step="1" value="3"></label>'
       . '<label>Locked grid depth (units)<input type="number" id="tm-grid-y" min="1" max="6" step="1" value="4"></label>'
@@ -1401,10 +1401,10 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '<div class="to-tools" id="tm-sel-tools"><span class="small" id="tm-sel-label">No tool selected.</span>'
       . '<button type="button" class="btn secondary" id="tm-rot-minus">−15°</button>'
       . '<button type="button" class="btn secondary" id="tm-rot-plus">+15°</button>'
-      . '<label class="small">Angle <input type="number" id="tm-rot" step="1" style="width:70px"></label>'
+      . '<label class="small">Angle <input type="number" id="tm-rot" step="any" style="width:70px"></label>'
       . '<button type="button" class="btn secondary" id="tm-flip">Flip</button>'
       . '<button type="button" class="btn secondary" id="tm-pin">Pin</button>'
-      . '<label class="small">Depth (mm) <input type="number" id="tm-depth" min="1" max="200" step="0.5" style="width:70px"></label>'
+      . '<label class="small">Depth (mm) <input type="number" id="tm-depth" min="1" max="200" step="any" style="width:70px"></label>'
       . '<button type="button" class="btn secondary" id="tm-remove">Remove</button></div>'
       . '<p class="small muted to-legend"><span><i style="border-color:#1d4ed8"></i>Pocket with clearance</span><span><i style="border-color:#111827;border-top-style:dashed"></i>Traced outline</span><span><i style="border-color:#dc2626"></i>Too close (below minimum wall)</span><span><i style="border-color:#7c3aed"></i>Pinned</span><span><i style="border-color:#7c2d12;background:#f59e0b;height:10px;border:2px solid #7c2d12;border-radius:50%;width:10px"></i>Magnet</span></p>'
       . '</section>'

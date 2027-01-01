@@ -1363,8 +1363,10 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '</div>'
       . '<div class="to-tools"><button type="button" class="btn" id="tm-pack">Auto-pack</button>'
       . '<button type="button" class="btn secondary" id="tm-repack">Re-pack around pinned tools</button>'
+      . '<button type="button" class="btn secondary" id="tm-fit-grid">Fit grid to my layout</button>'
       . '<button type="button" class="btn secondary" id="tm-clear">Clear layout</button></div>'
       . '<div class="tm-progress" id="tm-progress" hidden><div></div></div>'
+      . '<p class="small" id="tm-footprint" style="margin:6px 0 2px;font-weight:600"></p>'
       . '<p class="to-status small" id="tm-status">No tools placed yet.</p>'
       . '<div class="to-canvas-wrap"><canvas id="tm-canvas" width="800" height="800"></canvas></div>'
       . '<div class="to-tools" id="tm-sel-tools"><span class="small" id="tm-sel-label">No tool selected.</span>'
@@ -1383,7 +1385,7 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '<p id="to-render-stale" class="flash warn" hidden>Stale: the options changed after this preview. Click Preview again.</p></div></section>'
       . '<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="to-spec"><tbody>' . $rows . '</tbody></table></section></div></div></form></div>';
     $h .= '<script src="' . cad_h(cad_url('/js/tool-outline.js')) . '"></script><script src="' . cad_h(cad_url('/js/tool-outline-magnets.js')) . '"></script>';
-    $h .= '<script src="' . cad_h(cad_url('/js/tool-outline-multi.js')) . '"></script>';
+    $h .= '<script src="' . cad_h(cad_url('/js/tool-outline-packer.js')) . '"></script><script src="' . cad_h(cad_url('/js/tool-outline-multi.js')) . '"></script>';
     $h .= cad_job_progress_js();
     cad_layout('Tool Outline Generator', $h, $user, '/tool-outline');
 }

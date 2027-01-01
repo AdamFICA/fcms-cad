@@ -648,8 +648,122 @@
     return { bad: bad, msgs: msgs, minGap: minGap, minEdge: minEdge };
   }
   var lastViol = null;
+  function shiftPoly(poly, dx, dy) {
+    return poly.map(function (p) { return [p[0] + dx, p[1] + dy]; });
+  }
+  function bestGroupTranslation(polys, W, D, margin) {
+    if (!polys.length) return { dx: 0, dy: 0 };
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    polys.forEach(function (poly) {
+      var b = bbox(poly);
+      if (b[0] < minX) minX = b[0];
+      if (b[1] < minY) minY = b[1];
+      if (b[2] > maxX) maxX = b[2];
+      if (b[3] > maxY) maxY = b[3];
+    });
+    var needW = (maxX - minX) + 2 * margin, needD = (maxY - minY) + 2 * margin;
+    if (needW > W + 0.1 || needD > D + 0.1) return null;
+    function minEdgeAt(dx, dy) {
+      var best = Infinity;
+      for (var i = 0; i < polys.length; i++) {
+        var e = edgeClearance(shiftPoly(polys[i], dx, dy), W, D);
+        if (e < best) best = e;
+      }
+      return best;
+    }
+    var dx0 = -(minX + maxX) / 2, dy0 = -(minY + maxY) / 2;
+    if (minEdgeAt(dx0, dy0) >= margin - 0.05) return { dx: dx0, dy: dy0 };
+    var loX = (-W / 2 + margin) - minX, hiX = (W / 2 - margin) - maxX;
+    var loY = (-D / 2 + margin) - minY, hiY = (D / 2 - margin) - maxY;
+    if (loX > hiX) { var mx = (loX + hiX) / 2; loX = hiX = mx; }
+    if (loY > hiY) { var my = (loY + hiY) / 2; loY = hiY = my; }
+    var bestShift = null, bestEdge = margin - 0.05;
+    for (var ix = 0; ix <= 4; ix++) {
+      var dx = loX + (hiX - loX) * (ix / 4);
+      for (var iy = 0; iy <= 4; iy++) {
+        var dy = loY + (hiY - loY) * (iy / 4);
+        var e = minEdgeAt(dx, dy);
+        if (e >= bestEdge) { bestEdge = e; bestShift = { dx: dx, dy: dy }; }
+      }
+    }
+    return bestShift;
+  }
+  function neededFootprint(polys, margin) {
+    if (!polys.length) return { g: null, shift: null, needW: 0, needD: 0 };
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    polys.forEach(function (poly) {
+      var b = bbox(poly);
+      if (b[0] < minX) minX = b[0];
+      if (b[1] < minY) minY = b[1];
+      if (b[2] > maxX) maxX = b[2];
+      if (b[3] > maxY) maxY = b[3];
+    });
+    var needW = (maxX - minX) + 2 * margin, needD = (maxY - minY) + 2 * margin;
+    var order = footprintOrder();
+    for (var i = 0; i < order.length; i++) {
+      var g = order[i];
+      var sh = bestGroupTranslation(polys, g[0] * 42 - 0.5, g[1] * 42 - 0.5, margin);
+      if (sh) return { g: g, shift: sh, needW: needW, needD: needD };
+    }
+    return { g: null, shift: null, needW: needW, needD: needD };
+  }
+  function updateFootprintReadout() {
+    var el = $('tm-footprint');
+    if (!el) return;
+    var W = grid.x * 42 - 0.5, D = grid.y * 42 - 0.5;
+    var lockLabel = $('tm-grid-mode') && $('tm-grid-mode').value === 'manual' ? 'locked' : 'auto';
+    var cur = 'Current grid: ' + grid.x + ' × ' + grid.y + ' (' + W.toFixed(1) + ' × ' + D.toFixed(1) + ' mm, ' + lockLabel + ')';
+    if (!items.length) { el.textContent = cur; el.style.color = ''; return; }
+    var margin = num('to-wall_margin', 3);
+    var nf = neededFootprint(items.map(placedPocket), margin);
+    var needTxt = nf.g
+      ? ('Footprint needed: ' + nf.g[0] + ' × ' + nf.g[1] + ' (' + nf.needW.toFixed(1) + ' × ' + nf.needD.toFixed(1) + ' mm)')
+      : ('Footprint needed: > 6 × 6 (' + nf.needW.toFixed(1) + ' × ' + nf.needD.toFixed(1) + ' mm)');
+    el.textContent = cur + ' — ' + needTxt;
+    el.style.color = (lastViol && lastViol.msgs.length) ? '#b91c1c' : '';
+  }
+  function applyManualGrid() {
+    var nx = Math.max(1, Math.min(6, Math.round(num('tm-grid-x', grid.x))));
+    var ny = Math.max(1, Math.min(6, Math.round(num('tm-grid-y', grid.y))));
+    $('tm-grid-x').value = nx;
+    $('tm-grid-y').value = ny;
+    if (items.length) {
+      var margin = num('to-wall_margin', 3);
+      var shift = bestGroupTranslation(items.map(placedPocket), nx * 42 - 0.5, ny * 42 - 0.5, margin);
+      if (shift && (Math.abs(shift.dx) > 0.01 || Math.abs(shift.dy) > 0.01)) {
+        items.forEach(function (it) {
+          it.x = +(it.x + shift.dx).toFixed(2);
+          it.y = +(it.y + shift.dy).toFixed(2);
+        });
+      }
+    }
+    grid = { x: nx, y: ny };
+    layoutChanged();
+  }
+  function fitGridToLayout() {
+    if (!items.length) { $('tm-status').textContent = 'No tools placed yet.'; return; }
+    var margin = num('to-wall_margin', 3);
+    var nf = neededFootprint(items.map(placedPocket), margin);
+    if (!nf.g) {
+      $('tm-status').textContent = 'Current layout needs ' + nf.needW.toFixed(1) + ' × ' + nf.needD.toFixed(1) + ' mm (with ' + margin + ' mm walls), which exceeds a 6 × 6 grid.';
+      $('tm-status').style.color = '#b91c1c';
+      updateFootprintReadout();
+      return;
+    }
+    if (nf.shift && (Math.abs(nf.shift.dx) > 0.01 || Math.abs(nf.shift.dy) > 0.01)) {
+      items.forEach(function (it) {
+        it.x = +(it.x + nf.shift.dx).toFixed(2);
+        it.y = +(it.y + nf.shift.dy).toFixed(2);
+      });
+    }
+    grid = { x: nf.g[0], y: nf.g[1] };
+    $('tm-grid-x').value = grid.x;
+    $('tm-grid-y').value = grid.y;
+    layoutChanged();
+  }
   function checkViolations() {
     lastViol = items.length ? violations() : null;
+    updateFootprintReadout();
     var st = $('tm-status');
     if (!items.length) { st.textContent = 'No tools placed yet.'; return; }
     var areaSum = 0;
@@ -677,162 +791,16 @@
     }
   }
 
-  // ------------------------------------------------------------ packer
-  var RES = 2.0;
-  /**
-   * Raster packer. Grid cells are RES mm. Each variant stores its pocket cells
-   * relative to the tool centre (cell offsets), plus the dilated mask used to
-   * keep neighbouring pockets "gap" apart.
-   */
-  function makeGrid(gx, gy, margin) {
-    var W = gx * 42 - 0.5, D = gy * 42 - 0.5;
-    var gw = Math.ceil(W / RES), gh = Math.ceil(D / RES);
-    var allowed = new Uint8Array(gw * gh);
-    for (var yy = 0; yy < gh; yy++) for (var xx = 0; xx < gw; xx++) {
-      var cx = -W / 2 + (xx + 0.5) * RES, cy = -D / 2 + (yy + 0.5) * RES;
-      // conservative: a cell is allowed only if its centre is inside by margin (cell corners add up to RES*0.71)
-      allowed[yy * gw + xx] = rrectSd(cx, cy, W / 2, D / 2, 3.75) <= -(margin + RES * 0.71) ? 1 : 0;
-    }
-    return { W: W, D: D, gw: gw, gh: gh, allowed: allowed, blocked: new Uint8Array(gw * gh) };
-  }
-  function cellOf(v, origin) { return Math.floor((v - origin) / RES); }
-  /** Pocket cells of a polygon placed with its tool centre at bin (0,0), as offsets from the bin's lower-left cell origin. Returned as [dx, dy] relative to the cell containing (0,0). */
-  function pocketCells(poly, G) {
-    var set = {};
-    var ox = -G.W / 2, oy = -G.D / 2;
-    var c0x = cellOf(0, ox), c0y = cellOf(0, oy);
-    var b = bbox(poly);
-    var yStart = Math.floor((b[1] - oy) / RES), yEnd = Math.floor((b[3] - oy) / RES);
-    for (var yy = yStart; yy <= yEnd; yy++) {
-      var yc = oy + (yy + 0.5) * RES, xs = [];
-      for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-        var yi = poly[i][1], yj = poly[j][1];
-        if ((yi > yc) !== (yj > yc)) xs.push(poly[i][0] + (yc - yi) * (poly[j][0] - poly[i][0]) / (yj - yi));
-      }
-      xs.sort(function (a, b) { return a - b; });
-      for (var k = 0; k + 1 < xs.length; k += 2) {
-        var a = Math.floor((xs[k] - ox) / RES), bb = Math.floor((xs[k + 1] - ox) / RES);
-        for (var xx = a; xx <= bb; xx++) set[(xx - c0x) + ',' + (yy - c0y)] = [xx - c0x, yy - c0y];
-      }
-    }
-    for (i = 0; i < poly.length; i++) {
-      var p = poly[i], q = poly[(i + 1) % poly.length];
-      var len = Math.hypot(q[0] - p[0], q[1] - p[1]), steps = Math.max(1, Math.ceil(len / (RES * 0.5)));
-      for (k = 0; k <= steps; k++) {
-        var t = k / steps;
-        var gx = Math.floor((p[0] + (q[0] - p[0]) * t - ox) / RES) - c0x, gy = Math.floor((p[1] + (q[1] - p[1]) * t - oy) / RES) - c0y;
-        set[gx + ',' + gy] = [gx, gy];
-      }
-    }
-    return Object.keys(set).map(function (k) { return set[k]; });
-  }
-  function dilate(cells, r) {
-    var R = Math.ceil(r / RES) + 1, set = {}, offs = [];
-    for (var dx = -R; dx <= R; dx++) for (var dy = -R; dy <= R; dy++) {
-      // cell-to-cell distance is at least centre distance minus one cell diagonal
-      if (Math.hypot(dx * RES, dy * RES) - RES * 1.42 <= r) offs.push([dx, dy]);
-    }
-    cells.forEach(function (c) { offs.forEach(function (o) { set[(c[0] + o[0]) + ',' + (c[1] + o[1])] = [c[0] + o[0], c[1] + o[1]]; }); });
-    return Object.keys(set).map(function (k) { return set[k]; });
-  }
-  function centreCell(G) { return [cellOf(0, -G.W / 2), cellOf(0, -G.D / 2)]; }
-  /** mm position of the tool centre when its centre cell is moved by (px, py) cells. */
-  function centreMm(G, px, py) {
-    var ox = -G.W / 2, oy = -G.D / 2;
-    return [ox + (px + 0.5) * RES, oy + (py + 0.5) * RES];
-  }
-  function cellShiftFor(G, x, y) {
-    return [cellOf(x, -G.W / 2), cellOf(y, -G.D / 2)];
-  }
-
-  function packInto(gx, gy, instances, pinned, gap, margin, allowMirror, deadline) {
-    var G = makeGrid(gx, gy, margin);
-    var gw = G.gw, gh = G.gh;
-    function fits(cells, px, py) {
-      for (var i = 0; i < cells.length; i++) {
-        var x = cells[i][0] + px, y = cells[i][1] + py;
-        if (x < 0 || y < 0 || x >= gw || y >= gh) return false;
-        var k = y * gw + x;
-        if (!G.allowed[k] || G.blocked[k]) return false;
-      }
-      return true;
-    }
-    function occupy(cells, px, py) {
-      dilate(cells, gap).forEach(function (c) {
-        var x = c[0] + px, y = c[1] + py;
-        if (x >= 0 && y >= 0 && x < gw && y < gh) G.blocked[y * gw + x] = 1;
-      });
-    }
-    var cache = {};
-    function variants(it) {
-      var key = JSON.stringify([it.outline, it.scoops, it.clearance, allowMirror ? 'm' : !!it.flip, gx, gy]);
-      if (cache[key]) return cache[key];
-      var sh = shapeFor(it);
-      var list = [];
-      var flips = allowMirror ? [false, true] : [!!it.flip];
-      flips.forEach(function (f) {
-        for (var r = 0; r < 360; r += 15) {
-          var poly = placePts(sh.pocket, { x: 0, y: 0, rot: r, flip: f });
-          var cells = pocketCells(poly, G);
-          var cb = bbox(cells);
-          list.push({ rot: r, flip: f, cells: cells, cb: cb });
-        }
-      });
-      cache[key] = list;
-      return list;
-    }
-    var placed = [];
-    for (var p = 0; p < pinned.length; p++) {
-      var pit = pinned[p];
-      // Cells are stored relative to the cell that contains the bin centre.
-      var cc = centreCell(G);
-      occupy(pocketCells(placedPocket(pit), G), cc[0], cc[1]);
-      placed.push(pit);
-    }
-    for (var n = 0; n < instances.length; n++) {
-      var it = instances[n];
-      var vs = variants(it);
-      var best = null;
-      for (var vi = 0; vi < vs.length; vi++) {
-        if (performance.now() > deadline) { return null; }
-        var v = vs[vi];
-        var found = null;
-        var py0 = -v.cb[1], py1 = gh - 1 - v.cb[3], px0 = -v.cb[0], px1 = gw - 1 - v.cb[2];
-        for (var py = py0; py <= py1 && !found; py++) {
-          for (var px = px0; px <= px1; px++) {
-            if (fits(v.cells, px, py)) { found = [px, py]; break; }
-          }
-        }
-        if (found) {
-          var maxY = -Infinity, maxX = -Infinity;
-          for (var ci = 0; ci < v.cells.length; ci++) { maxY = Math.max(maxY, v.cells[ci][1] + found[1]); maxX = Math.max(maxX, v.cells[ci][0] + found[0]); }
-          var score = maxY * 10000 + maxX * 10 + vi * 0.01;
-          if (!best || score < best.score) best = { score: score, v: v, px: found[0], py: found[1] };
-        }
-      }
-      if (!best) { return null; }
-      occupy(best.v.cells, best.px, best.py);
-      var mm = centreMm(G, best.px, best.py);
-      placed.push({ src: it, x: mm[0], y: mm[1], rot: best.v.rot, flip: best.v.flip });
-    }
-    return placed;
-  }
-
-  function shuffle(arr, seed) {
-    var a = arr.slice();
-    var s = seed;
-    for (var i = a.length - 1; i > 0; i--) {
-      s = (s * 1103515245 + 12345) & 0x7fffffff;
-      var j = s % (i + 1);
-      var t = a[i]; a[i] = a[j]; a[j] = t;
-    }
-    return a;
-  }
-
+  // ------------------------------------------------------------ packer (Web Worker + exact compaction)
   function footprintOrder() {
     var list = [];
     for (var gx = 1; gx <= 6; gx++) for (var gy = 1; gy <= 6; gy++) list.push([gx, gy]);
-    list.sort(function (a, b) { return (a[0] * a[1] - b[0] * b[1]) || (Math.max(a[0], a[1]) - Math.max(b[0], b[1])) || (Math.abs(a[0] - a[1]) - Math.abs(b[0] - b[1])) || (a[0] - b[0]); });
+    list.sort(function (a, b) {
+      return (a[0] * a[1] - b[0] * b[1]) ||
+        (Math.max(a[0], a[1]) - Math.max(b[0], b[1])) ||
+        (Math.abs(a[0] - a[1]) - Math.abs(b[0] - b[1])) ||
+        (a[0] - b[0]);
+    });
     return list;
   }
 
@@ -846,19 +814,28 @@
     return list;
   }
 
-  function packArea(it) { return Math.abs(area(shapeFor(it).pocket)); }
+  function packerWorkerUrl() {
+    var scripts = document.getElementsByTagName('script');
+    for (var i = 0; i < scripts.length; i++) {
+      var s = scripts[i].getAttribute('src') || '';
+      if (s.indexOf('tool-outline-packer.js') >= 0) return s;
+    }
+    for (var j = 0; j < scripts.length; j++) {
+      var s2 = scripts[j].getAttribute('src') || '';
+      if (s2.indexOf('tool-outline-multi.js') >= 0) return s2.replace('tool-outline-multi.js', 'tool-outline-packer.js');
+    }
+    return '/js/tool-outline-packer.js';
+  }
 
   var packing = false;
+  var packWorker = null;
   function runPack(keepPinned) {
     if (packing) return;
     var pinned = keepPinned ? items.filter(function (it) { return it.pinned; }) : [];
     var pool;
     if (keepPinned) {
-      // unpinned existing items, plus picks not yet represented
       pool = items.filter(function (it) { return !it.pinned; });
-      var counts = {};
-      items.forEach(function (it) { var k = it.pick ? picks.indexOf(it.pick) : it.tool_id; counts[k] = (counts[k] || 0) + 1; });
-      picks.forEach(function (p, pi) {
+      picks.forEach(function (p) {
         var have = items.filter(function (it) { return it.pick === p; }).length;
         for (var q = have; q < p.qty; q++) pool.push({ uid: 'u' + (uidSeq++), pick: p, tool_id: p.tool_id, name: p.name, outline: p.outline, scoops: p.scoops || [], magnets: p.magnets || [], clearance: p.clearance, fill_gaps: p.fill_gaps || 0, depth: p.depth, x: 0, y: 0, rot: 0, flip: false, pinned: false });
         if (have > p.qty) {
@@ -866,66 +843,98 @@
           pool = pool.filter(function (it) { if (it.pick === p && extra > 0) { extra--; return false; } return true; });
         }
       });
-      // drop pool items whose pick was removed
       pool = pool.filter(function (it) { return !it.pick || picks.indexOf(it.pick) >= 0; });
     } else {
       pool = buildInstances();
     }
     if (!pool.length && !pinned.length) { $('tm-status').textContent = 'Pick tools from the library first.'; return; }
-    packing = true;
-    var prog = $('tm-progress'); prog.hidden = false; prog.firstElementChild.style.width = '0%';
+
     var gap = num('tm-gap', 2.5), margin = num('to-wall_margin', 3), allowMirror = $('tm-mirror').checked;
     var lock = $('tm-grid-mode').value === 'manual';
-    var candidates = lock ? [[Math.max(1, Math.min(6, Math.round(num('tm-grid-x', 3)))), Math.max(1, Math.min(6, Math.round(num('tm-grid-y', 4))))]] : footprintOrder();
-    var deadline = performance.now() + 8000;
-    var ci = 0;
-    var bestResult = null;
-    function orders() {
-      var byArea = pool.slice().sort(function (a, b) { return packArea(b) - packArea(a); });
-      var list = [byArea];
-      var byMax = pool.slice().sort(function (a, b) { var ba = bbox(shapeFor(a).pocket), bb = bbox(shapeFor(b).pocket); return Math.max(bb[2] - bb[0], bb[3] - bb[1]) - Math.max(ba[2] - ba[0], ba[3] - ba[1]); });
-      list.push(byMax);
-      for (var s = 1; s <= 3; s++) list.push(shuffle(byArea, s * 7919));
-      return list;
-    }
-    function step() {
-      if (ci >= candidates.length || (bestResult && !lock)) return finish();
-      var g = candidates[ci++];
-      prog.firstElementChild.style.width = Math.round(100 * ci / candidates.length) + '%';
-      $('tm-status').textContent = 'Packing… trying ' + g[0] + ' × ' + g[1];
-      var ords = orders();
-      for (var oi = 0; oi < ords.length; oi++) {
-        var res = packInto(g[0], g[1], ords[oi], pinned, gap, margin, allowMirror, deadline);
-        if (res) { bestResult = { g: g, placed: res }; break; }
-        if (performance.now() > deadline) break;
-      }
-      if (performance.now() > deadline && !bestResult) return finish(true);
-      setTimeout(step, 0);
-    }
-    function finish(timedOut) {
+    var lockGrid = [Math.max(1, Math.min(6, Math.round(num('tm-grid-x', 3)))), Math.max(1, Math.min(6, Math.round(num('tm-grid-y', 4))))];
+
+    packing = true;
+    var prog = $('tm-progress'); prog.hidden = false; prog.firstElementChild.style.width = '5%';
+    $('tm-status').textContent = lock ? ('Packing into ' + lockGrid[0] + ' × ' + lockGrid[1] + '…') : 'Finding smallest footprint…';
+    $('tm-status').style.color = '';
+
+    var req = {
+      tools: pool.map(function (it, idx) {
+        var sh = shapeFor(it);
+        return {
+          idx: idx,
+          key: (it.tool_id || it.name) + '|' + it.clearance + '|' + (it.fill_gaps || 0) + '|' + (allowMirror ? 'm' : !!it.flip),
+          pocket: sh.pocket,
+          flip: !!it.flip
+        };
+      }),
+      pinned: pinned.map(function (it, idx) {
+        return { idx: idx, x: it.x, y: it.y, rot: it.rot, flip: !!it.flip, placedPoly: placedPocket(it) };
+      }),
+      gap: gap,
+      margin: margin,
+      allowMirror: allowMirror,
+      lock: lock,
+      lockGrid: lockGrid,
+      budgetMs: 8000
+    };
+
+    function finish(out) {
       packing = false;
       prog.hidden = true;
-      if (!bestResult) {
-        $('tm-status').textContent = lock ? ('The tools do not fit a locked ' + candidates[0][0] + ' × ' + candidates[0][1] + ' grid' + (timedOut ? ' (search timed out)' : '') + '. Unlock the grid or use a larger size.')
-          : ('The tools do not fit a 6 × 6 grid' + (timedOut ? ' (search timed out)' : '') + '.');
+      if (packWorker) { try { packWorker.terminate(); } catch (e) {} packWorker = null; }
+      if (!out || !out.ok || !out.best) {
+        var msg = lock
+          ? ('The tools do not fit a locked ' + lockGrid[0] + ' × ' + lockGrid[1] + ' grid' + (out && out.suggested ? ('. Smallest size that worked: ' + out.suggested[0] + ' × ' + out.suggested[1]) : '') + '. Unlock the grid or use a larger size.')
+          : ('The tools do not fit a 6 × 6 grid' + (out && out.timedOut ? ' (search timed out)' : '') + '.');
+        $('tm-status').textContent = msg;
         $('tm-status').style.color = '#b91c1c';
         return;
       }
-      grid = { x: bestResult.g[0], y: bestResult.g[1] };
+      grid = { x: out.best.g[0], y: out.best.g[1] };
+      $('tm-grid-x').value = grid.x;
+      $('tm-grid-y').value = grid.y;
       var next = [];
-      bestResult.placed.forEach(function (pl) {
-        if (pl.pinned) { next.push(pl); return; }
-        var it = pl.src;
-        it.x = pl.x; it.y = pl.y; it.rot = pl.rot; it.flip = pl.flip;
+      out.best.placed.forEach(function (pl) {
+        if (pl.pinned) { next.push(pinned[pl.idx]); return; }
+        var it = pool[pl.idx];
+        it.x = pl.x; it.y = pl.y; it.rot = pl.rot; it.flip = !!pl.flip;
         next.push(it);
       });
       items = next;
       selected = -1;
-      // exact check; raster placement is conservative, but nudge is not attempted
       layoutChanged();
       updateSel();
     }
-    setTimeout(step, 0);
+
+    if (typeof Worker === 'function') {
+      try {
+        packWorker = new Worker(packerWorkerUrl());
+        packWorker.onmessage = function (ev) {
+          var d = ev.data || {};
+          if (d.type === 'progress') {
+            prog.firstElementChild.style.width = Math.max(5, Math.min(98, d.pct || 0)) + '%';
+            if (d.msg) $('tm-status').textContent = d.msg;
+          } else if (d.type === 'done') {
+            finish(d.result);
+          }
+        };
+        packWorker.onerror = function () {
+          if (packWorker) { try { packWorker.terminate(); } catch (e) {} packWorker = null; }
+          if (window.ToolOutlinePacker && window.ToolOutlinePacker.packAll) {
+            finish(window.ToolOutlinePacker.packAll(req));
+          } else {
+            finish(null);
+          }
+        };
+        packWorker.postMessage(req);
+        return;
+      } catch (e) {}
+    }
+    setTimeout(function () {
+      var out = (window.ToolOutlinePacker && window.ToolOutlinePacker.packAll) ? window.ToolOutlinePacker.packAll(req) : null;
+      finish(out);
+    }, 0);
   }
 
   // ------------------------------------------------------------ drawing and manual adjustment
@@ -1173,10 +1182,15 @@
   $('tm-remove').addEventListener('click', function () { withSel(function (it) { items.splice(selected, 1); selected = -1; }); });
   $('tm-pack').addEventListener('click', function () { runPack(false); });
   $('tm-repack').addEventListener('click', function () { runPack(true); });
+  if ($('tm-fit-grid')) $('tm-fit-grid').addEventListener('click', fitGridToLayout);
   $('tm-clear').addEventListener('click', function () { items = []; selected = -1; layoutChanged(); });
-  ['tm-gap', 'to-wall_margin', 'tm-grid-mode'].forEach(function (id) { $(id).addEventListener('change', function () { layoutChanged(); }); });
-  $('tm-grid-x').addEventListener('change', function () { if ($('tm-grid-mode').value === 'manual') { grid.x = Math.round(num('tm-grid-x', grid.x)); layoutChanged(); } });
-  $('tm-grid-y').addEventListener('change', function () { if ($('tm-grid-mode').value === 'manual') { grid.y = Math.round(num('tm-grid-y', grid.y)); layoutChanged(); } });
+  ['tm-gap', 'to-wall_margin'].forEach(function (id) { $(id).addEventListener('change', function () { layoutChanged(); }); });
+  $('tm-grid-mode').addEventListener('change', function () {
+    if ($('tm-grid-mode').value === 'manual') applyManualGrid();
+    else layoutChanged();
+  });
+  $('tm-grid-x').addEventListener('change', function () { if ($('tm-grid-mode').value === 'manual') applyManualGrid(); });
+  $('tm-grid-y').addEventListener('change', function () { if ($('tm-grid-mode').value === 'manual') applyManualGrid(); });
 
   // ------------------------------------------------------------ mode
   function setMode(m) {
@@ -1236,6 +1250,8 @@
     detected: function () { return detected.map(function (d) { var b = bbox(d.outline); return { area: d.area, w: (b[2] - b[0]) / PPM, h: (b[3] - b[1]) / PPM, points: d.outline.length, outline: d.outline.map(function (p) { return [p[0] / PPM, p[1] / PPM]; }) }; }); },
     state: function () { return { mode: modeField.value, grid: grid, items: items, picks: picks, library: library, violations: lastViol }; },
     pack: function (keep) { runPack(!!keep); },
+    fitGrid: fitGridToLayout,
+    applyManualGrid: applyManualGrid,
     setMode: setMode,
     addPick: function (id, qty) { var t = toolById(id); if (t) addPick(t, qty || 1); },
     layout: function () { syncLayoutField(); return layoutField.value; }

@@ -863,13 +863,28 @@ if ($path === '/build' && $method === 'POST') {
     $meas = $outDir . '/' . $baseName . '.measure.json';
 
     cad_session_release();
-    $run = cad_proc([CAD_CLI, 'run', $src, '--out', $step, '--out', $stl, '--save', $sc], $outDir, 180);
-    $eval = cad_proc([CAD_CLI, 'eval', $src, '--json-out', $meas], $outDir, 180);
+    // Single pass: solidcraft-cli run writes STEP, STL, SC and body measurements together.
+    $run = cad_proc([CAD_CLI, 'run', $src, '--out', $step, '--out', $stl, '--save', $sc, '--json-out', $meas], $outDir, CAD_BUILD_TIMEOUT);
+    $eval = null;
+    if ($run['code'] === 0 && !cad_sc_run_measurement_ok($meas)) {
+        @unlink($meas);
+        $eval = cad_proc([CAD_CLI, 'eval', $src, '--json-out', $meas], $outDir, CAD_BUILD_TIMEOUT);
+    }
     cad_session_resume();
     if ($run['code'] !== 0) {
-        cad_flash('Build failed: ' . trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']), 'err');
-    } elseif ($eval['code'] !== 0) {
-        cad_flash('Exported, but measurement failed: ' . trim($eval['stderr'] !== '' ? $eval['stderr'] : $eval['stdout']), 'err');
+        if ($run['timed_out']) {
+            cad_flash('Build failed for ' . $rel . ': exporting STEP, STL and SC timed out after ' . CAD_BUILD_TIMEOUT . ' s.', 'err');
+        } else {
+            $detail = trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']);
+            cad_flash('Build failed for ' . $rel . ' while exporting STEP, STL and SC: ' . $detail, 'err');
+        }
+    } elseif ($eval !== null && $eval['code'] !== 0) {
+        if ($eval['timed_out']) {
+            cad_flash('Exported ' . $rel . ', but measuring the model timed out after ' . CAD_BUILD_TIMEOUT . ' s.', 'err');
+        } else {
+            $detail = trim($eval['stderr'] !== '' ? $eval['stderr'] : $eval['stdout']);
+            cad_flash('Exported ' . $rel . ', but measurement failed: ' . $detail, 'err');
+        }
     } else {
         cad_flash('Built ' . $rel . '. STEP, STL, SC and measurements are ready to download.');
         if (cad_stamp_solidcraft_version($slug)) {

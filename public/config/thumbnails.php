@@ -138,17 +138,17 @@ function cad_thumb_render(string $src, string $out): array {
             return ['ok' => false, 'error' => 'Could not create a temporary folder for the render.', 'seconds' => 0.0];
         }
         $stl = $tmpDir . '/model.stl';
-        $ex = cad_proc([CAD_CLI, 'run', $src, '--out', $stl], $tmpDir, 180);
+        $ex = cad_proc([CAD_CLI, 'run', $src, '--out', $stl], $tmpDir, CAD_BUILD_TIMEOUT);
         if ($ex['code'] !== 0 || !is_file($stl) || filesize($stl) < 84) {
             cad_thumb_rmdir($tmpDir);
             $err = trim($ex['stderr'] !== '' ? $ex['stderr'] : $ex['stdout']);
             $lines = array_values(array_filter(array_map('trim', explode("\n", $err)), fn($l) => $l !== '' && !str_starts_with($l, 'warning:')));
-            return ['ok' => false, 'error' => $ex['timed_out'] ? 'The render timed out.' : ('The design could not be exported for the thumbnail' . ($lines ? ': ' . mb_substr(end($lines), 0, 300) : '.')), 'seconds' => round(microtime(true) - $start, 2)];
+            return ['ok' => false, 'error' => $ex['timed_out'] ? ('Thumbnail STL export timed out after ' . CAD_BUILD_TIMEOUT . ' s.') : ('The design could not be exported for the thumbnail' . ($lines ? ': ' . mb_substr(end($lines), 0, 300) : '.')), 'seconds' => round(microtime(true) - $start, 2)];
         }
         $shot = $stl;
     }
     $r = cad_proc([CAD_CLI, 'snapshot', '--in', $shot, '--out', $out, '--width', '800', '--height', '600',
-        '--view', 'iso', '--no-grid', '--no-axes'], dirname($shot), 180);
+        '--view', 'iso', '--no-grid', '--no-axes'], dirname($shot), CAD_BUILD_TIMEOUT);
     if ($tmpDir !== null) {
         cad_thumb_rmdir($tmpDir);
     }
@@ -156,7 +156,7 @@ function cad_thumb_render(string $src, string $out): array {
     if ($r['code'] !== 0 || !is_file($out) || filesize($out) < 100) {
         $err = trim($r['stderr'] !== '' ? $r['stderr'] : $r['stdout']);
         $lines = array_values(array_filter(array_map('trim', explode("\n", $err)), fn($l) => $l !== '' && !str_starts_with($l, 'warning:') && !str_starts_with($l, '{') && !str_starts_with($l, '}')));
-        return ['ok' => false, 'error' => $r['timed_out'] ? 'The render timed out.' : ('The render failed' . ($lines ? ': ' . mb_substr(end($lines), 0, 300) : '.')), 'seconds' => $seconds];
+        return ['ok' => false, 'error' => $r['timed_out'] ? ('Thumbnail snapshot render timed out after ' . CAD_BUILD_TIMEOUT . ' s.') : ('The render failed' . ($lines ? ': ' . mb_substr(end($lines), 0, 300) : '.')), 'seconds' => $seconds];
     }
     $head = (string)file_get_contents($out, false, null, 0, 8);
     if ($head !== "\x89PNG\r\n\x1a\n") {

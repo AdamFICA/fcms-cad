@@ -270,7 +270,7 @@ function cad_rev_clean_text(mixed $v, int $max): string {
  * Record a revision of the project's current state.
  * Returns [ok, message].
  */
-function cad_revision_create(string $slug, array $user, string $label, string $summary, string $notes, string $printStatus = '', bool $auto = false): array {
+function cad_revision_create(string $slug, array $user, string $label, string $summary, string $notes, string $printStatus = '', bool $auto = false, bool $generatorSave = false): array {
     if (!cad_slug_ok($slug) || !is_dir(CAD_DESIGNS . '/' . $slug)) {
         return [false, 'Project not found.'];
     }
@@ -316,6 +316,7 @@ function cad_revision_create(string $slug, array $user, string $label, string $s
         'notes' => $notes,
         'print_status' => $printStatus,
         'auto' => $auto,
+        'generator_save' => $generatorSave,
     ];
     $revs[] = $entry;
     if (!cad_rev_write($slug, $revs)) {

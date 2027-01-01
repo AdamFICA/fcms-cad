@@ -915,7 +915,7 @@ function cad_th_page(array $user): void {
     $printPresets=cad_3mf_presets();
     $printId=is_string($in['print_preset']??null)&&isset($printPresets[$in['print_preset']])?$in['print_preset']:cad_print_generator_default_preset($in);
     $printId = cad_print_generator_preset($in, $printId);
-    $h='<div class="bracket-page tool-holder-page"><h1>Tool Holder Generator</h1>'
+    $h='<div class="bracket-page tool-holder-page"><h1>Tool Holder Generator</h1>' . cad_gensave_banner($user) . ''
       .'<p class="muted">Parametric Gridfinity holders for pliers and combination wrenches. Tools stand on edge and lean together, like books on a shelf. Load a preset, then edit the tools to match yours.</p>';
     if($error!=='')$h.='<p class="flash err">'.cad_h($error).'</p>';
     $h.='<style>
@@ -997,7 +997,7 @@ main.wrap:has(.tool-holder-page){max-width:1400px}
           .'<label>Commit message<input type="text" name="commit_message" maxlength="200" value="'.cad_h(is_string($in['commit_message']??null)?$in['commit_message']:$auto['message']).'" data-auto="1"></label>';
     }
     $h.=cad_visibility_select((string)(is_string($in['visibility']??null)?$in['visibility']:CAD_DEFAULT_VISIBILITY));
-    $h.='<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button></div>';
+    $h.='' . cad_gensave_buttons('<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button>', $user) . '</div>';
     $h.='<p class="small muted">Saving creates a project with the SolidCraft design, a Bambu Studio .3mf, the generator script and its parameters, a thumbnail, and Rev A.</p></section>';
 
     $h.='<section class="panel"><details><summary><strong>Layout and assumed dimensions</strong></summary>'

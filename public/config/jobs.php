@@ -360,6 +360,10 @@ function cad_job_download_endpoint(array $user): void {
  * on the page, or never returns (JSON reply or redirect to the job page).
  */
 function cad_job_handle_generator_post(string $generator, array $user): ?string {
+    if ((string)($_POST['action'] ?? '') === 'save-revision') {
+        $_POST['action'] = 'save';
+        $_POST['save_as'] = 'revision';
+    }
     if (!cad_csrf_ok()) {
         return 'The form expired. Reload the page and try again.';
     }
@@ -675,6 +679,9 @@ function cad_job_deliver(string $path, string $name, string $type): void {
 }
 
 function cad_job_finish_redirect(string $to, string $msg): void {
+    if (function_exists('cad_gensave_redirect')) {
+        $to = cad_gensave_redirect($to);
+    }
     $id = cad_job_current();
     if ($id === null) {
         header('Location: ' . cad_url($to), true, 303);

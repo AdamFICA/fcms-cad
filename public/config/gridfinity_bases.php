@@ -777,7 +777,7 @@ function cad_gbase_page(array $user): void {
     $chk = static fn(bool $b): string => $b ? ' checked' : '';
 
     $h = '<div class="bracket-page bin-page gbase-page">';
-    $h .= '<h1>Gridfinity Base Creator</h1>';
+    $h .= '<h1>Gridfinity Base Creator</h1>' . cad_gensave_banner($user) . '';
     $h .= '<p class="muted">Plain Gridfinity base blanks to import into SolidWorks and build your own holder on top of. Download STEP (best for SolidWorks), STL, a Bambu Studio .3MF, or the SolidCraft source. The feet match the Gridfinity Bin Generator.</p>';
     if ($error !== '') {
         $h .= '<p class="flash err">' . cad_h($error) . '</p>';
@@ -852,7 +852,7 @@ function cad_gbase_page(array $user): void {
         $h .= '<label>Commit message<input type="text" name="commit_message" maxlength="200" placeholder="' . cad_h($auto['message']) . '"></label>';
     }
     $h .= cad_visibility_select((string)(is_string($in['visibility'] ?? null) ? $in['visibility'] : CAD_DEFAULT_VISIBILITY));
-    $h .= '<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button></div>';
+    $h .= '' . cad_gensave_buttons('<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button>', $user) . '</div>';
     $h .= '<p class="small muted">Saving creates a project with the STEP, STL, SolidCraft design, a Bambu Studio .3mf, a README with the origin convention, the generator script and its parameters, then commits it as Rev A.</p>';
     $h .= '</section></div>';
 

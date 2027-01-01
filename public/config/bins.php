@@ -2015,7 +2015,7 @@ function cad_bin_page(array $user): void {
     $chk = static fn(bool $b): string => $b ? ' checked' : '';
 
     $h = '<div class="bracket-page bin-page">';
-    $h .= '<h1>Gridfinity Bin Generator</h1>';
+    $h .= '<h1>Gridfinity Bin Generator</h1>' . cad_gensave_banner($user) . '';
     $h .= '<p class="muted">Parametric Gridfinity bins with the compartments you want. The bins use standard Gridfinity feet and also fit PACKOUT baseplates. Default height is 5U = 35 mm.</p>';
     if ($error !== '') {
         $h .= '<p class="flash err">' . cad_h($error) . '</p>';
@@ -2136,7 +2136,7 @@ function cad_bin_page(array $user): void {
     $h .= '</div>';
     $h .= cad_autoname_fields(cad_autoname_payload(cad_bin_autoname($spec)), is_array($in) ? $in : []);
     $h .= cad_visibility_select((string)(is_string($in['visibility'] ?? null) ? $in['visibility'] : CAD_DEFAULT_VISIBILITY));
-    $h .= '<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button></div>';
+    $h .= '' . cad_gensave_buttons('<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button>', $user) . '</div>';
     $h .= '<p class="small muted">Saving creates a project with the SolidCraft design, a Bambu Studio .3mf, the generator script and its parameters, and project info, then commits it.</p>';
     $h .= '</section></div>';
 

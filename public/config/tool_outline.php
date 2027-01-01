@@ -1162,7 +1162,7 @@ function cad_to_page(array $user): void {
     $printId = is_string($in['print_preset'] ?? null) && isset($printPresets[$in['print_preset']]) ? $in['print_preset'] : cad_print_generator_default_preset($in);
     $printId = cad_print_generator_preset($in, $printId);
 
-    $h = '<div class="bracket-page tool-outline-page"><h1>Tool Outline Generator</h1>'
+    $h = '<div class="bracket-page tool-outline-page"><h1>Tool Outline Generator</h1>' . cad_gensave_banner($user) . ''
       . '<p class="muted">Make a Gridfinity bin with a pocket shaped like a tool. Photograph the tool lying on a sheet of paper, check the paper corners, trace and adjust the outline, then build the bin.</p>';
     if ($error !== '') $h .= '<p class="flash err">' . cad_h($error) . '</p>';
     $h .= '<style>
@@ -1279,7 +1279,7 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
     $h .= '<div class="actions">' . cad_nozzle_generator_field($in) . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button><button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button></div>';
     $h .= cad_autoname_fields(cad_autoname_payload(cad_to_names($s)), $in);
     $h .= cad_visibility_select((string)(is_string($in['visibility'] ?? null) ? $in['visibility'] : CAD_DEFAULT_VISIBILITY));
-    $h .= '<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button></div>';
+    $h .= '' . cad_gensave_buttons('<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button>', $user) . '</div>';
     $h .= '<p class="small muted">Saving creates a project with the SolidCraft design, a Bambu Studio .3mf, the generator script and its parameters (including the outline and flattened photo), a thumbnail, and Rev A.</p></section>';
     $h .= '</div>';
 

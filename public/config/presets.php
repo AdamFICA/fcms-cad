@@ -970,6 +970,9 @@ function cad_print_restore_project(string $path, array $user): void {
         return;
     }
     $slug = $_GET['from_project'];
+    if (is_string($slug) && function_exists('cad_gensave_remember_source')) {
+        cad_gensave_remember_source($slug);
+    }
     if (!is_string($slug) || !cad_can_view_project($slug, $user)) {
         cad_access_not_found();
     }

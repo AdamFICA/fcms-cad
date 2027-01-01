@@ -270,6 +270,12 @@ function cad_human_size(int $bytes): string {
 
 /** Stage paths (including deletions) and commit them under the signed-in user's name. */
 function cad_git_commit_paths(array $rels, string $message, array $user): array {
+    if (function_exists('cad_gensave_commit')) {
+        $rev = cad_gensave_commit($rels, $message, $user);
+        if ($rev !== null) {
+            return $rev;
+        }
+    }
     $name = trim((string)($user['name'] ?? ''));
     if ($name === '') {
         $name = trim((string)($user['login'] ?? 'cad'));

@@ -1033,7 +1033,7 @@ function cad_bracket_page(array $user): void {
     }
 
     $h = '<div class="bracket-page">';
-    $h .= '<h1>Shipping Brackets Generator</h1>';
+    $h .= '<h1>Shipping Brackets Generator</h1>' . cad_gensave_banner($user) . '';
     $h .= '<p class="muted">Generate CNC tooling shipping brackets for pallet shipment, modeled on Full Circle\'s HSK-100 bracket: a half-ring collar that drops over the toolholder flange, with a top lip that holds it down and two countersunk screw bosses that screw into the 1/2 in plywood pallet.</p>';
     if ($error !== '') {
         $h .= '<p class="flash err">' . cad_h($error) . '</p>';
@@ -1118,7 +1118,7 @@ function cad_bracket_page(array $user): void {
     $h .= '</div>';
     $h .= cad_autoname_fields(cad_autoname_payload(cad_bracket_autoname($spec)), is_array($in) ? $in : []);
     $h .= cad_visibility_select((string)(is_string($in['visibility'] ?? null) ? $in['visibility'] : CAD_DEFAULT_VISIBILITY));
-    $h .= '<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button></div>';
+    $h .= '' . cad_gensave_buttons('<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button>', $user) . '</div>';
     $h .= '<p class="small muted">Saving creates a new project with the SolidCraft .json and .sc design, a Bambu Studio .3mf in the chosen print preset, project info, and a hardware BOM for the pallet screws, then commits it to the local designs history.</p>';
     $h .= '</section></div>';
 

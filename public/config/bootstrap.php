@@ -879,3 +879,4 @@ require_once __DIR__ . '/revisions.php';
 require_once __DIR__ . '/nozzle.php';
 require_once __DIR__ . '/solidcraft_updates.php';
 require_once __DIR__ . '/autoname.php';
+require_once __DIR__ . '/generator_save.php';

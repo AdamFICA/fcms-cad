@@ -27,6 +27,7 @@ $generator = (string)($req['generator'] ?? '');
 $user = is_array($req['user'] ?? null) ? $req['user'] : [];
 $post = is_array($req['post'] ?? null) ? $req['post'] : [];
 $GLOBALS['cad_current_job'] = $id;
+$GLOBALS['cad_gensave_user'] = $user;
 $GLOBALS['cad_staged_ids'] = [];
 
 if ($generator === 'sc-update') {
@@ -96,6 +97,10 @@ register_shutdown_function(static function () use ($id, $user): void {
 });
 
 try {
+    if ((string)($post['action'] ?? '') === 'save-revision') {
+        $post['action'] = 'save';
+        $post['save_as'] = 'revision';
+    }
     $_POST = $post;
     $action = (string)($post['action'] ?? '');
     $resolve = $generator === 'gridfinity-base' ? cad_gbase_resolve($post) : ($generator === 'tool-outline' ? cad_to_resolve($post) : ($generator === 'tool-holder' ? cad_th_resolve($post) : ($generator === 'bin' ? cad_bin_resolve($post) : ($generator === 'bit-holder' ? cad_bit_resolve($post) : cad_bracket_resolve($post)))));

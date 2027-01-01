@@ -202,6 +202,12 @@ function cad_autoname_payload(array $auto): array {
  * @return array{ok:bool,error:string,slug:string,title:string,message:string,auto:bool}
  */
 function cad_autoname_for_save(array $auto, array $post): array {
+    if (function_exists('cad_gensave_autoname_override')) {
+        $rev = cad_gensave_autoname_override($auto, $post);
+        if ($rev !== null) {
+            return $rev;
+        }
+    }
     $typed = is_string($post['project_slug'] ?? null) ? trim($post['project_slug']) : '';
     $msg = is_string($post['commit_message'] ?? null) ? trim($post['commit_message']) : '';
     [$autoSlug, ] = cad_autoname_available($auto['slug']);

@@ -1544,7 +1544,7 @@ function cad_bit_page(array $user): void {
     $presets = cad_bit_presets();
 
     $h = '<div class="bracket-page bit-page">';
-    $h .= '<h1>Bit Holder</h1>';
+    $h .= '<h1>Bit Holder</h1>' . cad_gensave_banner($user) . '';
     $h .= '<p class="muted">Parametric Gridfinity holder for 1/4 in hex bits. The bits lean back, away from you, so long bits fit in short drawers. Each row sits on a seat perpendicular to the bit. Optional steel strips and disc magnets hold the bits when the PACKOUT is moved.</p>';
     if ($error !== '') {
         $h .= '<p class="flash err">' . cad_h($error) . '</p>';
@@ -1620,7 +1620,7 @@ function cad_bit_page(array $user): void {
     $h .= '</div>';
     $h .= cad_autoname_fields(cad_autoname_payload(cad_bit_autoname($spec)), is_array($in) ? $in : []);
     $h .= cad_visibility_select((string)(is_string($in['visibility'] ?? null) ? $in['visibility'] : CAD_DEFAULT_VISIBILITY));
-    $h .= '<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button></div>';
+    $h .= '' . cad_gensave_buttons('<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button>', $user) . '</div>';
     $h .= '<p class="small muted">Saving creates a project with the SolidCraft design, a Bambu Studio .3mf, project info, and a hardware BOM when magnetic retention is on, then commits it to the local designs history.</p>';
     $h .= '</section></div>';
 

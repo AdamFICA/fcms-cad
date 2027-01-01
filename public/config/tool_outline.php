@@ -1396,7 +1396,7 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '<button type="button" class="btn secondary" id="tm-clear">Clear layout</button></div>'
       . '<div class="tm-progress" id="tm-progress" hidden><div></div></div>'
       . '<p class="small" id="tm-footprint" style="margin:6px 0 2px;font-weight:600"></p>'
-      . '<p class="to-status small" id="tm-status">No tools placed yet.</p>'
+      . '<p class="to-status small" id="tm-status">No tools placed yet.</p><p class="flash warn" id="tm-magnet-note" hidden></p>'
       . '<div class="to-canvas-wrap"><canvas id="tm-canvas" width="800" height="800"></canvas></div>'
       . '<div class="to-tools" id="tm-sel-tools"><span class="small" id="tm-sel-label">No tool selected.</span>'
       . '<button type="button" class="btn secondary" id="tm-rot-minus">−15°</button>'

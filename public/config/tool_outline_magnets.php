@@ -217,7 +217,9 @@ function cad_to_magnets_plan(array &$s, array $groups, array $in, array &$errors
             // Outer base profile.
             $outer = INF;
             foreach ($poly as $q) $outer = min($outer, cad_to_magnet_outer_sd($q[0], $q[1], (float)$s['W'], (float)$s['D']));
-            if ($outer < 1.0 - 1e-6) {
+            if ($outer <= 0.0) {
+                $warnings[] = 'Magnet ' . $label . ' breaks through the outer bin wall (' . cad_to_fmt(-$outer, 2) . ' mm past the edge). Move it inward.';
+            } elseif ($outer < 1.0 - 1e-6) {
                 $warnings[] = 'Magnet ' . $label . ' is closer than 1 mm to the Gridfinity base profile (' . cad_to_fmt($outer, 2) . ' mm).';
             }
             $m['poly'] = $cav;

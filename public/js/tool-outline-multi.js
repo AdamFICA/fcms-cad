@@ -482,9 +482,9 @@
       if (activeDetected >= 0 && detected[activeDetected]) detected[activeDetected].saved = true;
       if (editingLibId && o.tool) {
         var changed = false;
-        var updatedMags = Array.isArray(o.tool.magnets) ? o.tool.magnets : [];
-        picks.forEach(function (p) { if (p.tool_id === editingLibId) { p.magnets = updatedMags.slice(); changed = true; } });
-        items.forEach(function (it) { if (it.tool_id === editingLibId) { it.magnets = updatedMags.slice(); changed = true; } });
+        var updatedMags = cloneMags(o.tool.magnets);
+        picks.forEach(function (p) { if (p.tool_id === editingLibId) { p.magnets = cloneMags(updatedMags); changed = true; } });
+        items.forEach(function (it) { if (it.tool_id === editingLibId) { it.magnets = cloneMags(updatedMags); changed = true; } });
         if (changed) layoutChanged();
       }
       editingLibId = '';
@@ -511,9 +511,10 @@
 
   // ------------------------------------------------------------ picks and layout
   function toolById(id) { return library.filter(function (t) { return t.id === id; })[0]; }
+  function cloneMags(arr) { return Array.isArray(arr) ? arr.map(function (m) { return Object.assign({}, m); }) : []; }
   function addPick(t, qty) {
     var p = picks.filter(function (x) { return x.tool_id === t.id; })[0];
-    if (p) p.qty += qty; else picks.push({ tool_id: t.id, name: t.name, qty: qty, depth: t.pocket_depth, clearance: t.clearance, fill_gaps: t.fill_gaps || 0, outline: t.outline, scoops: t.scoops, magnets: t.magnets || [] });
+    if (p) p.qty += qty; else picks.push({ tool_id: t.id, name: t.name, qty: qty, depth: t.pocket_depth, clearance: t.clearance, fill_gaps: t.fill_gaps || 0, outline: t.outline, scoops: t.scoops, magnets: cloneMags(t.magnets) });
     renderPicks();
   }
   function renderPicks() {
@@ -552,14 +553,6 @@
     layoutChanged();
   });
 
-  // Layouts saved before magnets were added to the library stored an empty list. Show the library tool's magnets on the canvas (display only).
-  function magnetListFor(it) {
-    if (Array.isArray(it.magnets) && it.magnets.length) return it.magnets;
-    var lib = it.tool_id ? toolById(it.tool_id) : null;
-    if (lib && Array.isArray(lib.magnets) && lib.magnets.length) return lib.magnets;
-    if (it.pick && Array.isArray(it.pick.magnets) && it.pick.magnets.length) return it.pick.magnets;
-    return it.magnets || [];
-  }
 
   function shapeFor(it) {
     if (!it.shape || it.shapeClear !== it.clearance || it.shapeFill !== (it.fill_gaps || 0)) {
@@ -827,7 +820,7 @@
     var list = [];
     picks.forEach(function (p) {
       for (var q = 0; q < p.qty; q++) {
-        list.push({ uid: 'u' + (uidSeq++), pick: p, tool_id: p.tool_id, name: p.name, outline: p.outline, scoops: p.scoops || [], magnets: p.magnets || [], clearance: p.clearance, fill_gaps: p.fill_gaps || 0, depth: p.depth, x: 0, y: 0, rot: 0, flip: false, pinned: false });
+        list.push({ uid: 'u' + (uidSeq++), pick: p, tool_id: p.tool_id, name: p.name, outline: p.outline, scoops: p.scoops || [], magnets: cloneMags(p.magnets), clearance: p.clearance, fill_gaps: p.fill_gaps || 0, depth: p.depth, x: 0, y: 0, rot: 0, flip: false, pinned: false });
       }
     });
     return list;
@@ -856,7 +849,7 @@
       pool = items.filter(function (it) { return !it.pinned; });
       picks.forEach(function (p) {
         var have = items.filter(function (it) { return it.pick === p; }).length;
-        for (var q = have; q < p.qty; q++) pool.push({ uid: 'u' + (uidSeq++), pick: p, tool_id: p.tool_id, name: p.name, outline: p.outline, scoops: p.scoops || [], magnets: p.magnets || [], clearance: p.clearance, fill_gaps: p.fill_gaps || 0, depth: p.depth, x: 0, y: 0, rot: 0, flip: false, pinned: false });
+        for (var q = have; q < p.qty; q++) pool.push({ uid: 'u' + (uidSeq++), pick: p, tool_id: p.tool_id, name: p.name, outline: p.outline, scoops: p.scoops || [], magnets: cloneMags(p.magnets), clearance: p.clearance, fill_gaps: p.fill_gaps || 0, depth: p.depth, x: 0, y: 0, rot: 0, flip: false, pinned: false });
         if (have > p.qty) {
           var extra = have - p.qty;
           pool = pool.filter(function (it) { if (it.pick === p && extra > 0) { extra--; return false; } return true; });
@@ -1014,7 +1007,7 @@
         ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), c.r * sc, 0, Math.PI * 2);
         ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 1; ctx.stroke();
       });
-      magnetListFor(it).forEach(function (m) {
+      (it.magnets || []).forEach(function (m) {
         var lp = [m.x, -m.y];
         var pp = placePts([lp], it)[0];
         var ang = (it.flip ? (m.rot || 0) : -(m.rot || 0)) + it.rot;
@@ -1248,18 +1241,42 @@
     if (L.gap) $('tm-gap').value = L.gap;
     $('tm-grid-mode').value = $('to-grid_mode').value === 'manual' ? 'manual' : 'auto';
     $('tm-grid-x').value = grid.x; $('tm-grid-y').value = grid.y;
+    var adoptedTools = [];
+    var adoptedCount = 0;
     items = L.items.map(function (r) {
+      var libTool = toolById(r.tool_id || '');
       var pick = picks.filter(function (p) { return p.tool_id && p.tool_id === r.tool_id; })[0];
       if (!pick) {
-        pick = { tool_id: r.tool_id || '', name: r.name, qty: 0, depth: r.depth, clearance: r.clearance, fill_gaps: r.fill_gaps || 0, outline: r.outline, scoops: r.scoops || [] };
+        var pickMags = (libTool && Array.isArray(libTool.magnets) && libTool.magnets.length) ? cloneMags(libTool.magnets) : cloneMags(r.magnets);
+        pick = { tool_id: r.tool_id || '', name: r.name, qty: 0, depth: r.depth, clearance: r.clearance, fill_gaps: r.fill_gaps || 0, outline: r.outline, scoops: r.scoops || [], magnets: pickMags };
         picks.push(pick);
       }
       pick.qty++;
-      var libTool = toolById(r.tool_id || '');
-      var mags = Array.isArray(r.magnets) ? r.magnets : ((libTool && libTool.magnets) || (pick && pick.magnets) || []);
+      var mags;
+      if (Array.isArray(r.magnets) && r.magnets.length) {
+        mags = cloneMags(r.magnets);
+      } else if (libTool && Array.isArray(libTool.magnets) && libTool.magnets.length) {
+        mags = cloneMags(libTool.magnets);
+        adoptedCount += mags.length;
+        if (adoptedTools.indexOf(r.name) < 0) adoptedTools.push(r.name);
+      } else if (pick && Array.isArray(pick.magnets) && pick.magnets.length) {
+        mags = cloneMags(pick.magnets);
+      } else {
+        mags = [];
+      }
       return { uid: r.uid || ('u' + (uidSeq++)), pick: pick, tool_id: r.tool_id || '', name: r.name, outline: r.outline, scoops: r.scoops || [], magnets: mags, clearance: r.clearance, fill_gaps: r.fill_gaps || 0, depth: r.depth,
         x: r.x, y: r.y, rot: r.rot, flip: !!r.flip, pinned: !!r.pinned };
     });
+    var magNote = $('tm-magnet-note');
+    if (magNote) {
+      if (adoptedCount > 0) {
+        magNote.textContent = 'Adopted ' + adoptedCount + ' magnet' + (adoptedCount === 1 ? '' : 's') + ' from the tool library for ' + adoptedTools.join(', ') + ' (saved layout had none). Save to cut them into the bin.';
+        magNote.hidden = false;
+      } else {
+        magNote.textContent = '';
+        magNote.hidden = true;
+      }
+    }
     $('tm-panel').hidden = false;
     renderPicks();
     layoutChanged();

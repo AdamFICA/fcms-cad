@@ -48,7 +48,7 @@ function cad_to_library_id_ok(string $id): bool {
 }
 
 function cad_to_library_read(string $id): ?array {
-    if (!cad_to_library_id_ok($id)) {
+    if (!defined('CAD_DESIGNS') || !cad_to_library_id_ok($id)) {
         return null;
     }
     $path = cad_to_library_dir() . '/' . $id . '.json';
@@ -228,6 +228,7 @@ function cad_to_library_api(array $user): never {
         if ($depth < 1 || $depth > 200) $errors[] = 'Pocket depth must be 1 to 200 mm.';
         $vis = (string)($_POST['visibility'] ?? 'private');
         if (!in_array($vis, ['public', 'private'], true)) $vis = 'private';
+        $libMags = cad_to_clean_magnets($_POST['magnets'] ?? [], $errors);
         if ($errors) {
             $reply(['ok' => false, 'error' => implode(' ', array_unique($errors))]);
         }
@@ -236,7 +237,6 @@ function cad_to_library_api(array $user): never {
         $cx = ($x0 + $x1) / 2; $cy = ($y0 + $y1) / 2;
         $outline = array_map(static fn($p) => [round($p[0] - $cx, 3), round($p[1] - $cy, 3)], $outline);
         $scoops = array_map(static fn($c) => ['x' => round($c['x'] - $cx, 3), 'y' => round($c['y'] - $cy, 3), 'r' => $c['r']], $scoops);
-        $libMags = cad_to_clean_magnets($_POST['magnets'] ?? [], $errors);
         $libMags = array_map(static fn($m) => array_merge($m, ['x' => round($m['x'] - $cx, 3), 'y' => round($m['y'] - $cy, 3)]), $libMags);
         $thumb = (string)($_POST['thumb'] ?? '');
         if (!preg_match('#^data:image/(jpeg|png);base64,[A-Za-z0-9+/=]+$#', $thumb) || strlen($thumb) > 400000) {
@@ -422,6 +422,8 @@ function cad_to_resolve_multi(array $in): array {
     $s['scoop_shape'] = cad_to_scoop_shape_input($in, $errors);
 
     $count = 0;
+    $adoptedTools = [];
+    $adoptedCount = 0;
     foreach ($layout['items'] as $raw) {
         if (!is_array($raw)) continue;
         $count++;
@@ -467,14 +469,28 @@ function cad_to_resolve_multi(array $in): array {
         $it['outline'] = array_map(static fn($p) => [round($p[0], 3), round($p[1], 3)], $local);
         $it['scoops'] = array_map(static fn($c) => ['x' => round($c['x'], 3), 'y' => round($c['y'], 3), 'r' => $c['r']], $localScoops);
         $merr = [];
-        $magSrc = $raw['magnets'] ?? null;
-        if ($magSrc === null && !empty($raw['tool_id']) && cad_to_library_id_ok((string)$raw['tool_id'])) {
+        $rawMags = cad_to_clean_magnets($raw['magnets'] ?? [], $merr, $label);
+        $magCx = $cx; $magCy = $cy;
+        if (!$rawMags && !$merr && !empty($raw['tool_id']) && cad_to_library_id_ok((string)$raw['tool_id'])) {
             $libDoc = cad_to_library_read((string)$raw['tool_id']);
-            if (is_array($libDoc) && isset($libDoc['magnets'])) $magSrc = $libDoc['magnets'];
+            if (is_array($libDoc) && !empty($libDoc['magnets']) && is_array($libDoc['magnets'])) {
+                $libMags = cad_to_clean_magnets($libDoc['magnets'], $merr, $label);
+                if ($libMags) {
+                    $rawMags = $libMags;
+                    $libOutline = $libDoc['outline'] ?? [];
+                    if (is_string($libOutline)) $libOutline = json_decode($libOutline, true) ?: [];
+                    $magCx = 0.0; $magCy = 0.0;
+                    if (is_array($libOutline) && count($libOutline) >= 3) {
+                        [$lbx0, $lby0, $lbx1, $lby1] = cad_to_bbox($libOutline);
+                        $magCx = ($lbx0 + $lbx1) / 2; $magCy = ($lby0 + $lby1) / 2;
+                    }
+                    $adoptedTools[] = $label;
+                    $adoptedCount += count($libMags);
+                }
+            }
         }
-        $rawMags = cad_to_clean_magnets($magSrc ?? [], $merr, $label);
         foreach ($merr as $me) $errors[] = $me;
-        $it['magnets'] = array_map(static fn($m) => array_merge($m, ['x' => round($m['x'] - $cx, 3), 'y' => round($m['y'] - $cy, 3)]), $rawMags);
+        $it['magnets'] = array_map(static fn($m) => array_merge($m, ['x' => round($m['x'] - $magCx, 3), 'y' => round($m['y'] - $magCy, 3)]), $rawMags);
         $flip = array_map(static fn($p) => [$p[0], -$p[1]], $local);
         $flipScoops = array_map(static fn($c) => ['x' => $c['x'], 'y' => -$c['y'], 'r' => $c['r']], $localScoops);
         $pk = cad_to_pocket_polygon($flip, $ic, $flipScoops, (float)($raw['fill_gaps'] ?? 0));
@@ -601,9 +617,13 @@ function cad_to_resolve_multi(array $in): array {
             return $o;
         }, $items),
     ];
+    if ($adoptedCount > 0) {
+        $warnings[] = 'Adopted ' . $adoptedCount . ' magnet' . ($adoptedCount === 1 ? '' : 's')
+            . ' from the tool library for ' . implode(', ', array_unique($adoptedTools))
+            . ' (the saved layout had none). They will be cut into the bin.';
+    }
     cad_to_fillet_clamp_multi($s, $warnings);
     cad_to_magnets_multi($in, $s, $errors, $warnings);
-    cad_to_magnet_display_multi($s);
     return ['ok' => !$errors, 'errors' => array_values(array_unique($errors)), 'warnings' => $warnings, 'spec' => $s];
 }
 
@@ -736,39 +756,6 @@ function cad_to_multi_svg(array $s): string {
         $h .= '<text x="' . round((float)$it['x'], 2) . '" y="' . round(-(float)$it['y'], 2) . '" transform="scale(1,-1)" font-size="4" text-anchor="middle" fill="#1f2937">' . cad_h((string)$it['name']) . '</text>';
     }
     $h .= cad_to_svg_magnets($s['magnets_placed'] ?? []);
-    $h .= cad_to_svg_magnets($s['magnets_display'] ?? []);
     $h .= '</g></svg>';
     return $h;
-}
-
-/** Library magnets for layout items whose saved magnet list is empty. Shown in the top view only; they are not cut. */
-function cad_to_magnet_display_multi(array &$s): void {
-    $out = [];
-    foreach ($s['items'] ?? [] as $it) {
-        if (!empty($it['magnets']) || empty($it['tool_id']) || !cad_to_library_id_ok((string)$it['tool_id'])) continue;
-        $libDoc = cad_to_library_read((string)$it['tool_id']);
-        if (!is_array($libDoc) || empty($libDoc['magnets']) || !is_array($libDoc['magnets'])) continue;
-        $errs = [];
-        $mags = cad_to_clean_magnets($libDoc['magnets'], $errs, (string)$it['name']);
-        $outline = $libDoc['outline'] ?? [];
-        if (is_string($outline)) $outline = json_decode($outline, true) ?: [];
-        $cx = 0.0; $cy = 0.0;
-        if (count($outline) >= 3) {
-            [$bx0, $by0, $bx1, $by1] = cad_to_bbox($outline);
-            $cx = ($bx0 + $bx1) / 2; $cy = ($by0 + $by1) / 2;
-        }
-        foreach ($mags as $m) {
-            $m['x'] = (float)$m['x'] - $cx;
-            $m['y'] = (float)$m['y'] - $cy;
-            $q = cad_to_place_point([$m['x'], $m['y']], $it);
-            $rot = (float)($m['rot'] ?? 0);
-            $ang = !empty($it['flip']) ? $rot : -$rot;
-            $m['x'] = $q[0];
-            $m['y'] = $q[1];
-            $m['rot'] = round($ang + (float)$it['rot'], 2);
-            $m['display_only'] = true;
-            $out[] = $m;
-        }
-    }
-    $s['magnets_display'] = $out;
 }

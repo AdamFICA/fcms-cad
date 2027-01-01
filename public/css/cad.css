@@ -311,24 +311,55 @@ tr.bom-group td { background: #f1f3f6; font-weight: 700; font-size: 0.85rem; tex
   #print-files .nozzle-select { max-width: 100%; }
 }
 
+
 /* ------------------------------------------------------------------
-   Wide and ultra-wide screens (0.34.0)
+   Wide and ultra-wide screens (0.34.0, panel order reworked in 0.34.1)
    >= 1800px: pages use the screen width instead of the 1100/1400/1500px caps.
-   >= 2400px: generators put controls, the editor canvas and the previews side by side.
+   Panels follow the design workflow in reading order: early steps top left,
+   Generate / Save last, at the bottom of the right-hand column.
    Below 1800px nothing changes.
    ------------------------------------------------------------------ */
 @media (min-width: 1800px) {
   .wrap, .top-inner { max-width: 1720px; }
+  /* These two pages cap themselves with an inline <style>, so the wide cap needs !important. */
   main.wrap:has(.tool-holder-page),
-  main.wrap:has(.tool-outline-page) { max-width: 1720px; }
-
-  /* Generators: give the preview column a bit more of the extra width. */
-  .bracket-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
-  .tool-outline-page .bracket-layout { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
-  /* Preview drawings that cap themselves at their native pixel size may grow. */
+  main.wrap:has(.tool-outline-page) { max-width: 1720px !important; }
   #bin-svg svg, #gbase-svg svg { max-width: 100% !important; }
 
-  /* Project page: info, revisions and BOM on the left; photos, files and exports on the right. */
+  /* Generators, two columns: inputs down the left, then preview, summary and Generate down the right. */
+  .bracket-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
+  .bracket-page .bracket-form-col,
+  .bracket-page .bracket-side-col { display: contents; }
+  .bracket-page .bracket-side-col { position: static; }
+  .bracket-page .bracket-form-col > * { grid-column: 1; }
+  .bracket-page .bracket-side-col > * { grid-column: 2; align-self: start; }
+  .bracket-page .bracket-side-col > :nth-child(1) { grid-row: 1; }
+  .bracket-page .bracket-side-col > :nth-child(2) { grid-row: 2; }
+  .bracket-page .bracket-side-col > :nth-child(3) { grid-row: 3; }
+  .bracket-page .bracket-side-col > :nth-child(4) { grid-row: 4; }
+  .bracket-page .bracket-form-col > :last-child { grid-column: 2; grid-row: 7; align-self: start; }
+  .tool-holder-page .bracket-form-col > :last-child { grid-column: 1; grid-row: auto; }
+  .tool-holder-page .bracket-form-col > :nth-last-child(2) { grid-column: 2; grid-row: 7; align-self: start; }
+
+  /* Tool Outline: numbered steps in order, Generate last on the right. */
+  .tool-outline-page .bracket-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
+  .tool-outline-page .bracket-form-col > :nth-child(1) { grid-column: 1; grid-row: 1; }            /* 1. Photo */
+  .tool-outline-page .bracket-side-col > :nth-child(1) { grid-column: 2; grid-row: 1; }            /* 2. Outline */
+  .tool-outline-page #to-library-panel { grid-column: 1; grid-row: 2; }                            /* Tool library */
+  .tool-outline-page .bracket-form-col > :nth-child(2) { grid-column: 2; grid-row: 2; }            /* 3. Pocket and bin */
+  .tool-outline-page .bracket-side-col > :nth-child(4) { grid-column: 1; grid-row: 3; }            /* Bin top view + isometric */
+  .tool-outline-page .bracket-side-col > :nth-child(5) { grid-column: 2; grid-row: 3; }            /* Spec summary */
+  .tool-outline-page .bracket-form-col > :nth-child(3) { grid-column: 2; grid-row: 4; align-self: start; } /* 4. Generate */
+
+  /* Multi-tool: the library and the layout editor come before the pocket and bin settings. */
+  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) #to-library-panel { grid-column: 1; grid-row: 2; }
+  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) #tm-panel { grid-column: 2; grid-row: 2; }
+  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) .bracket-form-col > :nth-child(2) { grid-column: 1; grid-row: 3; }
+  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) .bracket-side-col > :nth-child(4) { grid-column: 2; grid-row: 3; }
+  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) .bracket-side-col > :nth-child(5) { grid-column: 1; grid-row: 4; }
+  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) .bracket-form-col > :nth-child(3) { grid-column: 2; grid-row: 4; }
+
+  /* Project page: title block across the top; details on the left, photos and files on the right from the top. */
   main.wrap:has(> #project-info) {
     display: grid;
     grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
@@ -339,53 +370,44 @@ tr.bom-group td { background: #f1f3f6; font-weight: 700; font-size: 0.85rem; tex
   main.wrap:has(> #project-info) > * { grid-column: 1 / -1; }
   main.wrap:has(> #project-info) > :is(#visibility, #solidcraft-version, #project-info, #revisions, #bom, #bom-file) { grid-column: 1; }
   main.wrap:has(> #project-info) > :is(#photos, #cad-sources, #print-files, #exports) { grid-column: 2; }
+  /* Header lines stay in the left column so Photos can start beside the title instead of leaving the top right empty. */
+  main.wrap:has(> #project-info) > :is(p, h1) { grid-column: 1; }
+  main.wrap:has(> #project-info) > #photos { grid-column: 2; grid-row: 1 / span 5; }
   main.wrap:has(> #project-info) > dialog { display: none; }
   main.wrap:has(> #project-info) > dialog[open] { display: block; }
 }
 
 @media (min-width: 2400px) {
   .wrap, .top-inner { max-width: 2800px; }
-  main.wrap:has(.tool-holder-page) { max-width: 2800px; }
-  main.wrap:has(.tool-outline-page) { max-width: 3360px; }
+  main.wrap:has(.tool-holder-page) { max-width: 2800px !important; }
+  main.wrap:has(.tool-outline-page) { max-width: 3360px !important; }
 
-  /* Two-column generators become three: controls | preview | spec summary. */
+  /* Generators, three columns: inputs | preview | summary, with Generate under the summary on the right. */
   .bracket-page:not(.tool-outline-page) .bracket-layout {
-    grid-template-columns: minmax(440px, 0.95fr) minmax(0, 1.35fr) minmax(340px, 0.7fr);
+    grid-template-columns: minmax(420px, 0.95fr) minmax(0, 1.35fr) minmax(340px, 0.75fr);
   }
-  .bracket-page:not(.tool-outline-page) .bracket-form-col,
-  .bracket-page:not(.tool-outline-page) .bracket-side-col { display: contents; }
-  .bracket-page:not(.tool-outline-page) .bracket-form-col > * { grid-column: 1; }
-  .bracket-page:not(.tool-outline-page) .bracket-side-col { position: static; }
-  .bracket-page:not(.tool-outline-page) .bracket-side-col > :first-child {
-    grid-column: 2; grid-row: 1 / span 12; align-self: start; position: sticky; top: 70px;
-  }
-  .bracket-page:not(.tool-outline-page) .bracket-side-col > :nth-child(n+2) { grid-column: 3; align-self: start; }
-  .bracket-page:not(.tool-outline-page) .bracket-side-col > :nth-child(2) { grid-row: 1; }
-  .bracket-page:not(.tool-outline-page) .bracket-side-col > :nth-child(3) { grid-row: 2; }
-  .bracket-page:not(.tool-outline-page) .bracket-side-col > :nth-child(4) { grid-row: 3; }
+  .bracket-page:not(.tool-outline-page) .bracket-side-col > :nth-child(1) { grid-column: 2; grid-row: 1 / span 12; }
+  .bracket-page:not(.tool-outline-page) .bracket-side-col > :nth-child(n+2) { grid-column: 3; }
+  .bracket-page:not(.tool-outline-page) .bracket-form-col > :last-child { grid-column: 3; grid-row: 7; }
+  .tool-holder-page .bracket-form-col > :last-child { grid-column: 1; grid-row: auto; }
+  .tool-holder-page .bracket-form-col > :nth-last-child(2) { grid-column: 3; grid-row: 7; }
 
-  /* Tool Outline, single tool: controls | outline editor | library, bin top view, spec. */
-  .tool-outline-page .bracket-layout {
-    grid-template-columns: minmax(400px, 0.8fr) minmax(0, 1.5fr) minmax(420px, 1fr);
-  }
-  .tool-outline-page .bracket-form-col,
-  .tool-outline-page .bracket-side-col { display: contents; }
-  .tool-outline-page .bracket-side-col { position: static; }
-  .tool-outline-page .bracket-form-col > :nth-child(1) { grid-column: 1; grid-row: 1; }
-  .tool-outline-page .bracket-form-col > :nth-child(2) { grid-column: 1; grid-row: 2; }
-  .tool-outline-page .bracket-form-col > :nth-child(3) { grid-column: 1; grid-row: 3; }
-  .tool-outline-page .bracket-side-col > :nth-child(1) { grid-column: 2; grid-row: 1 / span 3; align-self: start; }
-  .tool-outline-page #to-library-panel { grid-column: 2; grid-row: 4 / span 3; align-self: start; }
-  .tool-outline-page .bracket-side-col > :nth-child(4) { grid-column: 3; grid-row: 1 / span 2; align-self: start; }
-  .tool-outline-page .bracket-side-col > :nth-child(5) { grid-column: 3; grid-row: 3 / span 4; align-self: start; }
+  /* Tool Outline, three columns, reading left to right, top to bottom. */
+  .tool-outline-page .bracket-layout { grid-template-columns: minmax(380px, 0.9fr) minmax(0, 1.2fr) minmax(380px, 0.95fr); }
+  .tool-outline-page .bracket-form-col > :nth-child(1) { grid-column: 1; grid-row: 1; }   /* 1. Photo */
+  .tool-outline-page .bracket-side-col > :nth-child(1) { grid-column: 2; grid-row: 1; }   /* 2. Outline */
+  .tool-outline-page #to-library-panel { grid-column: 3; grid-row: 1; }                   /* Tool library */
+  .tool-outline-page .bracket-form-col > :nth-child(2) { grid-column: 1; grid-row: 2; }   /* 3. Pocket and bin */
+  .tool-outline-page .bracket-side-col > :nth-child(4) { grid-column: 2; grid-row: 2; }   /* Bin top view + isometric */
+  .tool-outline-page .bracket-side-col > :nth-child(5) { grid-column: 3; grid-row: 2; }   /* Spec summary */
+  .tool-outline-page .bracket-form-col > :nth-child(3) { grid-column: 3; grid-row: 3; align-self: start; } /* 4. Generate */
 
-  /* Tool Outline, multi-tool: controls + library | layout editor + outline editor | bin top view + spec. */
-  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) {
-    grid-template-columns: minmax(400px, 0.85fr) minmax(0, 1.7fr) minmax(420px, 0.95fr);
-  }
-  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) #to-library-panel { grid-column: 1; grid-row: 4; }
-  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) .bracket-side-col > :nth-child(1) { grid-column: 2; grid-row: 2; }
-  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) #tm-panel { grid-column: 2; grid-row: 1; align-self: start; }
-  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) .bracket-side-col > :nth-child(4) { grid-column: 3; grid-row: 1; }
-  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) .bracket-side-col > :nth-child(5) { grid-column: 3; grid-row: 2 / span 4; }
+  /* Multi-tool */
+  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) { grid-template-columns: minmax(380px, 0.85fr) minmax(0, 1.45fr) minmax(380px, 0.9fr); }
+  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) #to-library-panel { grid-column: 3; grid-row: 1; }
+  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) #tm-panel { grid-column: 1 / span 2; grid-row: 2; }
+  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) .bracket-form-col > :nth-child(2) { grid-column: 3; grid-row: 2; }
+  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) .bracket-side-col > :nth-child(4) { grid-column: 1; grid-row: 3; }
+  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) .bracket-side-col > :nth-child(5) { grid-column: 2; grid-row: 3; }
+  .tool-outline-page .bracket-layout:has(#tm-panel:not([hidden])) .bracket-form-col > :nth-child(3) { grid-column: 3; grid-row: 3; }
 }

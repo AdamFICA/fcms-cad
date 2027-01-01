@@ -979,16 +979,21 @@ main.wrap:has(.tool-holder-page){max-width:1400px}
     $h.=$check('alternate','Alternate direction (head to tail)');
     $h.=$check('sort','Sort tools from small to large');
     $h.=$check('stepped','Step fin heights to expose smaller tools');
+    $h.='</div></section>';
+
+    // Final steps are assembled here and rendered after the previews and summary.
+    $beforeFinalPanels = $h;
+    $h = '<section class="panel gen-print-panel" id="gen-print-settings"><h2>4. Print settings</h2><div class="bracket-fields">';
     $h.=cad_print_material_field($in,$printId);
     $h.=$select('print_preset','Print preset',array_map(static fn($p)=>(string)$p['label'],$printPresets),$printId);
     $h.=cad_3mf_gridfinity_brim_field($in);
     $h.=cad_fuzzy_skin_field($in);
+    $h.=cad_nozzle_generator_field($in);
     $h.='</div></section>';
-
-    $h.='<section class="panel"><h2>4. Generate</h2>';
+    $h.='<section class="panel gen-final-panel"><h2>5. Generate</h2>';
     $h.='<div class="actions preview-actions"><button class="btn secondary" type="submit" name="action" value="render">Preview</button></div>';
     $h.='<p class="small muted">Preview builds the holder from the options above and shows an isometric picture. Nothing is downloaded.</p>';
-    $h.='<div class="actions">' . cad_nozzle_generator_field($in) . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button><button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button></div>';
+    $h.='<div class="actions"><button class="btn" type="submit" name="action" value="3mf">Download .3MF</button><button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button></div>';
     if(function_exists('cad_autoname_fields')){
         $h.=cad_autoname_fields(cad_autoname_payload(cad_th_names($s)),$in);
     }else{
@@ -999,6 +1004,9 @@ main.wrap:has(.tool-holder-page){max-width:1400px}
     $h.=cad_visibility_select((string)(is_string($in['visibility']??null)?$in['visibility']:CAD_DEFAULT_VISIBILITY));
     $h.='' . cad_gensave_buttons('<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button>', $user) . '</div>';
     $h.='<p class="small muted">Saving creates a project with the SolidCraft design, a Bambu Studio .3mf, the generator script and its parameters, a thumbnail, and Rev A.</p></section>';
+    $finalPanels = $h;
+    $h = $beforeFinalPanels;
+
 
     $h.='<section class="panel"><details><summary><strong>Layout and assumed dimensions</strong></summary>'
       .'<p>Pliers lean 36° so their wide closed handles fit under the drawer lid. Combination wrenches are narrower across the head, so they lean only 10°. That packs more wrenches into the same width. Wrenches run from small to large, each slot matches its own wrench, and the fins step down around smaller wrenches so every wrench can be grabbed. Alternating box ends and open ends keeps neighbouring heads apart.</p>'
@@ -1020,7 +1028,7 @@ main.wrap:has(.tool-holder-page){max-width:1400px}
       .'<div id="th-render"><p class="small muted" id="th-render-hint">Click Preview to render an isometric picture of the selected options.</p>'
       .'<img id="th-render-img" alt="Isometric preview of the tool holder" hidden style="max-width:100%;height:auto;border:1px solid #ddd;background:#fff">'
       .'<p id="th-render-stale" class="flash warn" hidden>Stale: the options changed after this preview. Click Preview again.</p></div></section>'
-      .'<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="th-spec"><tbody>'.$payload['rows'].'</tbody></table></section></div></div></form></div>';
+      .'<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="th-spec"><tbody>'.$payload['rows'].'</tbody></table></section></div>' . $finalPanels . '</div></form></div>';
     $data=['presets'=>$presets,'tools'=>$s['tools'],'errors'=>$r['errors'],'warnings'=>$r['warnings']];
     $h.='<script type="application/json" id="th-data">'.json_encode($data,JSON_UNESCAPED_SLASHES|JSON_HEX_TAG|JSON_HEX_AMP|JSON_UNESCAPED_UNICODE).'</script>';
     $h.=cad_th_page_js();

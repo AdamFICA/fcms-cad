@@ -1597,12 +1597,17 @@ function cad_bit_page(array $user): void {
     $h .= '<p class="small muted">Use low-carbon steel, not 300-series stainless. The strip slides in from the left side and traps the magnet behind it, so no glue is needed. Bit tips seat directly on the steel.</p>';
     $h .= '</div></section>';
 
-    $h .= '<section class="panel"><h2>5. Options and print</h2><div class="bracket-fields">';
+    $h .= '<section class="panel"><h2>5. Options</h2><div class="bracket-fields">';
     $h .= '<label class="check"><input type="hidden" name="lip" value="0"><input type="checkbox" name="lip" value="1"' . ($spec['lip'] ? ' checked' : '') . '> Stacking lip (only when tilt is 0°)</label>';
     $h .= '<label class="check"><input type="hidden" name="magnet_holes" value="0"><input type="checkbox" name="magnet_holes" value="1"' . ($spec['magnet_holes'] ? ' checked' : '') . '> Gridfinity foot magnet holes (existing bins do not use them)</label>';
     $h .= '<label class="check"><input type="hidden" name="label" value="0"><input type="checkbox" name="label" value="1"' . ($spec['label'] ? ' checked' : '') . '> Debossed front label</label>';
     $h .= '<label>Label text<input type="text" name="label_text" maxlength="18" value="' . cad_h($spec['label_text']) . '"></label>';
     $h .= '<label>Label depth (mm)<input type="number" step="0.01" name="label_depth" data-field="label_depth" value="' . $f('label_depth') . '"></label>';
+    $h .= '</div></section>';
+
+    // Final steps are assembled here and rendered after the previews and summary.
+    $beforeFinalPanels = $h;
+    $h = '<section class="panel gen-print-panel" id="gen-print-settings"><h2>6. Print settings</h2><div class="bracket-fields">';
     $h .= cad_print_material_field($in, $printId);
     $h .= '<label>Print preset<select name="print_preset">';
     foreach ($printPresets as $pid => $pp) {
@@ -1611,10 +1616,10 @@ function cad_bit_page(array $user): void {
     $h .= '</select></label>';
     $h .= cad_3mf_gridfinity_brim_field($in);
     $h .= cad_fuzzy_skin_field($in);
+    $h .= cad_nozzle_generator_field($in);
     $h .= '</div></section>';
-
-    $h .= '<section class="panel"><h2>6. Generate</h2><div class="actions">';
-    $h .= '' . cad_nozzle_generator_field($in) . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
+    $h .= '<section class="panel gen-final-panel"><h2>7. Generate</h2><div class="actions">';
+    $h .= '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="sc">Download .SC (SolidCraft)</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button>';
     $h .= '</div>';
@@ -1622,7 +1627,11 @@ function cad_bit_page(array $user): void {
     $h .= cad_visibility_select((string)(is_string($in['visibility'] ?? null) ? $in['visibility'] : CAD_DEFAULT_VISIBILITY));
     $h .= '' . cad_gensave_buttons('<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button>', $user) . '</div>';
     $h .= '<p class="small muted">Saving creates a project with the SolidCraft design, a Bambu Studio .3mf, project info, and a hardware BOM when magnetic retention is on, then commits it to the local designs history.</p>';
-    $h .= '</section></div>';
+    $h .= '</section>';
+    $finalPanels = $h;
+    $h = $beforeFinalPanels;
+    $h .= '</div>';
+
 
     $h .= '<div class="bracket-side-col"><section class="panel"><h2>Preview</h2><div id="bit-svg"></div><p class="small muted">Top view (gray steel strips, red magnets, blue hex sockets) and side section (tilt, seated bits, steel strip and magnet). The dashed line is the 58.4 mm drawer ceiling.</p></section>';
     $h .= '<div id="bit-live-notes"></div>';
@@ -1644,7 +1653,7 @@ function cad_bit_page(array $user): void {
     foreach ($rows as [$k, $v]) {
         $h .= '<tr><th>' . cad_h($k) . '</th><td>' . cad_h($v) . '</td></tr>';
     }
-    $h .= '</tbody></table><div id="drawer-note"></div></section></div></div></form></div>';
+    $h .= '</tbody></table><div id="drawer-note"></div></section></div>' . $finalPanels . '</div></form></div>';
 
     $payload = $spec;
     unset($payload['th']);

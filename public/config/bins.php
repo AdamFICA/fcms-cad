@@ -2097,14 +2097,6 @@ function cad_bin_page(array $user): void {
         $h .= '<option value="' . $k . '"' . $sel($k, $spec['magnets']) . '>' . cad_h($lab) . '</option>';
     }
     $h .= '</select></label>';
-    $h .= cad_print_material_field($in, $printId);
-    $h .= '<label>Print preset<select name="print_preset">';
-    foreach ($printPresets as $pid => $pp) {
-        $h .= '<option value="' . cad_h($pid) . '"' . ($pid === $printId ? ' selected' : '') . '>' . cad_h((string)$pp['label']) . '</option>';
-    }
-    $h .= '</select></label>';
-    $h .= cad_3mf_gridfinity_brim_field($in);
-    $h .= cad_fuzzy_skin_field($in);
     $h .= '</div></section>';
 
     $ovOn = !empty($spec['overhang_enabled']);
@@ -2148,25 +2140,42 @@ function cad_bin_page(array $user): void {
     $h .= '<label>Notch depth (mm)<input type="number" step="1" min="4" max="60" name="lift_notch_depth" value="' . cad_h(cad_bin_fmt((float)($spec['lift_notch_depth'] ?? 15.0))) . '"><span class="small muted">Below the rim. Default 15 mm.</span></label>';
     $h .= '</div></details>';
 
-    $h .= '<section class="panel"><h2>4. Generate</h2>';
+    // Final steps are assembled here and rendered after the previews and summary.
+    $beforeFinalPanels = $h;
+    $h = '<section class="panel gen-print-panel" id="gen-print-settings"><h2>4. Print settings</h2><div class="bracket-fields">';
+    $h .= cad_print_material_field($in, $printId);
+    $h .= '<label>Print preset<select name="print_preset">';
+    foreach ($printPresets as $pid => $pp) {
+        $h .= '<option value="' . cad_h($pid) . '"' . ($pid === $printId ? ' selected' : '') . '>' . cad_h((string)$pp['label']) . '</option>';
+    }
+    $h .= '</select></label>';
+    $h .= cad_3mf_gridfinity_brim_field($in);
+    $h .= cad_fuzzy_skin_field($in);
+    $h .= cad_nozzle_generator_field($in);
+    $h .= '</div></section>';
+    $h .= '<section class="panel gen-final-panel"><h2>5. Generate</h2>';
     $h .= '<div class="actions preview-actions"><button class="btn secondary" type="submit" name="action" value="render">Preview</button></div>';
     $h .= '<p class="small muted">Preview builds the bin from the options above and shows an isometric picture in the preview panel. Nothing is downloaded.</p>';
     $h .= '<div class="actions">';
-    $h .= '' . cad_nozzle_generator_field($in) . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
+    $h .= '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button>';
     $h .= '</div>';
     $h .= cad_autoname_fields(cad_autoname_payload(cad_bin_autoname($spec)), is_array($in) ? $in : []);
     $h .= cad_visibility_select((string)(is_string($in['visibility'] ?? null) ? $in['visibility'] : CAD_DEFAULT_VISIBILITY));
     $h .= '' . cad_gensave_buttons('<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button>', $user) . '</div>';
     $h .= '<p class="small muted">Saving creates a project with the SolidCraft design, a Bambu Studio .3mf, the generator script and its parameters, and project info, then commits it.</p>';
-    $h .= '</section></div>';
+    $h .= '</section>';
+    $finalPanels = $h;
+    $h = $beforeFinalPanels;
+    $h .= '</div>';
+
 
     $h .= '<div class="bracket-side-col"><section class="panel"><h2>Preview</h2><div id="bin-svg"></div><p class="small muted">Top view of the compartments and dividers, and a side section showing the height, floor, dividers and inside bottom fillet.</p><div id="bin-render"><p class="small muted" id="bin-render-hint">Click Preview to render an isometric picture of the selected options.</p><img id="bin-render-img" alt="Isometric preview of the bin" hidden style="max-width:100%;height:auto;border:1px solid #ddd;background:#fff"><p id="bin-render-stale" class="flash warn" hidden>Stale: the options changed after this preview. Click Preview again.</p></div><div id="bin-live-notes"></div></section>';
     $specRowsHtml = '';
     foreach (cad_bin_spec_rows($r) as $row) {
         $specRowsHtml .= '<tr><th>' . cad_h($row[0]) . '</th><td>' . cad_h($row[1]) . '</td></tr>';
     }
-    $h .= '<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="bin-spec"><tbody>' . $specRowsHtml . '</tbody></table></section></div></div></form></div>';
+    $h .= '<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="bin-spec"><tbody>' . $specRowsHtml . '</tbody></table></section></div>' . $finalPanels . '</div></form></div>';
     $h .= '<script type="application/json" id="bin-data">' . json_encode(cad_bin_preview_payload($r), JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) . '</script>';
     $h .= cad_bin_page_js();
     $h .= cad_autoname_js();

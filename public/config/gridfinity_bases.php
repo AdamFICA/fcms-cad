@@ -823,6 +823,11 @@ function cad_gbase_page(array $user): void {
     $h .= '<label class="check"><input type="hidden" name="shell" value="0"><input type="checkbox" name="shell" value="1"' . $chk($spec['shell']) . '> Hollow shell instead of a solid block (bin-like starting point)</label>';
     $h .= '<label>Shell wall thickness (mm)<input type="number" step="0.1" min="0.8" max="6" name="wall" value="' . $f('wall') . '"></label>';
     $h .= '<label>Shell floor thickness (mm)<input type="number" step="0.05" min="0.8" max="20" name="floor" value="' . $f('floor') . '"><span class="small muted">Above the feet.</span></label>';
+    $h .= '</div></section>';
+
+    // Final steps are assembled here and rendered after the previews and summary.
+    $beforeFinalPanels = $h;
+    $h = '<section class="panel gen-print-panel" id="gen-print-settings"><h2>3. Print settings</h2><div class="bracket-fields">';
     $h .= cad_print_material_field($in, $printId);
     $h .= '<label>Print preset (.3MF)<select name="print_preset">';
     foreach ($printPresets as $pid => $pp) {
@@ -831,16 +836,16 @@ function cad_gbase_page(array $user): void {
     $h .= '</select></label>';
     $h .= cad_3mf_gridfinity_brim_field($in);
     $h .= cad_fuzzy_skin_field($in);
+    $h .= cad_nozzle_generator_field($in);
     $h .= '</div></section>';
-
-    $h .= '<section class="panel"><h2>3. Download or save</h2>';
+    $h .= '<section class="panel gen-final-panel"><h2>4. Download or save</h2>';
     $h .= '<div class="actions preview-actions"><button class="btn secondary" type="submit" name="action" value="render">Preview</button></div>';
     $h .= '<p class="small muted">Preview builds the base from the options above and shows an isometric picture in the preview panel. Nothing is downloaded.</p>';
     $h .= '<div class="actions">';
     $h .= '<button class="btn" type="submit" name="action" value="step">Download STEP (SolidWorks)</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="zip">Download ZIP (STEP, STL, JSON, README)</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="stl">Download STL</button>';
-    $h .= '' . cad_nozzle_generator_field($in) . '<button class="btn secondary" type="submit" name="action" value="3mf">Download .3MF</button>';
+    $h .= '<button class="btn secondary" type="submit" name="action" value="3mf">Download .3MF</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="json">Download .json</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="sc">Download .sc</button>';
     $h .= '</div>';
@@ -854,7 +859,11 @@ function cad_gbase_page(array $user): void {
     $h .= cad_visibility_select((string)(is_string($in['visibility'] ?? null) ? $in['visibility'] : CAD_DEFAULT_VISIBILITY));
     $h .= '' . cad_gensave_buttons('<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button>', $user) . '</div>';
     $h .= '<p class="small muted">Saving creates a project with the STEP, STL, SolidCraft design, a Bambu Studio .3mf, a README with the origin convention, the generator script and its parameters, then commits it as Rev A.</p>';
-    $h .= '</section></div>';
+    $h .= '</section>';
+    $finalPanels = $h;
+    $h = $beforeFinalPanels;
+    $h .= '</div>';
+
 
     $h .= '<div class="bracket-side-col"><section class="panel"><h2>Preview</h2><div id="gbase-svg"></div><p class="small muted">Top view (front at the bottom) and a side section. The origin is the XY centre, Z = 0 at the bottom of the feet.</p><div id="gbase-render"><p class="small muted" id="gbase-render-hint">Click Preview to render an isometric picture of the selected options.</p><img id="gbase-render-img" alt="Isometric preview of the Gridfinity base" hidden style="max-width:100%;height:auto;border:1px solid #ddd;background:#fff"><p id="gbase-render-stale" class="flash warn" hidden>Stale: the options changed after this preview. Click Preview again.</p></div><div id="gbase-live-notes"></div></section>';
     $specRowsHtml = '';
@@ -868,7 +877,7 @@ function cad_gbase_page(array $user): void {
     $h .= '<li>+X runs along the grid width, +Y along the grid depth.</li>';
     $h .= '<li>Sketch on the flat top face. Its height is the "Top face Z" in the spec summary (4.75 mm feet + the block above them).</li>';
     $h .= '<li>The ZIP includes a README with the same notes.</li>';
-    $h .= '</ul></section></div></div></form></div>';
+    $h .= '</ul></section></div>' . $finalPanels . '</div></form></div>';
     $h .= '<script type="application/json" id="gbase-data">' . json_encode(cad_gbase_preview_payload($r), JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP) . '</script>';
     $h .= cad_gbase_page_js();
     if (function_exists('cad_autoname_js')) {

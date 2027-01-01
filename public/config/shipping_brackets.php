@@ -1098,12 +1098,6 @@ function cad_bracket_page(array $user): void {
         $h .= '<option value="' . cad_h($qty) . '" selected>' . cad_h($qty) . '</option>';
     }
     $h .= '</select></label>';
-    $h .= cad_print_material_field($in, $printId);
-    $h .= '<label>Print preset<select name="print_preset">';
-    foreach ($printPresets as $pid => $pp) {
-        $h .= '<option value="' . cad_h($pid) . '"' . ($pid === $printId ? ' selected' : '') . '>' . cad_h((string)$pp['label']) . '</option>';
-    }
-    $h .= '</select></label>';
     $h .= '<label class="check"><input type="hidden" name="label_on" value="0"><input type="checkbox" name="label_on" value="1" id="label_on"' . ($spec['label_on'] ? ' checked' : '') . '> Debossed size label on the top face</label>';
     $h .= '<label>Label text<input type="text" name="label_text" data-field="label_text" maxlength="16" value="' . cad_h($spec['label_text']) . '"></label>';
     $h .= '<label>Label depth<input type="number" step="0.01" name="label_depth" data-field="label_depth" value="' . $f('label_depth') . '"></label>';
@@ -1111,8 +1105,19 @@ function cad_bracket_page(array $user): void {
     $h .= '<label>Label height (mm)<input type="number" step="0.01" min="0" name="label_height" data-field="label_height" placeholder="Auto" value="' . cad_h($lhVal) . '"><span class="small muted">Leave blank to size automatically and shrink the label if it would run into the screw countersinks.</span></label>';
     $h .= '</div></section>';
 
-    $h .= '<section class="panel"><h2>4. Generate</h2><div class="actions">';
-    $h .= '' . cad_nozzle_generator_field($in) . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
+    // Final steps are assembled here and rendered after the previews and summary.
+    $beforeFinalPanels = $h;
+    $h = '<section class="panel gen-print-panel" id="gen-print-settings"><h2>4. Print settings</h2><div class="bracket-fields">';
+    $h .= cad_print_material_field($in, $printId);
+    $h .= '<label>Print preset<select name="print_preset">';
+    foreach ($printPresets as $pid => $pp) {
+        $h .= '<option value="' . cad_h($pid) . '"' . ($pid === $printId ? ' selected' : '') . '>' . cad_h((string)$pp['label']) . '</option>';
+    }
+    $h .= '</select></label>';
+    $h .= cad_nozzle_generator_field($in);
+    $h .= '</div></section>';
+    $h .= '<section class="panel gen-final-panel"><h2>5. Generate</h2><div class="actions">';
+    $h .= '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="sc">Download .SC (SolidCraft)</button>';
     $h .= '<button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button>';
     $h .= '</div>';
@@ -1120,7 +1125,11 @@ function cad_bracket_page(array $user): void {
     $h .= cad_visibility_select((string)(is_string($in['visibility'] ?? null) ? $in['visibility'] : CAD_DEFAULT_VISIBILITY));
     $h .= '' . cad_gensave_buttons('<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button>', $user) . '</div>';
     $h .= '<p class="small muted">Saving creates a new project with the SolidCraft .json and .sc design, a Bambu Studio .3mf in the chosen print preset, project info, and a hardware BOM for the pallet screws, then commits it to the local designs history.</p>';
-    $h .= '</section></div>';
+    $h .= '</section>';
+    $finalPanels = $h;
+    $h = $beforeFinalPanels;
+    $h .= '</div>';
+
 
     $h .= '<div class="bracket-side-col"><section class="panel"><h2>Preview</h2><div id="bracket-svg"></div><p class="small muted">Top view (left) and section through the ring (right). Updates as you change the taper or dimensions.</p></section>';
     $h .= '<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="spec-table"><tbody>';
@@ -1145,7 +1154,7 @@ function cad_bracket_page(array $user): void {
     }
     $h .= '</tbody></table>';
     $h .= '<p class="small" id="label-fit-warning" style="color:#b42318;font-weight:600"' . ($spec['label_fit_warning'] === '' ? ' hidden' : '') . '>' . cad_h((string)$spec['label_fit_warning']) . '</p>';
-    $h .= '</section></div></div></form></div>';
+    $h .= '</section></div>' . $finalPanels . '</div></form></div>';
 
     $data = ['presets' => [], 'screws' => []];
     foreach ($presets as $p) {

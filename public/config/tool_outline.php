@@ -1374,22 +1374,30 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
     $h .= $num('height_mm', 'Height (mm)', 7, 210, 'any');
     $h .= '<label class="check"><input type="hidden" name="lip" value="0"><input type="checkbox" name="lip" value="1" id="to-lip"' . ($s['lip'] ? ' checked' : '') . '> Stacking lip</label>';
     $h .= '<p class="small muted" style="grid-column:1/-1">At least 2 mm of material stays under the pocket, above the 4.75 mm Gridfinity feet.</p>';
+    $h .= '</div></section>';
+
+    // Final steps are assembled here and rendered after the previews and summary.
+    $beforeFinalPanels = $h;
+    $h = '<section class="panel gen-print-panel" id="gen-print-settings"><h2>4. Print settings</h2><div class="bracket-fields">';
     $h .= cad_print_material_field($in, $printId);
     $po = [];
     foreach ($printPresets as $k => $p) $po[$k] = (string)$p['label'];
     $h .= $sel('print_preset', 'Print preset', $po, $printId);
     $h .= cad_3mf_gridfinity_brim_field($in);
     $h .= cad_fuzzy_skin_field($in);
+    $h .= cad_nozzle_generator_field($in);
     $h .= '</div></section>';
-
-    $h .= '<section class="panel"><h2>4. Generate</h2>';
+    $h .= '<section class="panel gen-final-panel"><h2>5. Generate</h2>';
     $h .= '<div class="actions preview-actions"><button class="btn secondary" type="submit" name="action" value="render">Preview</button></div>';
     $h .= '<p class="small muted">Preview builds the bin and shows an isometric picture. Nothing is downloaded.</p>';
-    $h .= '<div class="actions">' . cad_nozzle_generator_field($in) . '<button class="btn" type="submit" name="action" value="3mf">Download .3MF</button><button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button></div>';
+    $h .= '<div class="actions"><button class="btn" type="submit" name="action" value="3mf">Download .3MF</button><button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button></div>';
     $h .= cad_autoname_fields(cad_autoname_payload(cad_to_names($s)), $in);
     $h .= cad_visibility_select((string)(is_string($in['visibility'] ?? null) ? $in['visibility'] : CAD_DEFAULT_VISIBILITY));
     $h .= '' . cad_gensave_buttons('<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button>', $user) . '</div>';
     $h .= '<p class="small muted">Saving creates a project with the SolidCraft design, a Bambu Studio .3mf, the generator script and its parameters (including the outline and flattened photo), a thumbnail, and Rev A.</p></section>';
+    $finalPanels = $h;
+    $h = $beforeFinalPanels;
+
     $h .= '</div>';
 
     $rows = '';
@@ -1473,7 +1481,7 @@ body:has(.tool-outline-page) footer.ver{position:static;display:block;text-align
       . '<div id="to-render"><p class="small muted" id="to-render-hint">Click Preview to render an isometric picture of the bin.</p>'
       . '<img id="to-render-img" alt="Isometric preview of the tool outline bin" hidden style="max-width:100%;height:auto;border:1px solid #ddd;background:#fff">'
       . '<p id="to-render-stale" class="flash warn" hidden>Stale: the options changed after this preview. Click Preview again.</p></div></section>'
-      . '<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="to-spec"><tbody>' . $rows . '</tbody></table></section></div></div></form></div>';
+      . '<section class="panel"><h2>Spec summary</h2><table class="spec-table" id="to-spec"><tbody>' . $rows . '</tbody></table></section></div>' . $finalPanels . '</div></form></div>';
     $h .= '<script src="' . cad_h(cad_url('/js/tool-outline.js')) . '"></script><script src="' . cad_h(cad_url('/js/tool-outline-magnets.js')) . '"></script>';
     $h .= '<script src="' . cad_h(cad_url('/js/tool-outline-packer.js')) . '"></script><script src="' . cad_h(cad_url('/js/tool-outline-multi.js')) . '"></script>';
     $h .= cad_job_progress_js();

@@ -1021,6 +1021,55 @@ function cad_to_unstage(string $id): void {
     cad_rmdir_tree(CAD_EXPORTS . '/' . $id);
 }
 
+/** If a SolidCraft error came from an optional scoop seam cut, strip it from $json and return a warning. */
+function cad_to_strip_failing_seam(string $json, string $err, array &$scoopHits): ?string {
+    if (!preg_match('/error:\s*step\s+(\d+)\b/i', $err, $m)) return null;
+    $step = (int)$m[1];
+    $cmds = json_decode((string)@file_get_contents($json), true);
+    if (!is_array($cmds) || $step < 1 || $step > count($cmds)) return null;
+    $cmd = $cmds[$step - 1];
+    $params = is_array($cmd['params'] ?? null) ? $cmd['params'] : [];
+    $name = (string)($params['name'] ?? '');
+    if (($cmd['command'] ?? '') !== 'solid.extrude' || !preg_match('/^(.+S\d+)Seam(\d+)Cut$/', $name, $sm)) return null;
+    $scoopKey = $sm[1];
+    $seamSk = $sm[1] . 'Seam' . $sm[2];
+    $scoopHits[$scoopKey] = ($scoopHits[$scoopKey] ?? 0) + 1;
+    $dropAllForScoop = $scoopHits[$scoopKey] >= 2;
+    $out = [];
+    $n = count($cmds);
+    for ($i = 0; $i < $n; $i++) {
+        $c = $cmds[$i];
+        $p = is_array($c['params'] ?? null) ? $c['params'] : [];
+        $skName = (string)($p['name'] ?? '');
+        $match = ($c['command'] ?? '') === 'sketch.create' && ($dropAllForScoop ? str_starts_with($skName, $scoopKey . 'Seam') : $skName === $seamSk);
+        if ($match) {
+            while ($i < $n && ($cmds[$i]['command'] ?? '') !== 'solid.extrude') $i++;
+            continue;
+        }
+        if (isset($c['params']) && $c['params'] === []) $c['params'] = new stdClass();
+        $out[] = $c;
+    }
+    if (count($out) === $n) return null;
+    file_put_contents($json, json_encode($out, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "
+");
+    return $dropAllForScoop
+        ? 'Skipped remaining scoop seam rounding on ' . $scoopKey . ' because SolidCraft could not cut it.'
+        : 'Skipped scoop seam slice ' . $seamSk . ' because SolidCraft could not cut it.';
+}
+
+function cad_to_build_with_fallback(string $json, string $out, bool $sc = false): array {
+    cad_to_require_bins();
+    $warnings = []; $scoopHits = [];
+    for ($try = 0; $try < 6; $try++) {
+        $b = cad_bin_build($json, $out, $sc, 'tool-outline');
+        if ($b['ok']) return ['ok' => true, 'warnings' => $warnings];
+        $w = cad_to_strip_failing_seam($json, (string)($b['error'] ?? ''), $scoopHits);
+        if ($w === null) return ['ok' => false, 'error' => (string)($b['error'] ?? 'SolidCraft build failed.'), 'warnings' => $warnings];
+        $warnings[] = $w;
+    }
+    return ['ok' => false, 'error' => 'SolidCraft could not build the tool outline bin after skipping failing seam cuts.', 'warnings' => $warnings];
+}
+
 function cad_to_handle_post(array $user): string {
     if (cad_job_current() === null && !cad_csrf_ok()) return 'The form expired. Reload the page and try again.';
     $r = cad_to_resolve($_POST);
@@ -1044,10 +1093,12 @@ function cad_to_handle_post(array $user): string {
         if (file_put_contents($json, cad_to_json($s)) === false) return 'Could not write the generated design.';
         $brim = cad_3mf_gridfinity_brim_enabled($_POST);
         cad_job_stage_safe('Building with solidcraft-cli', 10, $action === 'save' ? ['build', 'pack', 'save'] : ($action === '3mf' ? ['build', 'pack'] : ['build']));
+        $buildWarnings = [];
         if ($action === 'render' || $action === 'stl') {
             $stl = $tmp . '/' . $base . '.stl';
-            $b = cad_bin_build($json, $stl, false, 'tool-outline');
+            $b = cad_to_build_with_fallback($json, $stl, false);
             if (!$b['ok']) return str_replace('the bin', 'the tool outline bin', $b['error']);
+            $buildWarnings = $b['warnings'] ?? [];
             if ($action === 'stl') { cad_job_deliver($stl, $base . '.stl', 'model/stl'); return ''; }
             cad_job_stage_safe('Rendering preview', 75, ['build']);
             $png = $tmp . '/' . $base . '.png';
@@ -1059,11 +1110,20 @@ function cad_to_handle_post(array $user): string {
                 readfile($png); cad_to_unstage($id); exit;
             }
             if (!@copy($png, cad_job_dir($jobId) . '/preview.png')) return 'Could not store the preview image.';
-            cad_job_update($jobId, ['state' => 'done', 'stage' => 'Preview ready', 'percent' => 100, 'preview' => true, 'finished' => microtime(true)]);
+            $doneStage = $buildWarnings ? 'Preview ready (Warning: ' . implode(' ', $buildWarnings) . ')' : 'Preview ready';
+            cad_job_update($jobId, ['state' => 'done', 'stage' => $doneStage, 'percent' => 100, 'preview' => true, 'finished' => microtime(true)]);
             return '';
         }
         $dest = $tmp . '/' . $base . '.3mf';
-        $built = cad_build_multiplate_3mf($id, [['rel' => $id . '/' . $base . '.json', 'name' => cad_to_names($s)['title'], 'gridfinity_base' => true]], $dest, ['preset' => $presetId, 'brim' => $brim, 'fuzzy_skin' => cad_fuzzy_skin_enabled($_POST)]);
+        $scoopHits = []; $built = ['ok' => false, 'error' => 'unknown error'];
+        for ($try = 0; $try < 6; $try++) {
+            $built = cad_build_multiplate_3mf($id, [['rel' => $id . '/' . $base . '.json', 'name' => cad_to_names($s)['title'], 'gridfinity_base' => true]], $dest, ['preset' => $presetId, 'brim' => $brim, 'fuzzy_skin' => cad_fuzzy_skin_enabled($_POST)]);
+            if ($built['ok'] && is_file($dest)) break;
+            $w = cad_to_strip_failing_seam($json, (string)($built['error'] ?? ''), $scoopHits);
+            if ($w === null) break;
+            $buildWarnings[] = $w;
+            cad_rmdir_tree(CAD_EXPORTS . '/' . $id);
+        }
         if (!$built['ok'] || !is_file($dest)) return 'Could not build the .3mf: ' . (string)($built['error'] ?? 'unknown error');
         $pz = cad_to_magnet_apply_pause($dest, $s);
         if (!$pz['ok']) return (string)$pz['error'];
@@ -1136,7 +1196,8 @@ function cad_to_handle_post(array $user): string {
         $c = cad_git_commit_paths([$slug], mb_substr($names['message'], 0, 200), $user);
         if (function_exists('cad_revision_auto_initial')) cad_revision_auto_initial($slug, $user);
         cad_to_unstage($id);
-        [$msg, $kind] = cad_commit_note($c, 'Saved ' . $slug . ' to CAD Repo and committed it.');
+        $saveNote = 'Saved ' . $slug . ' to CAD Repo and committed it.' . ($buildWarnings ? ' Warning: ' . implode(' ', $buildWarnings) : '');
+        [$msg, $kind] = cad_commit_note($c, $saveNote);
         cad_flash($msg, $kind);
         cad_job_finish_redirect('/project/' . rawurlencode($slug), 'Saved ' . $slug . ' to CAD Repo.');
     } catch (Throwable $e) {
@@ -2035,7 +2096,7 @@ function cad_to_scoop_seam_cuts_one(array $pocket, array $scoops, string $shape,
     // Slice boundaries.
     $zTop = $top + 1.0;
     $zs = [$zb];
-    $step = $shape === 'bowl' ? 1.5 : 0.8;
+    $step = $shape === 'bowl' ? 3.0 : 1.5;
     $marks = [$zb + $rf, $H - $rt, $H];
     if ($shape === 'filleted') {
         foreach ($scoops as $c) $marks[] = $zb + cad_to_scoop_floor_radius((float)$c['r'], $depth, $rt);
@@ -2061,8 +2122,8 @@ function cad_to_scoop_seam_cuts_one(array $pocket, array $scoops, string $shape,
     $cnt = count($zs) - 1;
     for ($i = 0; $i < $cnt; $i++) {
         $za = $zs[$i]; $zbk = $zs[$i + 1];
-        // Sample near the bottom of the slice for floor zones, middle otherwise.
-        $z = $za + 0.25 * ($zbk - $za);
+        // Sample near the bottom of the slice so U(z) is guaranteed empty air across [za, zbk].
+        $z = $za + 0.05 * ($zbk - $za);
         // Pocket cross-section at z.
         $Pm = $P;
         $hh = $z - $zb;
@@ -2125,12 +2186,24 @@ function cad_to_scoop_seam_cuts_one(array $pocket, array $scoops, string $shape,
             }
         }
         if (!$any) { $slices[] = null; continue; }
+        // Drop 1-pixel quantization slivers so razor-thin ribbons never graze curved scoop walls.
+        $dS = cad_to_fillet_chamfer($S, $w, $h, false);
+        $hasCore = false;
+        for ($q = 0; $q < $len; $q++) if ($S[$q] === "" && $dS[$q] >= 10) { $hasCore = true; break; }
+        if (!$hasCore) { $slices[] = null; continue; }
+        // Extend S inward into already-empty air U by 0.9 mm so extruded faces stay clear of curved walls.
+        $dOutS = cad_to_fillet_chamfer($S, $w, $h, true);
+        $extLim = (0.9 / $res) * 5.0;
+        for ($q = 0; $q < $len; $q++) {
+            if ($S[$q] !== "" && $U[$q] === "" && $dOutS[$q] <= $extLim) $S[$q] = "";
+        }
+        unset($dS, $dOutS);
         $polys = [];
         foreach (cad_to_fillet_contours($S, $w, $h) as $ct) {
             $pts = [];
             foreach ($ct as [$gx, $gy]) $pts[] = [$ox + $gx * $res, $oy + $gy * $res];
-            $sp = cad_to_simplify_closed($pts, 0.14);
-            if (count($sp) >= 3 && abs(cad_to_area($sp)) > 0.25) $polys[] = $sp;
+            $sp = cad_to_simplify_closed($pts, 0.25);
+            if (count($sp) >= 3 && abs(cad_to_area($sp)) > 0.35) $polys[] = $sp;
         }
         $slices[] = $polys ?: null;
     }

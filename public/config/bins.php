@@ -1070,7 +1070,10 @@ function cad_bin_script(array $s): array {
             $rect('LipBlock', $H, 0.0);
         }
         $add('solid.extrude', ['distance' => '4.4 mm', 'operation' => 'join', 'targets' => [$body], 'name' => 'StackingLip']);
-        $secs = [[$H - 2.6, $wall], [$H, 2.6], [$H + 0.7, 1.9], [$H + 2.5, 1.9], [$H + 4.4, 0.0], [$H + 5.4, 0.0]];
+        $secs = [[$H, 2.6], [$H + 0.7, 1.9], [$H + 2.5, 1.9], [$H + 4.4, 0.0]];
+        if ($wall > 2.6 + 1e-6) {
+            array_unshift($secs, [$H - 2.6, $wall]);
+        }
         foreach ($secs as $i => [$z, $ins]) {
             if ($ov !== null) {
                 $orect('Lip' . $i, $z, $ins);
@@ -1632,6 +1635,22 @@ function cad_bin_unstage(string $id): void {
     cad_rmdir_tree(CAD_EXPORTS . '/' . $id);
 }
 
+function cad_format_cli_error(string $msg, int $max = 2000): string {
+    $lines = array_values(array_filter(array_map('trim', preg_split('/
+?
+/', trim($msg)) ?: []), static fn($l) => $l !== ''));
+    if (!$lines) return '';
+    $errors = []; $other = [];
+    foreach ($lines as $l) {
+        if (preg_match('/\berror:/i', $l)) $errors[] = $l;
+        else $other[] = $l;
+    }
+    $ordered = array_merge($errors, $other);
+    $out = implode("
+", $ordered);
+    return mb_strlen($out) > $max ? mb_substr($out, 0, $max) . '...' : $out;
+}
+
 function cad_bin_build(string $json, string $out, bool $sc = false, string $gen = 'bin'): array {
     $argv = $sc ? [CAD_CLI, 'run', $json, '--save', $out, '--validation', 'off'] : [CAD_CLI, 'run', $json, '--out', $out, '--validation', 'off'];
     $t0 = microtime(true);
@@ -1642,7 +1661,7 @@ function cad_bin_build(string $json, string $out, bool $sc = false, string $gen 
             return ['ok' => false, 'error' => cad_job_timeout_message($gen, $elapsed)];
         }
         $msg = trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']);
-        return ['ok' => false, 'error' => 'SolidCraft could not build the bin.' . ($msg !== '' ? ' ' . mb_substr($msg, 0, 400) : '')];
+        return ['ok' => false, 'error' => 'SolidCraft could not build the bin.' . ($msg !== '' ? ' ' . cad_format_cli_error($msg) : '')];
     }
     return ['ok' => true];
 }

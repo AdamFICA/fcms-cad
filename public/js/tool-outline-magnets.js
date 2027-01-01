@@ -211,15 +211,23 @@
     loadList(list);
   }
   restore();
-  setTimeout(function () { if (TO.refresh) TO.refresh(); }, 0);
+  setTimeout(function () {
+    if (TO.refresh) TO.refresh();
+    if (magnets.length && TO.hasRect && TO.hasRect() && TO.hasPhoto && !TO.hasPhoto() && TO.fitShape) TO.fitShape();
+  }, 0);
 
   TO.magnets = function () { return magnets.map(function (m) { return { x: +m.x.toFixed(3), y: +m.y.toFixed(3), rot: m.rot || 0, preset: m.preset, shape: m.shape, d: m.d || 0, l: m.l || 0, w: m.w || 0, t: m.t }; }); };
   TO.setMagnets = function (list) { loadList(list || []); redraw(); };
   var origLoad = TO.loadShape;
-  TO.loadShape = function (pts, sc, label, mags) {
-    origLoad(pts, sc, label);
-    loadList(mags || []);
+  TO.loadShape = function (pts, sc, label, mags, opts) {
+    var shift = origLoad(pts, sc, label, mags, opts) || { tx: 0, ty: 0 };
+    var shifted = (Array.isArray(mags) ? mags : []).map(function (m) {
+      return Object.assign({}, m, { x: (+m.x || 0) + shift.tx, y: (+m.y || 0) + shift.ty });
+    });
+    loadList(shifted);
+    if (TO.fitShape) TO.fitShape();
     redraw();
+    return shift;
   };
   var origCurrent = TO.current;
   TO.current = function () {

@@ -224,7 +224,7 @@
       }
     }
     octx.putImageData(img, 0, 0);
-    rect = { canvas: out, w: w, h: h, pw: pw, ph: ph, data: od };
+    rect = { canvas: out, w: w, h: h, pw: pw, ph: ph, data: od, isPhoto: true };
     return true;
   }
 
@@ -460,14 +460,60 @@
     clampView(v);
     return v;
   }
+  function shapeBoundsPx() {
+    var b = [Infinity, Infinity, -Infinity, -Infinity];
+    function add(x, y) {
+      if (!isFinite(x) || !isFinite(y)) return;
+      if (x < b[0]) b[0] = x;
+      if (y < b[1]) b[1] = y;
+      if (x > b[2]) b[2] = x;
+      if (y > b[3]) b[3] = y;
+    }
+    outline.forEach(function (p) { add(p[0], p[1]); });
+    if (pocketPx) pocketPx.forEach(function (p) { add(p[0], p[1]); });
+    scoops.forEach(function (c) {
+      add(c.x - c.r, c.y - c.r);
+      add(c.x + c.r, c.y + c.r);
+    });
+    var mags = (window.ToolOutlineMagnets && window.ToolOutlineMagnets.list) ? window.ToolOutlineMagnets.list() : [];
+    mags.forEach(function (m) {
+      var half = (m.shape === 'block' ? Math.hypot(m.l || 0, m.w || 0) / 2 : (m.d || 6) / 2) * PPM;
+      var mx = (+m.x || 0) * PPM, my = (+m.y || 0) * PPM;
+      add(mx - half, my - half);
+      add(mx + half, my + half);
+    });
+    return b[0] <= b[2] && b[1] <= b[3] ? b : null;
+  }
+  function viewBounds(v) {
+    var b = [0, 0, v.imgW, v.imgH];
+    if (v === editView) {
+      var sb = shapeBoundsPx();
+      if (sb) {
+        var pad = 12 * PPM;
+        b[0] = Math.min(b[0], sb[0] - pad);
+        b[1] = Math.min(b[1], sb[1] - pad);
+        b[2] = Math.max(b[2], sb[2] + pad);
+        b[3] = Math.max(b[3], sb[3] + pad);
+      }
+    }
+    return b;
+  }
+  function viewMinZoom(v, b) {
+    var spanW = Math.max(1, b[2] - b[0]);
+    var spanH = Math.max(1, b[3] - b[1]);
+    return Math.min(1, v.imgW / spanW, v.imgH / spanH);
+  }
   function clampView(v) {
-    v.zoom = Math.max(1, Math.min(12, v.zoom));
+    var b = viewBounds(v);
+    var minZ = viewMinZoom(v, b);
+    v.zoom = Math.max(minZ, Math.min(12, v.zoom));
     var vs = viewScale(v);
     var visW = v.cssW / vs, visH = v.cssH / vs;
-    if (visW >= v.imgW - 0.01) v.ox = (v.imgW - visW) / 2;
-    else v.ox = Math.max(0, Math.min(v.imgW - visW, v.ox));
-    if (visH >= v.imgH - 0.01) v.oy = (v.imgH - visH) / 2;
-    else v.oy = Math.max(0, Math.min(v.imgH - visH, v.oy));
+    var spanW = b[2] - b[0], spanH = b[3] - b[1];
+    if (visW >= spanW - 0.01) v.ox = b[0] + (spanW - visW) / 2;
+    else v.ox = Math.max(b[0], Math.min(b[2] - visW, v.ox));
+    if (visH >= spanH - 0.01) v.oy = b[1] + (spanH - visH) / 2;
+    else v.oy = Math.max(b[1], Math.min(b[3] - visH, v.oy));
   }
   function cssPoint(canvas, ev) {
     var r = canvas.getBoundingClientRect();
@@ -483,13 +529,48 @@
   }
   function zoomViewAt(v, css, nextZoom) {
     var img = viewToImage(v, css);
-    v.zoom = Math.max(1, Math.min(12, nextZoom));
+    var minZ = viewMinZoom(v, viewBounds(v));
+    v.zoom = Math.max(minZ, Math.min(12, nextZoom));
     var vs = viewScale(v);
     v.ox = img[0] - css[0] / vs;
     v.oy = img[1] - css[1] / vs;
     clampView(v);
   }
-  function fitView(v) { v.zoom = 1; v.ox = 0; v.oy = 0; clampView(v); }
+  function fitViewToBox(v, bx0, by0, bx1, by1) {
+    var bw = Math.max(1, bx1 - bx0), bh = Math.max(1, by1 - by0);
+    var pad = Math.max(8 * PPM, Math.max(bw, bh) * 0.08);
+    var tw = bw + 2 * pad, th = bh + 2 * pad;
+    var targetVs = Math.min(v.cssW / tw, v.cssH / th);
+    var b = viewBounds(v);
+    var minZ = viewMinZoom(v, b);
+    v.zoom = Math.max(minZ, Math.min(12, targetVs / (v.fit || 1)));
+    var vs = viewScale(v);
+    v.ox = (bx0 + bx1) / 2 - (v.cssW / vs) / 2;
+    v.oy = (by0 + by1) / 2 - (v.cssH / vs) / 2;
+    clampView(v);
+  }
+  function fitEditToShape() {
+    if (!rect) return;
+    sizeView(editCanvas, editView, rect.w, rect.h);
+    var sb = shapeBoundsPx();
+    if (sb) fitViewToBox(editView, sb[0], sb[1], sb[2], sb[3]);
+    else { editView.zoom = 1; editView.ox = 0; editView.oy = 0; clampView(editView); }
+  }
+  function fitView(v) {
+    if (v === editView && rect) {
+      sizeView(editCanvas, editView, rect.w, rect.h);
+      var sb = shapeBoundsPx();
+      if (sb && !rect.isPhoto) {
+        fitViewToBox(editView, sb[0], sb[1], sb[2], sb[3]);
+        return;
+      }
+      if (sb && (sb[0] < 0 || sb[1] < 0 || sb[2] > rect.w || sb[3] > rect.h)) {
+        fitViewToBox(editView, Math.min(0, sb[0]), Math.min(0, sb[1]), Math.max(rect.w, sb[2]), Math.max(rect.h, sb[3]));
+        return;
+      }
+    }
+    v.zoom = 1; v.ox = 0; v.oy = 0; clampView(v);
+  }
   function panView(v, dxCss, dyCss) {
     var vs = viewScale(v);
     v.ox -= dxCss / vs;
@@ -615,16 +696,19 @@
     ctx.drawImage(rect.canvas, 0, 0);
     var vs = viewScale(editView);
     var step = gridStepMm(vs);
+    var vb = viewBounds(editView);
+    var gx0 = Math.floor(vb[0] / PPM / step) * step, gx1 = Math.ceil(vb[2] / PPM / step) * step;
+    var gy0 = Math.floor(vb[1] / PPM / step) * step, gy1 = Math.ceil(vb[3] / PPM / step) * step;
     ctx.lineWidth = 1 / vs;
-    for (var mm = 0; mm <= rect.pw + 0.01; mm += step) {
+    for (var mm = gx0; mm <= gx1 + 0.01; mm += step) {
       var major = Math.abs(mm / (step >= 10 ? 50 : (step >= 5 ? 10 : 5)) - Math.round(mm / (step >= 10 ? 50 : (step >= 5 ? 10 : 5)))) < 1e-6;
       ctx.strokeStyle = major ? 'rgba(37,99,235,0.45)' : 'rgba(37,99,235,0.22)';
-      ctx.beginPath(); ctx.moveTo(mm * PPM, 0); ctx.lineTo(mm * PPM, rect.h); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(mm * PPM, gy0 * PPM); ctx.lineTo(mm * PPM, gy1 * PPM); ctx.stroke();
     }
-    for (mm = 0; mm <= rect.ph + 0.01; mm += step) {
+    for (mm = gy0; mm <= gy1 + 0.01; mm += step) {
       var majorY = Math.abs(mm / (step >= 10 ? 50 : (step >= 5 ? 10 : 5)) - Math.round(mm / (step >= 10 ? 50 : (step >= 5 ? 10 : 5)))) < 1e-6;
       ctx.strokeStyle = majorY ? 'rgba(37,99,235,0.45)' : 'rgba(37,99,235,0.22)';
-      ctx.beginPath(); ctx.moveTo(0, mm * PPM); ctx.lineTo(rect.w, mm * PPM); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(gx0 * PPM, mm * PPM); ctx.lineTo(gx1 * PPM, mm * PPM); ctx.stroke();
     }
     function poly(pts, close) {
       ctx.beginPath();
@@ -651,12 +735,16 @@
     applyScreenTransform(ctx, editView);
     var labelEvery = step >= 10 ? 50 : (step >= 5 ? 10 : 5);
     ctx.fillStyle = 'rgba(30,64,175,0.9)'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
-    for (mm = labelEvery; mm <= rect.pw + 0.01; mm += labelEvery) {
+    var lx0 = Math.ceil(gx0 / labelEvery) * labelEvery;
+    for (mm = lx0; mm <= gx1 + 0.01; mm += labelEvery) {
+      if (Math.abs(mm) < 1e-6 && gx0 === 0) continue;
       var lx = viewToCss(editView, [mm * PPM, 0]);
       if (lx[0] < -20 || lx[0] > editView.cssW + 20) continue;
       ctx.fillText(String(+mm.toFixed(1)), lx[0] + 2, 12);
     }
-    for (mm = labelEvery; mm <= rect.ph + 0.01; mm += labelEvery) {
+    var ly0 = Math.ceil(gy0 / labelEvery) * labelEvery;
+    for (mm = ly0; mm <= gy1 + 0.01; mm += labelEvery) {
+      if (Math.abs(mm) < 1e-6 && gy0 === 0) continue;
       var ly = viewToCss(editView, [0, mm * PPM]);
       if (ly[1] < -10 || ly[1] > editView.cssH + 10) continue;
       ctx.fillText(String(+mm.toFixed(1)), 3, ly[1] - 2);
@@ -906,6 +994,8 @@
       storeImage();
       photoStatus.textContent = 'Flattened to ' + rect.pw.toFixed(1) + ' × ' + rect.ph.toFixed(1) + ' mm at ' + PPM + ' px/mm and traced the tool.';
       changed();
+      fitView(editView);
+      drawEdit();
     }, 20);
   }
   $('to-flatten').addEventListener('click', function () { runTrace(false); });
@@ -1086,7 +1176,8 @@
       var rb = editCanvas.getBoundingClientRect();
       var mid = [(a.x + b.x) / 2 - rb.left, (a.y + b.y) / 2 - rb.top];
       var dist = Math.hypot(a.x - b.x, a.y - b.y);
-      editView.zoom = Math.max(1, Math.min(12, editGesture.zoom * (dist / Math.max(1, editGesture.dist))));
+      var minEz = viewMinZoom(editView, viewBounds(editView));
+      editView.zoom = Math.max(minEz, Math.min(12, editGesture.zoom * (dist / Math.max(1, editGesture.dist))));
       var vs = viewScale(editView);
       editView.ox = editGesture.img[0] - mid[0] / vs;
       editView.oy = editGesture.img[1] - mid[1] / vs;
@@ -1155,7 +1246,7 @@
     var ctx = c.getContext('2d', { willReadFrequently: true });
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
     if (img) ctx.drawImage(img, 0, 0, c.width, c.height);
-    rect = { canvas: c, w: c.width, h: c.height, pw: pw, ph: ph, data: ctx.getImageData(0, 0, c.width, c.height).data };
+    rect = { canvas: c, w: c.width, h: c.height, pw: pw, ph: ph, data: ctx.getImageData(0, 0, c.width, c.height).data, isPhoto: !!img };
   }
   function restore() {
     var pts = null;
@@ -1166,18 +1257,25 @@
     var ps = paperSize();
     var maxX = 0, maxY = 0;
     pts.forEach(function (p) { maxX = Math.max(maxX, p[0]); maxY = Math.max(maxY, p[1]); });
+    (Array.isArray(sc) ? sc : []).forEach(function (c) { maxX = Math.max(maxX, (c.x || 0) + (c.r || 0)); maxY = Math.max(maxY, (c.y || 0) + (c.r || 0)); });
     var landscape = maxX > ps[0] || (imageField.value && false);
     var pw = ps[0], ph = ps[1];
     function finish(img) {
       if (img) {
         if (img.width > img.height && ps[0] < ps[1]) { pw = ps[1]; ph = ps[0]; }
-      } else if (landscape) { pw = ps[1]; ph = ps[0]; }
+      } else {
+        if (landscape) { pw = ps[1]; ph = ps[0]; }
+        pw = Math.max(pw, Math.ceil(maxX + 15));
+        ph = Math.max(ph, Math.ceil(maxY + 15));
+      }
       blankRect(pw, ph, img);
       outline = pts.map(function (p) { return [p[0] * PPM, p[1] * PPM]; });
       autoOutline = outline.map(function (p) { return [p[0], p[1]]; });
       scoops = (Array.isArray(sc) ? sc : []).map(function (c) { return { x: c.x * PPM, y: c.y * PPM, r: c.r * PPM }; });
       drawPhoto();
       changed();
+      fitView(editView);
+      drawEdit();
       editStatus.textContent = outline.length + ' outline points restored from the saved project.' + (img ? '' : ' The flattened photo was not stored.');
     }
     if (imageField.value) {
@@ -1458,7 +1556,9 @@
     view: function () { return { edit: { zoom: editView.zoom, ox: editView.ox, oy: editView.oy, scale: viewScale(editView) }, photo: { zoom: photoView.zoom } }; },
     components: components,
     hasRect: function () { return !!rect; },
+    hasPhoto: function () { return !!(rect && rect.isPhoto); },
     rectCanvas: function () { return rect ? rect.canvas : null; },
+    fitShape: function () { fitEditToShape(); drawEdit(); },
     /** Current editor shape in mm (paper orientation). */
     current: function () {
       return {
@@ -1467,21 +1567,72 @@
         fill_gaps: parseFloat(($('to-fill-gaps') || {}).value) || 0
       };
     },
-    /** Load a shape (mm) into the point editor. */
-    loadShape: function (pts, sc, label) {
-      if (!pts || pts.length < 3) return;
-      if (!rect) {
-        var ps = paperSize();
-        blankRect(ps[0], ps[1], null);
+    /** Load a shape (mm) into the point editor. Returns {tx, ty} translation applied in mm. */
+    loadShape: function (pts, sc, label, mags, opts) {
+      if (!pts || pts.length < 3) return { tx: 0, ty: 0 };
+      opts = opts || {};
+      var ob = [Infinity, Infinity, -Infinity, -Infinity];
+      var cb = [Infinity, Infinity, -Infinity, -Infinity];
+      function addBox(b, x, y) {
+        if (!isFinite(x) || !isFinite(y)) return;
+        if (x < b[0]) b[0] = x;
+        if (y < b[1]) b[1] = y;
+        if (x > b[2]) b[2] = x;
+        if (y > b[3]) b[3] = y;
+      }
+      pts.forEach(function (p) { addBox(ob, p[0], p[1]); addBox(cb, p[0], p[1]); });
+      (sc || []).forEach(function (c) {
+        var r = +c.r || 0;
+        addBox(cb, (+c.x || 0) - r, (+c.y || 0) - r);
+        addBox(cb, (+c.x || 0) + r, (+c.y || 0) + r);
+      });
+      (Array.isArray(mags) ? mags : []).forEach(function (m) {
+        var h = m.shape === 'block' ? Math.hypot(+m.l || 0, +m.w || 0) / 2 : (+m.d || 6) / 2;
+        addBox(cb, (+m.x || 0) - h, (+m.y || 0) - h);
+        addBox(cb, (+m.x || 0) + h, (+m.y || 0) + h);
+      });
+      var tx = 0, ty = 0;
+      var needsMap = !!opts.library || !rect || cb[0] < 0 || cb[1] < 0 || cb[2] > rect.pw || cb[3] > rect.ph;
+      if (needsMap) {
+        var margin = 20;
+        var bw = Math.max(1, cb[2] - cb[0]), bh = Math.max(1, cb[3] - cb[1]);
+        var needW = bw + 2 * margin, needH = bh + 2 * margin;
+        var pw = Math.ceil(Math.max(needW, needH * 0.75, 80));
+        var ph = Math.ceil(Math.max(needH, 60));
+        tx = Math.round(pw / 2 - (cb[0] + cb[2]) / 2);
+        ty = Math.round(ph / 2 - (cb[1] + cb[3]) / 2);
+        blankRect(pw, ph, null);
+        if (opts.thumb && typeof opts.thumb === 'string' && opts.thumb.indexOf('data:image/') === 0) {
+          var targetRect = rect;
+          var im = new Image();
+          im.onload = function () {
+            if (rect !== targetRect) return;
+            var pad = 4;
+            var ow = (opts.thumbSize && opts.thumbSize[0] > 0) ? opts.thumbSize[0] : Math.max(1, ob[2] - ob[0]);
+            var oh = (opts.thumbSize && opts.thumbSize[1] > 0) ? opts.thumbSize[1] : Math.max(1, ob[3] - ob[1]);
+            var sw = ow + 2 * pad, sh = oh + 2 * pad;
+            var k = Math.min(im.width / sw, im.height / sh);
+            var sx = (im.width - sw * k) / 2, sy = (im.height - sh * k) / 2;
+            var ocx = (ob[0] + ob[2]) / 2 + tx, ocy = (ob[1] + ob[3]) / 2 + ty;
+            var dx = (ocx - sw / 2) * PPM, dy = (ocy - sh / 2) * PPM;
+            var rctx = targetRect.canvas.getContext('2d');
+            rctx.drawImage(im, sx, sy, sw * k, sh * k, dx, dy, sw * PPM, sh * PPM);
+            drawEdit();
+          };
+          im.src = opts.thumb;
+        }
       }
       snapshot();
       rawContour = null;
-      outline = pts.map(function (p) { return [p[0] * PPM, p[1] * PPM]; });
+      outline = pts.map(function (p) { return [(p[0] + tx) * PPM, (p[1] + ty) * PPM]; });
       autoOutline = outline.map(function (p) { return [p[0], p[1]]; });
-      scoops = (sc || []).map(function (c) { return { x: c.x * PPM, y: c.y * PPM, r: c.r * PPM }; });
+      scoops = (sc || []).map(function (c) { return { x: ((+c.x || 0) + tx) * PPM, y: ((+c.y || 0) + ty) * PPM, r: (+c.r || 0) * PPM }; });
       undoStack = [];
       changed();
+      fitEditToShape();
+      drawEdit();
       if (label) editStatus.textContent = label + ' ' + editStatus.textContent;
+      return { tx: tx, ty: ty };
     },
     setDetected: function (pts, cont) {
       rawContour = cont || null;

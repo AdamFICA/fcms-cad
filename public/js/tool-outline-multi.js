@@ -273,7 +273,7 @@
   }
   function renderDetected() {
     if (!detectedBox) return;
-    detectedBox.hidden = !TO.hasRect();
+    detectedBox.hidden = !(TO.hasPhoto ? TO.hasPhoto() : TO.hasRect());
     var st = $('to-detected-status'), list = $('to-detected');
     if (!detected.length) { st.textContent = 'No separate tool shapes found above the minimum area.'; list.innerHTML = ''; return; }
     st.textContent = detected.length === 1 ? '1 tool shape found.' : detected.length + ' separate tool shapes found. Click one to edit it in the outline editor, then save it to the library.';
@@ -426,7 +426,13 @@
     } else if (act === 'edit') {
       editingLibId = t.id;
       activeDetected = -1;
-      TO.loadShape(t.outline, t.scoops, '', t.magnets || []);
+      detected = [];
+      renderDetected();
+      TO.loadShape(t.outline, t.scoops, '', t.magnets || [], {
+        library: true,
+        thumb: t.thumb || '',
+        thumbSize: Array.isArray(t.size) && t.size.length >= 2 ? t.size : null
+      });
       $('to-lib-name').value = t.name;
       $('to-lib-visibility').value = t.visibility;
       $('to-clearance').value = t.clearance;

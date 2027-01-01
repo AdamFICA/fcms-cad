@@ -104,10 +104,12 @@ function cad_to_library_public(array $doc, array $user, bool $withShape = true):
         'size' => $doc['size'] ?? null,
         'points' => is_array($doc['outline'] ?? null) ? count($doc['outline']) : 0,
         'scoops_count' => is_array($doc['scoops'] ?? null) ? count($doc['scoops']) : 0,
+        'magnets_count' => is_array($doc['magnets'] ?? null) ? count($doc['magnets']) : 0,
     ];
     if ($withShape) {
         $o['outline'] = $doc['outline'] ?? [];
         $o['scoops'] = $doc['scoops'] ?? [];
+        $o['magnets'] = $doc['magnets'] ?? [];
     }
     return $o;
 }
@@ -234,6 +236,8 @@ function cad_to_library_api(array $user): never {
         $cx = ($x0 + $x1) / 2; $cy = ($y0 + $y1) / 2;
         $outline = array_map(static fn($p) => [round($p[0] - $cx, 3), round($p[1] - $cy, 3)], $outline);
         $scoops = array_map(static fn($c) => ['x' => round($c['x'] - $cx, 3), 'y' => round($c['y'] - $cy, 3), 'r' => $c['r']], $scoops);
+        $libMags = cad_to_clean_magnets($_POST['magnets'] ?? [], $errors);
+        $libMags = array_map(static fn($m) => array_merge($m, ['x' => round($m['x'] - $cx, 3), 'y' => round($m['y'] - $cy, 3)]), $libMags);
         $thumb = (string)($_POST['thumb'] ?? '');
         if (!preg_match('#^data:image/(jpeg|png);base64,[A-Za-z0-9+/=]+$#', $thumb) || strlen($thumb) > 400000) {
             $thumb = '';
@@ -259,6 +263,7 @@ function cad_to_library_api(array $user): never {
         $doc['name'] = $name;
         $doc['outline'] = $outline;
         $doc['scoops'] = $scoops;
+        $doc['magnets'] = $libMags;
         $doc['clearance'] = round($clear, 3);
         $doc['fill_gaps'] = round(max(0.0, min(40.0, cad_to_num($_POST['fill_gaps'] ?? null, (float)($doc['fill_gaps'] ?? 0)))), 3);
         $doc['pocket_depth'] = round($depth, 3);
@@ -460,6 +465,15 @@ function cad_to_resolve_multi(array $in): array {
         $localScoops = array_map(static fn($c) => ['x' => $c['x'] - $cx, 'y' => $c['y'] - $cy, 'r' => $c['r']], $it['scoops']);
         $it['outline'] = array_map(static fn($p) => [round($p[0], 3), round($p[1], 3)], $local);
         $it['scoops'] = array_map(static fn($c) => ['x' => round($c['x'], 3), 'y' => round($c['y'], 3), 'r' => $c['r']], $localScoops);
+        $merr = [];
+        $magSrc = $raw['magnets'] ?? null;
+        if ($magSrc === null && !empty($raw['tool_id']) && cad_to_library_id_ok((string)$raw['tool_id'])) {
+            $libDoc = cad_to_library_read((string)$raw['tool_id']);
+            if (is_array($libDoc) && isset($libDoc['magnets'])) $magSrc = $libDoc['magnets'];
+        }
+        $rawMags = cad_to_clean_magnets($magSrc ?? [], $merr, $label);
+        foreach ($merr as $me) $errors[] = $me;
+        $it['magnets'] = array_map(static fn($m) => array_merge($m, ['x' => round($m['x'] - $cx, 3), 'y' => round($m['y'] - $cy, 3)]), $rawMags);
         $flip = array_map(static fn($p) => [$p[0], -$p[1]], $local);
         $flipScoops = array_map(static fn($c) => ['x' => $c['x'], 'y' => -$c['y'], 'r' => $c['r']], $localScoops);
         $pk = cad_to_pocket_polygon($flip, $ic, $flipScoops, (float)($raw['fill_gaps'] ?? 0));
@@ -579,6 +593,7 @@ function cad_to_resolve_multi(array $in): array {
         }, $items),
     ];
     cad_to_fillet_clamp_multi($s, $warnings);
+    cad_to_magnets_multi($in, $s, $errors, $warnings);
     return ['ok' => !$errors, 'errors' => array_values(array_unique($errors)), 'warnings' => $warnings, 'spec' => $s];
 }
 
@@ -601,6 +616,8 @@ function cad_to_multi_params(array $s): array {
         'detail' => $s['detail'],
         'pocket_top_radius' => $s['pocket_top_radius'] ?? 0.0,
         'pocket_floor_radius' => $s['pocket_floor_radius'] ?? 0.0,
+        'magnet_mode' => $s['magnet_mode'] ?? 'glue',
+        'magnet_clearance' => $s['magnet_clearance'] ?? 0.25,
     ];
 }
 
@@ -639,6 +656,7 @@ function cad_to_multi_script(array $s): array {
         $rt = min((float)($s['pocket_top_radius_used'] ?? 0.0), max(0.0, (float)$it['depth'] - $rf));
         cad_to_fillet_pocket_cuts($it['pocket'], $zb, $H, (float)$s['top'], $rt, $rf, $name, $add);
     }
+    cad_to_magnet_cuts($s, $add);
     return $cmds;
 }
 
@@ -677,6 +695,7 @@ function cad_to_multi_rows(array $s): array {
     $rows[] = ['Pocket area share', cad_to_fmt(100 * (float)$s['density']) . ' % of the bin footprint'];
     $rows[] = ['Height', cad_to_fmt((float)$s['height_u']) . 'U (' . cad_to_fmt((float)$s['H']) . ' mm)' . ($s['lip'] ? ' + 4.4 mm stacking lip' : ', no stacking lip')];
     $rows[] = ['Material under deepest pocket', cad_to_fmt((float)$s['floor_under']) . ' mm above the feet'];
+    foreach (cad_to_magnet_rows($s) as $row) $rows[] = $row;
     return $rows;
 }
 
@@ -703,6 +722,13 @@ function cad_to_multi_svg(array $s): string {
         $h .= '<path d="' . $path($it['pocket']) . '" fill="' . ($bad ? '#fecaca' : '#bfdbfe') . '" stroke="' . ($bad ? '#dc2626' : '#1d4ed8') . '" stroke-width="0.5"/>';
         $h .= '<path d="' . $path($it['outline_placed']) . '" fill="none" stroke="#111827" stroke-width="0.4" stroke-dasharray="1.5 1"/>';
         $h .= '<text x="' . round((float)$it['x'], 2) . '" y="' . round(-(float)$it['y'], 2) . '" transform="scale(1,-1)" font-size="4" text-anchor="middle" fill="#1f2937">' . cad_h((string)$it['name']) . '</text>';
+    }
+    foreach (($s['magnets_placed'] ?? []) as $m) {
+        if ($m['shape'] === 'disc') {
+            $h .= '<circle cx="' . round($m['x'], 3) . '" cy="' . round($m['y'], 3) . '" r="' . round(((float)$m['d']) / 2, 3) . '" fill="#f59e0b" fill-opacity="0.75" stroke="#b45309" stroke-width="0.4"/>';
+        } else {
+            $h .= '<rect x="' . round($m['x'] - $m['l'] / 2, 3) . '" y="' . round($m['y'] - $m['w'] / 2, 3) . '" width="' . round($m['l'], 3) . '" height="' . round($m['w'], 3) . '" transform="rotate(' . round((float)$m['rot'], 2) . ' ' . round($m['x'], 3) . ' ' . round($m['y'], 3) . ')" fill="#f59e0b" fill-opacity="0.75" stroke="#b45309" stroke-width="0.4"/>';
+        }
     }
     $h .= '</g></svg>';
     return $h;

@@ -426,7 +426,7 @@
     } else if (act === 'edit') {
       editingLibId = t.id;
       activeDetected = -1;
-      TO.loadShape(t.outline, t.scoops, '');
+      TO.loadShape(t.outline, t.scoops, '', t.magnets || []);
       $('to-lib-name').value = t.name;
       $('to-lib-visibility').value = t.visibility;
       $('to-clearance').value = t.clearance;
@@ -456,7 +456,7 @@
   });
   function saveShape(name, shape, thumb, id) {
     return api('library-save', {
-      id: id || '', name: name, outline: JSON.stringify(shape.outline), scoops: JSON.stringify(shape.scoops || []),
+      id: id || '', name: name, outline: JSON.stringify(shape.outline), scoops: JSON.stringify(shape.scoops || []), magnets: JSON.stringify(shape.magnets || []),
       clearance: $('to-clearance').value, fill_gaps: ($('to-fill-gaps') || {}).value || 0, pocket_depth: $('to-pocket_depth').value, pocket_top_radius: ($('to-pocket_top_radius') || {}).value, pocket_floor_radius: ($('to-pocket_floor_radius') || {}).value, visibility: $('to-lib-visibility').value, thumb: thumb || ''
     });
   }
@@ -503,7 +503,7 @@
   function toolById(id) { return library.filter(function (t) { return t.id === id; })[0]; }
   function addPick(t, qty) {
     var p = picks.filter(function (x) { return x.tool_id === t.id; })[0];
-    if (p) p.qty += qty; else picks.push({ tool_id: t.id, name: t.name, qty: qty, depth: t.pocket_depth, clearance: t.clearance, fill_gaps: t.fill_gaps || 0, outline: t.outline, scoops: t.scoops });
+    if (p) p.qty += qty; else picks.push({ tool_id: t.id, name: t.name, qty: qty, depth: t.pocket_depth, clearance: t.clearance, fill_gaps: t.fill_gaps || 0, outline: t.outline, scoops: t.scoops, magnets: t.magnets || [] });
     renderPicks();
   }
   function renderPicks() {
@@ -556,7 +556,7 @@
     var out = {
       grid_x: grid.x, grid_y: grid.y, gap: num('tm-gap', 2.5),
       items: items.map(function (it) {
-        return { uid: it.uid, tool_id: it.tool_id || '', name: it.name, outline: it.outline, scoops: it.scoops, clearance: it.clearance, fill_gaps: it.fill_gaps || 0, depth: it.depth,
+        return { uid: it.uid, tool_id: it.tool_id || '', name: it.name, outline: it.outline, scoops: it.scoops, magnets: it.magnets || [], clearance: it.clearance, fill_gaps: it.fill_gaps || 0, depth: it.depth,
           x: +it.x.toFixed(3), y: +it.y.toFixed(3), rot: +it.rot.toFixed(3), flip: !!it.flip, pinned: !!it.pinned };
       })
     };
@@ -840,7 +840,7 @@
     var list = [];
     picks.forEach(function (p) {
       for (var q = 0; q < p.qty; q++) {
-        list.push({ uid: 'u' + (uidSeq++), pick: p, tool_id: p.tool_id, name: p.name, outline: p.outline, scoops: p.scoops || [], clearance: p.clearance, fill_gaps: p.fill_gaps || 0, depth: p.depth, x: 0, y: 0, rot: 0, flip: false, pinned: false });
+        list.push({ uid: 'u' + (uidSeq++), pick: p, tool_id: p.tool_id, name: p.name, outline: p.outline, scoops: p.scoops || [], magnets: p.magnets || [], clearance: p.clearance, fill_gaps: p.fill_gaps || 0, depth: p.depth, x: 0, y: 0, rot: 0, flip: false, pinned: false });
       }
     });
     return list;
@@ -860,7 +860,7 @@
       items.forEach(function (it) { var k = it.pick ? picks.indexOf(it.pick) : it.tool_id; counts[k] = (counts[k] || 0) + 1; });
       picks.forEach(function (p, pi) {
         var have = items.filter(function (it) { return it.pick === p; }).length;
-        for (var q = have; q < p.qty; q++) pool.push({ uid: 'u' + (uidSeq++), pick: p, tool_id: p.tool_id, name: p.name, outline: p.outline, scoops: p.scoops || [], clearance: p.clearance, fill_gaps: p.fill_gaps || 0, depth: p.depth, x: 0, y: 0, rot: 0, flip: false, pinned: false });
+        for (var q = have; q < p.qty; q++) pool.push({ uid: 'u' + (uidSeq++), pick: p, tool_id: p.tool_id, name: p.name, outline: p.outline, scoops: p.scoops || [], magnets: p.magnets || [], clearance: p.clearance, fill_gaps: p.fill_gaps || 0, depth: p.depth, x: 0, y: 0, rot: 0, flip: false, pinned: false });
         if (have > p.qty) {
           var extra = have - p.qty;
           pool = pool.filter(function (it) { if (it.pick === p && extra > 0) { extra--; return false; } return true; });
@@ -985,6 +985,20 @@
         var p = placePts([[c.x, c.y]], it)[0];
         ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), c.r * sc, 0, Math.PI * 2);
         ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 1; ctx.stroke();
+      });
+      (it.magnets || []).forEach(function (m) {
+        var lp = [m.x, -m.y];
+        var pp = placePts([lp], it)[0];
+        var ang = (it.flip ? (m.rot || 0) : -(m.rot || 0)) + it.rot;
+        ctx.save();
+        ctx.translate(X(pp[0]), Y(pp[1]));
+        ctx.rotate(-ang * Math.PI / 180);
+        ctx.beginPath();
+        if (m.shape === 'disc') ctx.arc(0, 0, (m.d || 6) / 2 * sc, 0, Math.PI * 2);
+        else ctx.rect(-(m.l || 10) / 2 * sc, -(m.w || 5) / 2 * sc, (m.l || 10) * sc, (m.w || 5) * sc);
+        ctx.fillStyle = 'rgba(245,158,11,0.7)'; ctx.fill();
+        ctx.strokeStyle = '#b45309'; ctx.lineWidth = 1.4; ctx.stroke();
+        ctx.restore();
       });
       ctx.fillStyle = '#1f2937'; ctx.font = '12px sans-serif'; ctx.textAlign = 'center';
       ctx.fillText(it.name + (it.pinned ? ' (pinned)' : ''), X(it.x), Y(it.y));
@@ -1207,7 +1221,9 @@
         picks.push(pick);
       }
       pick.qty++;
-      return { uid: r.uid || ('u' + (uidSeq++)), pick: pick, tool_id: r.tool_id || '', name: r.name, outline: r.outline, scoops: r.scoops || [], clearance: r.clearance, fill_gaps: r.fill_gaps || 0, depth: r.depth,
+      var libTool = toolById(r.tool_id || '');
+      var mags = Array.isArray(r.magnets) ? r.magnets : ((libTool && libTool.magnets) || (pick && pick.magnets) || []);
+      return { uid: r.uid || ('u' + (uidSeq++)), pick: pick, tool_id: r.tool_id || '', name: r.name, outline: r.outline, scoops: r.scoops || [], magnets: mags, clearance: r.clearance, fill_gaps: r.fill_gaps || 0, depth: r.depth,
         x: r.x, y: r.y, rot: r.rot, flip: !!r.flip, pinned: !!r.pinned };
     });
     $('tm-panel').hidden = false;

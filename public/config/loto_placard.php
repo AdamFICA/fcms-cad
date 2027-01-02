@@ -37,10 +37,12 @@ function cad_loto_defaults(): array {
     return [
         'tag_w' => 79.0, 'tag_h' => 146.0, 'thickness' => 2.2,
         'corner_clip' => 13.0, 'corner_r' => 4.0,
+        'top_corner_r' => 2.5, 'back_edge_r' => 0.8, 'bed_chamfer' => 0.3,
         'inlay_depth' => 0.5, 'color_mode' => 'multicolor', 'single_style' => 'debossed',
         'shank_d' => 6.35, 'hole_d' => 7.2, 'hole_spacing' => 25.5,
         'tab_w' => 48.0, 'tab_t' => 0.0, 'hole_clear' => 2.5, 'tab_edge' => 3.5,
         'gusset' => 6.0, 'bend_fillet' => 1.2,
+        'tab_corner_r' => 3.0, 'tab_edge_r' => 0.8, 'hole_chamfer' => 0.4,
         'legend' => 'DO NOT OPERATE',
         'removed_by' => "This lock/tag may\nonly be removed by:",
         'field_name' => '', 'field_company' => '', 'field_phone' => '', 'field_dept' => '',
@@ -61,7 +63,11 @@ function cad_loto_resolve(array $in): array {
     $nums = [
         'tag_w' => [40, 200, 'Tag width'], 'tag_h' => [60, 250, 'Tag height'],
         'thickness' => [1.2, 6, 'Plate thickness'], 'corner_clip' => [0, 40, 'Top corner clip'],
-        'corner_r' => [0, 20, 'Bottom corner radius'], 'inlay_depth' => [0.2, 1.2, 'Inlay depth'],
+        'corner_r' => [0, 20, 'Bottom corner radius'],
+        'top_corner_r' => [0, 10, 'Top corner radius'],
+        'back_edge_r' => [0, 2, 'Back perimeter fillet'], 'bed_chamfer' => [0, 0.4, 'Bed-side chamfer'],
+        'tab_corner_r' => [0, 10, 'Lock tab corner radius'],
+        'tab_edge_r' => [0, 2, 'Lock tab edge fillet'], 'hole_chamfer' => [0, 1, 'Shackle hole chamfer'], 'inlay_depth' => [0.2, 1.2, 'Inlay depth'],
         'shank_d' => [2, 15, 'Shank diameter'], 'hole_d' => [2.5, 18, 'Hole diameter'],
         'hole_spacing' => [8, 80, 'Hole spacing'], 'tab_w' => [15, 200, 'Tab width'],
         'tab_t' => [0, 8, 'Tab thickness'], 'hole_clear' => [0.5, 15, 'Hole clearance above plate'],
@@ -114,6 +120,20 @@ function cad_loto_resolve(array $in): array {
     $p['tab_h'] = $p['hole_z'] + (float)$p['hole_d'] / 2 + (float)$p['tab_edge'];
     if ($p['bend_fillet'] > 0 && $T + $p['bend_fillet'] > $p['hole_z'] - (float)$p['hole_d'] / 2 - 0.4) {
         $p['bend_fillet'] = max(0.0, $p['hole_z'] - (float)$p['hole_d'] / 2 - 0.4 - $T);
+    }
+
+    // Keep edge treatments from consuming the thin plate or tab.
+    $limits = [
+        'tab_edge_r' => max(0.0, ($tabT - 0.3) / 2),
+        'hole_chamfer' => max(0.0, ($tabT - 0.3) / 2),
+        'back_edge_r' => max(0.0, $T - (float)$p['inlay_depth'] - 0.2),
+        'tab_corner_r' => max(0.0, min((float)$p['tab_w'] / 4, (float)$p['tab_h'] - $T - 0.5)),
+    ];
+    foreach ($limits as $k => $maxAllowed) {
+        if ((float)$p[$k] > $maxAllowed + 1e-9) {
+            $warnings[] = $nums[$k][2] . ' was reduced to ' . cad_loto_fmt($maxAllowed) . ' mm to fit the plate and tab.';
+            $p[$k] = floor($maxAllowed * 100 + 1e-6) / 100;
+        }
     }
 
     // Text layout (face coordinates, mm from the bottom-left of the tag).
@@ -298,6 +318,51 @@ function cad_loto_layout(array $p): array {
     return ['items' => $items, 'notes' => $notes, 'stripe_bottom' => $stripeBottom];
 }
 
+/** Arc rounding a convex corner of a counter-clockwise outline. */
+function cad_loto_round_corner(array $prev, array $p, array $next, float $r): array {
+    if ($r <= 0.05) return [$p];
+    $u = [$prev[0] - $p[0], $prev[1] - $p[1]];
+    $v = [$next[0] - $p[0], $next[1] - $p[1]];
+    $lu = hypot($u[0], $u[1]); $lv = hypot($v[0], $v[1]);
+    if ($lu < 1e-6 || $lv < 1e-6) return [$p];
+    $u = [$u[0] / $lu, $u[1] / $lu]; $v = [$v[0] / $lv, $v[1] / $lv];
+    $theta = acos(max(-1.0, min(1.0, $u[0] * $v[0] + $u[1] * $v[1])));
+    if ($theta < 0.01 || $theta > M_PI - 0.01) return [$p];
+    $d = $r / tan($theta / 2);
+    $maxD = min($lu, $lv) * 0.45;
+    if ($d > $maxD) { $r *= $maxD / $d; $d = $maxD; }
+    $b = [$u[0] + $v[0], $u[1] + $v[1]];
+    $lb = hypot($b[0], $b[1]);
+    $dist = $r / sin($theta / 2);
+    $cx = $p[0] + $b[0] / $lb * $dist; $cy = $p[1] + $b[1] / $lb * $dist;
+    $a0 = atan2($p[1] + $u[1] * $d - $cy, $p[0] + $u[0] * $d - $cx);
+    $a1 = atan2($p[1] + $v[1] * $d - $cy, $p[0] + $v[0] * $d - $cx);
+    $sweep = $a1 - $a0;
+    while ($sweep < 0) $sweep += 2 * M_PI;
+    while ($sweep >= 2 * M_PI) $sweep -= 2 * M_PI;
+    $out = []; $n = 6;
+    for ($i = 0; $i <= $n; $i++) {
+        $a = $a0 + $sweep * $i / $n;
+        $out[] = [$cx + $r * cos($a), $cy + $r * sin($a)];
+    }
+    return $out;
+}
+
+/** Rounded transitions where the clipped top corners meet the sides and top edge. */
+function cad_loto_top_arcs(array $p): array {
+    $W = (float)$p['tag_w']; $H = (float)$p['tag_h'];
+    $clip = (float)$p['corner_clip']; $r = (float)($p['top_corner_r'] ?? 0.0);
+    if ($clip <= 0.05) {
+        return [cad_loto_round_corner([$W, 0], [$W, $H], [0, $H], $r), cad_loto_round_corner([$W, $H], [0, $H], [0, 0], $r)];
+    }
+    return [
+        cad_loto_round_corner([$W, 0], [$W, $H - $clip], [$W - $clip, $H], $r),
+        cad_loto_round_corner([$W, $H - $clip], [$W - $clip, $H], [$clip, $H], $r),
+        cad_loto_round_corner([$W - $clip, $H], [$clip, $H], [0, $H - $clip], $r),
+        cad_loto_round_corner([$clip, $H], [0, $H - $clip], [0, 0], $r),
+    ];
+}
+
 /** Tag outline polygon, clockwise or ccw, face coordinates. */
 function cad_loto_outline(array $p, float $inset = 0.0): array {
     $W = (float)$p['tag_w']; $H = (float)$p['tag_h'];
@@ -315,6 +380,10 @@ function cad_loto_outline(array $p, float $inset = 0.0): array {
     // bottom-left corner
     if ($rr > 0.05) $arc($x0 + $rr, $y0 + $rr, $rr, 180, 270); else $pts[] = [$x0, $y0];
     if ($rr > 0.05) $arc($x1 - $rr, $y0 + $rr, $rr, 270, 360); else $pts[] = [$x1, $y0];
+    if ($inset == 0.0 && (float)($p['top_corner_r'] ?? 0.0) > 0.05) {
+        foreach (cad_loto_top_arcs($p) as $a) $pts = array_merge($pts, $a);
+        return $pts;
+    }
     if ($clip > 0.05) { $pts[] = [$x1, $y1 - $clip]; $pts[] = [$x1 - $clip, $y1]; }
     else $pts[] = [$x1, $y1];
     if ($clip > 0.05) { $pts[] = [$x0 + $clip, $y1]; $pts[] = [$x0, $y1 - $clip]; }
@@ -395,6 +464,21 @@ function cad_loto_stripes(array $p, float $bottom, ?array $panel = null): array 
         $d = $m * M_SQRT2;
         $region = cad_loto_half($region, -1.0, -1.0, $W + $H - $clip - $d);
         $region = cad_loto_half($region, 1.0, -1.0, $H - $clip - $d);
+    }
+    // Keep the stripe margin from the rounded top corners as well.
+    if ((float)($p['top_corner_r'] ?? 0.0) > 0.05) {
+        foreach (cad_loto_top_arcs($p) as $a) {
+            if (count($a) < 2) continue;
+            for ($i = 0; $i < count($a) - 1; $i++) {
+                $p0 = $a[$i]; $p1 = $a[$i + 1];
+                $dx = $p1[0] - $p0[0]; $dy = $p1[1] - $p0[1]; $len = hypot($dx, $dy);
+                if ($len < 1e-6) continue;
+                // CCW outline: inward normal is (-dy, dx).
+                $nx = -$dy / $len; $ny = $dx / $len;
+                $region = cad_loto_half($region, $nx, $ny, -($nx * $p0[0] + $ny * $p0[1]) - $m);
+                if (count($region) < 3) return [];
+            }
+        }
     }
     if (count($region) < 3) return [];
     $period = 12.0; $stripe = 5.0;
@@ -493,6 +577,64 @@ function cad_loto_script(array $s): array {
             $add('sketch.finish', new stdClass());
             $add('solid.extrude', ['distance' => $mm($gw), 'operation' => 'join', 'targets' => [$body], 'name' => 'GussetJoin' . ($i + 1)]);
         }
+    }
+
+    // Soften exposed edges before adding the colored inlays. The bed-side edge
+    // receives only a small chamfer so it does not create an overhang.
+    $pt = static fn(float $x, float $y, float $z): array => [round($x, 3), round($y, 3), round($z, 3)];
+    $xl = $W / 2 - $tabW / 2; $xr = $W / 2 + $tabW / 2;
+    $yi = $H - $tabT;
+    $tabCorner = (float)($s['tab_corner_r'] ?? 0.0);
+    if ($tabCorner > 0.05) {
+        $add('solid.fillet', ['edges' => [$pt($xl, $H - $tabT / 2, $tabH), $pt($xr, $H - $tabT / 2, $tabH)],
+            'radius' => $mm($tabCorner), 'body' => $body, 'name' => 'TabCorners']);
+    }
+    $tabEdge = (float)($s['tab_edge_r'] ?? 0.0);
+    if ($tabEdge > 0.05) {
+        $add('solid.fillet', ['edges' => [$pt($W / 2, $H, $tabH), $pt($W / 2, $yi, $tabH)],
+            'radius' => $mm($tabEdge), 'tangent_chain' => $tabCorner > 0.05, 'body' => $body, 'name' => 'TabEdges']);
+        if ($tabCorner <= 0.05) {
+            // Without rounded top corners, the side edges are separate from the top edge.
+            $sideEdges = [];
+            foreach ([$xl, $xr] as $x) foreach ([$H, $yi] as $yy) $sideEdges[] = $pt($x, $yy, $T + ($tabH - $T) / 2);
+            $add('solid.fillet', ['edges' => $sideEdges, 'radius' => $mm($tabEdge), 'tangent_chain' => false, 'body' => $body, 'name' => 'TabSideEdges']);
+        }
+    } 
+    $holeChamfer = (float)($s['hole_chamfer'] ?? 0.0);
+    if ($holeChamfer > 0.05) {
+        $holeEdges = [];
+        foreach ([-1, 1] as $sx) foreach ([$H, $yi] as $yy) {
+            $holeEdges[] = $pt($W / 2 + $sx * $sp / 2, $yy, $hz + (float)$s['hole_d'] / 2);
+        }
+        $add('solid.chamfer', ['edges' => $holeEdges, 'distance' => $mm($holeChamfer), 'body' => $body, 'name' => 'HoleChamfers']);
+    }
+    // The outline arcs are polylines, so select every segment of the perimeter.
+    $outline = cad_loto_outline($s);
+    $backEdges = []; $bedEdges = [];
+    $count = count($outline);
+    for ($i = 0; $i < $count; $i++) {
+        $a = $outline[$i]; $b = $outline[($i + 1) % $count];
+        if (hypot($b[0] - $a[0], $b[1] - $a[1]) < 0.01) continue;
+        $mx = ($a[0] + $b[0]) / 2; $my = ($a[1] + $b[1]) / 2;
+        $bedEdges[] = $pt($mx, $my, 0);
+        if (abs($a[1] - $H) < 0.001 && abs($b[1] - $H) < 0.001) {
+            // The lock tab interrupts the back perimeter along the top edge.
+            $hi = max($a[0], $b[0]); $lo = min($a[0], $b[0]);
+            if ($hi - $xr > 0.05) $backEdges[] = $pt(($hi + max($lo, $xr)) / 2, $H, $T);
+            if ($xl - $lo > 0.05) $backEdges[] = $pt(($lo + min($hi, $xl)) / 2, $H, $T);
+        } else {
+            $backEdges[] = $pt($mx, $my, $T);
+        }
+    }
+    $backEdge = (float)($s['back_edge_r'] ?? 0.0);
+    if ($backEdge > 0.05 && $backEdges) {
+        $add('solid.fillet', ['edges' => $backEdges, 'radius' => $mm($backEdge),
+            'tangent_chain' => false, 'body' => $body, 'name' => 'BackPerimeter']);
+    }
+    $bedChamfer = (float)($s['bed_chamfer'] ?? 0.0);
+    if ($bedChamfer > 0.05 && $bedEdges) {
+        $add('solid.chamfer', ['edges' => $bedEdges, 'distance' => $mm($bedChamfer),
+            'tangent_chain' => false, 'body' => $body, 'name' => 'BedChamfer']);
     }
 
     // Face artwork.
@@ -611,7 +753,7 @@ function cad_loto_rows(array $s): array {
     $f = 'cad_loto_fmt';
     return [
         ['Tag', $f((float)$s['tag_w']) . ' x ' . $f((float)$s['tag_h']) . ' mm, ' . $f((float)$s['thickness']) . ' mm thick'],
-        ['Corners', 'Top clips ' . $f((float)$s['corner_clip']) . ' mm; bottom radius ' . $f((float)$s['corner_r']) . ' mm'],
+        ['Corners', 'Top clips ' . $f((float)$s['corner_clip']) . ' mm with ' . $f((float)($s['top_corner_r'] ?? 0)) . ' mm rounds; bottom radius ' . $f((float)$s['corner_r']) . ' mm'],
         ['Lock tab', $f((float)$s['tab_w']) . ' mm wide, ' . $f((float)$s['tab_t_eff']) . ' mm thick, ' . $f((float)$s['tab_h']) . ' mm tall'],
         ['Shackle holes', '2 holes, ' . $f((float)$s['hole_d']) . ' mm diameter, ' . $f((float)$s['hole_spacing']) . ' mm center spacing; shank ' . $f((float)$s['shank_d']) . ' mm'],
         ['Face', $s['color_mode'] === 'multicolor' ? 'White / red / black, inlaid ' . $f((float)$s['inlay_depth']) . ' mm, printed face down' : 'Single color, ' . $s['single_style'] . ', ' . $f((float)$s['inlay_depth']) . ' mm'],
@@ -1027,6 +1169,9 @@ function cad_loto_page(array $user): void {
     $h .= $number('thickness', 'Plate thickness (mm)', 1.2, 6, '0.1', 'Default 2.2 mm.');
     $h .= $number('corner_clip', 'Top corner clip (mm)', 0, 40, '0.5');
     $h .= $number('corner_r', 'Bottom corner radius (mm)', 0, 20, '0.5');
+    $h .= $number('top_corner_r', 'Top corner radius (mm)', 0, 10, '0.1', 'Rounds the ends of the clipped top corners.');
+    $h .= $number('back_edge_r', 'Back perimeter fillet (mm)', 0, 2, '0.1', 'Softens the perimeter edge on the back, which faces up during printing.');
+    $h .= $number('bed_chamfer', 'Bed-side chamfer (mm)', 0, 0.4, '0.1', 'Small chamfer on the printed face edge for elephant\'s foot. 0 leaves it square.');
     $h .= $number('inlay_depth', 'Inlay / relief depth (mm)', 0.2, 1.2, '0.1', 'Color depth in the face. Default 0.5 mm.');
     $h .= $select('color_mode', 'Colors', ['multicolor' => 'White, red and black (separate parts)', 'single' => 'Single color']);
     $h .= $select('single_style', 'Single-color style', ['debossed' => 'Debossed into the face', 'embossed' => 'Embossed on the back (face stays flat)']);
@@ -1043,6 +1188,9 @@ function cad_loto_page(array $user): void {
     $h .= $number('tab_edge', 'Material above holes (mm)', 1.5, 15, '0.1');
     $h .= $number('gusset', 'Gusset size (mm)', 0, 20, '0.5', '0 removes the gussets.');
     $h .= $number('bend_fillet', 'Bend fillet (mm)', 0, 5, '0.1');
+    $h .= $number('tab_corner_r', 'Lock tab corner radius (mm)', 0, 10, '0.1', 'Rounds the two upper corners of the lock tab.');
+    $h .= $number('tab_edge_r', 'Lock tab edge fillet (mm)', 0, 2, '0.1', 'Softens the top and side edges on both faces of the tab.');
+    $h .= $number('hole_chamfer', 'Shackle hole chamfer (mm)', 0, 1, '0.1', 'Chamfers both ends of each shackle hole.');
     $h .= '</div></section>';
 
     $h .= '<section class="panel"><h2>3. Text fields</h2><div class="bracket-fields">';

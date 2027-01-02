@@ -44,7 +44,7 @@ function cad_loto_defaults(): array {
         'legend' => 'DO NOT OPERATE',
         'removed_by' => "This lock/tag may\nonly be removed by:",
         'field_name' => '', 'field_company' => '', 'field_phone' => '', 'field_dept' => '',
-        'show_dept' => true, 'show_expected' => true,
+        'show_dept' => false, 'show_expected' => true,
         'footer' => '',
         'stripes' => true,
     ];
@@ -122,16 +122,33 @@ function cad_loto_resolve(array $in): array {
     return ['ok' => !$errors, 'errors' => array_values(array_unique($errors)), 'warnings' => $warnings, 'spec' => $spec];
 }
 
-/** Width estimate for bold text, scaled from the size-label helper. */
+/** Width estimate for the placard's bold sketch text, in mm. */
 function cad_loto_text_width(string $text, float $h): float {
-    return cad_label_width($text, $h) * 1.0;
+    $w = 0.0;
+    foreach (preg_split('//u', $text, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $ch) {
+        if ($ch === ' ') $w += 0.50;
+        elseif (str_contains('il.,:;!|\'', $ch)) $w += 0.34;
+        elseif (str_contains('frt()[]/-jI', $ch)) $w += 0.48;
+        elseif (str_contains('mw', $ch)) $w += 1.18;
+        elseif (str_contains('MW', $ch)) $w += 1.35;
+        elseif (ctype_upper($ch)) {
+            $upper = ['D' => 1.06, 'O' => 1.20, 'T' => 1.04, 'P' => 1.03, 'E' => 1.03, 'R' => 1.05, 'A' => 1.08, 'N' => 1.08, 'F' => 0.95, 'J' => 0.80];
+            $w += $upper[$ch] ?? 1.06;
+        } elseif (ctype_digit($ch)) $w += 0.81;
+        else $w += 0.80;
+    }
+    return $w * $h;
 }
 
 function cad_loto_fit(string $text, float $h, float $maxW, float $minH = 2.2): array {
     $w = cad_loto_text_width($text, $h);
     if ($w <= $maxW || $text === '') return [$h, false];
-    $scaled = $h * ($maxW - 0.2) / max(0.01, $w - 0.2);
+    $scaled = $h * $maxW / max(0.01, $w);
     return [max($minH, $scaled), true];
+}
+
+function cad_loto_rect(float $x0, float $y0, float $x1, float $y1): array {
+    return [[$x0, $y0], [$x1, $y0], [$x1, $y1], [$x0, $y1]];
 }
 
 /**
@@ -143,18 +160,29 @@ function cad_loto_layout(array $p): array {
     $W = (float)$p['tag_w']; $H = (float)$p['tag_h'];
     $items = []; $notes = [];
     $cx = $W / 2;
-    $margin = 6.0;
-    $maxW = $W - 2 * $margin - 4.0;
+    $showExpected = (bool)$p['show_expected'];
+    $hasFooter = (string)$p['footer'] !== '';
+
+    // The upper artwork is framed by a striped border. Both the DANGER band and
+    // the legend sit inside one solid white panel.
+    $sm = min(4.0, $W * 0.06);
+    $frame = max(2.5, min(5.0, $W * 0.063));
+    $pl = $sm + $frame; $pr = $W - $sm - $frame;
+    $panelW = $pr - $pl;
+    $topStripes = min(21.0, $H * 0.145);
+    $panelTop = $H - $topStripes;
 
     // Header: black stadium band, red stadium, white DANGER.
-    $bandW = min(66.0, $W - 12.0); $bandH = 19.0;
-    $bandTop = $H - 31.0;
+    $bandW = min(59.0, $panelW - 4.0);
+    $bandH = min(17.0, max(10.0, $bandW * 17.0 / 59.0));
+    $bandTop = $panelTop - 2.0;
     $bandCy = $bandTop - $bandH / 2;
     $items[] = ['kind' => 'stadium', 'color' => 'black', 'cx' => $cx, 'cy' => $bandCy, 'w' => $bandW, 'h' => $bandH];
     // Inner stadium in the same black sketch makes the band a ring, so the red oval inside survives.
-    $items[] = ['kind' => 'stadium', 'color' => 'black', 'cx' => $cx, 'cy' => $bandCy, 'w' => $bandW - 5.0, 'h' => $bandH - 5.0, 'hole' => true];
-    $items[] = ['kind' => 'stadium', 'color' => 'red', 'cx' => $cx, 'cy' => $bandCy, 'w' => $bandW - 5.0, 'h' => $bandH - 5.0];
-    $items[] = ['kind' => 'text', 'color' => 'white', 'text' => 'DANGER', 'x' => $cx, 'y' => $bandCy, 'h' => 9.0, 'bold' => true];
+    $items[] = ['kind' => 'stadium', 'color' => 'black', 'cx' => $cx, 'cy' => $bandCy, 'w' => $bandW - 4.6, 'h' => $bandH - 4.6, 'hole' => true];
+    $items[] = ['kind' => 'stadium', 'color' => 'red', 'cx' => $cx, 'cy' => $bandCy, 'w' => $bandW - 4.6, 'h' => $bandH - 4.6];
+    [$dangerH] = cad_loto_fit('DANGER', min(8.2, $bandH - 8.0), $bandW - 5.0, 3.5);
+    $items[] = ['kind' => 'text', 'color' => 'white', 'text' => 'DANGER', 'x' => $cx, 'y' => $bandCy, 'h' => $dangerH, 'bold' => true];
 
     // Legend, up to two lines, split at spaces when long.
     $legend = trim((string)$p['legend']);
@@ -172,64 +200,100 @@ function cad_loto_layout(array $p): array {
         }
     }
     $legH = 8.5;
-    $y = $bandCy - $bandH / 2 - 7.0;
     foreach ($lines as $ln) {
-        [$h, $shrunk] = cad_loto_fit($ln, $legH, $maxW, 3.5);
-        if ($shrunk) $notes[] = 'Legend line "' . $ln . '" shrunk to ' . cad_loto_fmt($h, 1) . ' mm.';
-        $items[] = ['kind' => 'text', 'color' => 'black', 'text' => $ln, 'x' => $cx, 'y' => $y - $h / 2, 'h' => $h, 'bold' => true];
-        $y -= $h + 2.0;
+        [$h] = cad_loto_fit($ln, 8.5, $panelW - 4.0, 3.5);
+        $legH = min($legH, $h);
     }
-    $legendBottom = $y;
-
-    // Stripes: upper area down to just below the legend.
-    $stripeBottom = $legendBottom - 3.0;
-    if ($p['stripes']) {
-        foreach (cad_loto_stripes($p, $stripeBottom) as $poly) $items[] = ['kind' => 'poly', 'color' => 'red', 'pts' => $poly];
-    }
-
-    // Lower block.
-    $y = $stripeBottom - 5.0;
-    $rb = array_values(array_filter(array_map('trim', explode("\n", (string)$p['removed_by'])), static fn($l) => $l !== ''));
-    foreach ($rb as $ln) {
-        [$h] = cad_loto_fit($ln, 4.6, $W - 12);
-        $items[] = ['kind' => 'text', 'color' => 'black', 'text' => $ln, 'x' => $cx, 'y' => $y - $h / 2, 'h' => $h, 'bold' => false];
-        $y -= $h + 1.6;
-    }
-    $y -= 1.0;
-    $ph = cad_loto_placeholders();
-    $rows = [['Name :', 'field_name', false]];
-    $rows[] = ['Company :', 'field_company', false];
-    if ($p['show_dept']) $rows[] = ['Dept. :', 'field_dept', false];
-    if ($p['show_expected']) $rows[] = ['Expected Completion :', '', true];
-    $rowH = 5.0; $pitch = 10.0;
-    $phoneSpace = 16.0;
-    $avail = $y - (8.0 + $phoneSpace);
-    if (count($rows) > 1) $pitch = min($pitch, max(7.0, $avail / count($rows)));
-    foreach ($rows as [$label, $key, $blank]) {
-        $base = $y - $rowH;
-        $items[] = ['kind' => 'text', 'color' => 'black', 'text' => $label, 'x' => 6.0 + cad_loto_text_width($label, 3.6) / 2, 'y' => $base + $rowH / 2, 'h' => 3.6, 'bold' => false, 'align' => 'center'];
-        $lx = 6.0 + cad_loto_text_width($label, 3.6) + 1.5;
-        $items[] = ['kind' => 'poly', 'color' => 'black', 'pts' => [[$lx, $base - 0.35], [$W - 7.0, $base - 0.35], [$W - 7.0, $base + 0.15], [$lx, $base + 0.15]]];
-        if (!$blank && $key !== '') {
-            $val = (string)$p[$key];
-            $placeholder = $val === '';
-            if ($placeholder) $val = $ph[$key];
-            [$h, $shrunk] = cad_loto_fit($val, $rowH, $W - 7.0 - $lx - 2.0, 2.4);
-            if ($shrunk) $notes[] = $label . ' "' . $val . '" shrunk to ' . cad_loto_fmt($h, 1) . ' mm.';
-            $items[] = ['kind' => 'text', 'color' => 'black', 'text' => $val, 'x' => $lx + 2.0 + cad_loto_text_width($val, $h) / 2, 'y' => $base + 1.0 + $h / 2, 'h' => $h, 'bold' => false, 'align' => 'center', 'placeholder' => $placeholder, 'hand' => true];
+    if ($legH < 8.5 - 0.05) {
+        foreach ($lines as $ln) {
+            if (cad_loto_text_width($ln, 8.5) > $panelW - 4.0 && $legend !== 'DO NOT OPERATE') {
+                $notes[] = 'Legend line "' . $ln . '" shrunk to ' . cad_loto_fmt($legH, 1) . ' mm.';
+            }
         }
-        $y -= $pitch;
     }
-    // Phone.
-    $phone = (string)$p['field_phone'];
-    $placeholder = $phone === '';
-    if ($placeholder) $phone = $ph['field_phone'];
-    [$h, $shrunk] = cad_loto_fit($phone, 6.0, $W - 14, 3.0);
-    if ($shrunk) $notes[] = 'Phone shrunk to ' . cad_loto_fmt($h, 1) . ' mm.';
-    $py = max(9.0, $y - 2.0);
-    $items[] = ['kind' => 'text', 'color' => 'black', 'text' => $phone, 'x' => $cx, 'y' => $py, 'h' => $h, 'bold' => false, 'placeholder' => $placeholder, 'hand' => true];
-    if ((string)$p['footer'] !== '') {
-        $items[] = ['kind' => 'text', 'color' => 'black', 'text' => (string)$p['footer'], 'x' => $W - 6.0, 'y' => 4.5, 'h' => 2.6, 'bold' => false, 'align' => 'right'];
+    $y = $bandCy - $bandH / 2 - 3.0;
+    foreach ($lines as $ln) {
+        $items[] = ['kind' => 'text', 'color' => 'black', 'text' => $ln, 'x' => $cx, 'y' => $y - $legH / 2, 'h' => $legH, 'bold' => true];
+        $y -= $legH + 2.2;
+    }
+    $legendBottom = $y + 2.2;
+    $panelBottom = $legendBottom - 2.5;
+    $stripeBottom = $panelBottom - $frame;
+    if ($p['stripes']) {
+        $panel = [$pl, $panelBottom, $pr, $panelTop];
+        foreach (cad_loto_stripes($p, $stripeBottom, $panel) as $poly) $items[] = ['kind' => 'poly', 'color' => 'red', 'pts' => $poly];
+    }
+
+    // Lower block: printed fields are plain "Label: value" lines with no rules.
+    $left = min(5.5, $W * 0.08); $right = $W - $left;
+    $width = $right - $left;
+    $ph = cad_loto_placeholders();
+    $blocks = [];
+    $rb = array_values(array_filter(array_map('trim', explode("\n", (string)$p['removed_by'])), static fn($l) => $l !== ''));
+    foreach ($rb as $i => $ln) {
+        [$h] = cad_loto_fit($ln, 4.3, $width, 3.5);
+        $blocks[] = ['type' => 'center', 'text' => $ln, 'h' => $h, 'gap' => $i === 0 ? 1.0 : 0.65];
+    }
+    $fields = [['Name:', 'field_name'], ['Company:', 'field_company']];
+    if ($p['show_dept']) $fields[] = ['Dept.:', 'field_dept'];
+    $fields[] = ['Phone:', 'field_phone'];
+    $fieldItems = [];
+    foreach ($fields as [$label, $key]) {
+        $val = (string)$p[$key];
+        $placeholder = $val === '';
+        if ($placeholder) $val = $ph[$key];
+        $fieldItems[] = [$label, $label . ' ' . $val, $placeholder];
+    }
+    // One common size keeps the printed fields uniform.
+    $fieldH = 4.8;
+    foreach ($fieldItems as [$label, $line, $placeholder]) {
+        [$h] = cad_loto_fit($line, 4.8, $width, 3.5);
+        $fieldH = min($fieldH, $h);
+    }
+    foreach ($fieldItems as $i => [$label, $line, $placeholder]) {
+        [$h] = cad_loto_fit($line, $fieldH, $width, 3.0);
+        if ($h < 4.0 && cad_loto_text_width($line, 4.8) > $width) $notes[] = $label . ' line shrunk to ' . cad_loto_fmt($h, 1) . ' mm.';
+        $blocks[] = ['type' => 'left', 'text' => $line, 'h' => $h, 'gap' => $i === 0 ? 1.25 : 1.0, 'placeholder' => $placeholder, 'hand' => true];
+    }
+    if ($showExpected) {
+        [$h] = cad_loto_fit('Expected Completion:', 3.8, $width, 3.5);
+        $blocks[] = ['type' => 'left', 'text' => 'Expected Completion:', 'h' => $h, 'gap' => 1.25];
+        // Flat, flush white area for a handwritten date or a 1 in strip of tape.
+        $boxH = min(26.0, max(12.0, $H * 0.20));
+        if ($H >= 140.0) $boxH = 26.0;
+        $blocks[] = ['type' => 'box', 'h' => $boxH, 'gap' => 0.55];
+    }
+
+    $top = $stripeBottom; 
+    $bottom = $hasFooter ? 8.5 : 5.5;
+    $content = 0.0; $weights = 1.0;
+    foreach ($blocks as $b) { $content += $b['h']; $weights += $b['gap']; }
+    $gap = (($top - $bottom) - $content) / $weights;
+    if ($gap < 1.2) {
+        $notes[] = 'The lower text area is tight. Reduce the legend or removal note, or make the tag taller.';
+    }
+    // Keep spacing even; do not spread a short layout across the whole tag.
+    $gap = min(5.0, max(0.8, $gap));
+    $y = $top;
+    foreach ($blocks as $b) {
+        $y -= $gap * $b['gap'];
+        $cy = $y - $b['h'] / 2;
+        if ($b['type'] === 'box') {
+            $lw = 0.7;
+            // Outer border encloses a clear inner area of the requested height.
+            $items[] = ['kind' => 'poly', 'color' => 'black', 'pts' => cad_loto_rect($left, $y - $b['h'], $right, $y)];
+            $items[] = ['kind' => 'poly', 'color' => 'black', 'pts' => cad_loto_rect($left + $lw, $y - $b['h'] + $lw, $right - $lw, $y - $lw), 'hole' => true];
+        } else {
+            $x = $b['type'] === 'center' ? $cx : $left + cad_loto_text_width($b['text'], $b['h']) / 2;
+            $it = ['kind' => 'text', 'color' => 'black', 'text' => $b['text'], 'x' => $x, 'y' => $cy, 'h' => $b['h'], 'bold' => false, 'align' => 'center'];
+            if (!empty($b['hand'])) { $it['hand'] = true; $it['placeholder'] = $b['placeholder']; }
+            $items[] = $it;
+        }
+        $y -= $b['h'];
+    }
+    if ($hasFooter) {
+        [$h] = cad_loto_fit((string)$p['footer'], 2.6, $width, 2.0);
+        $items[] = ['kind' => 'text', 'color' => 'black', 'text' => (string)$p['footer'], 'x' => $right - cad_loto_text_width((string)$p['footer'], $h) / 2, 'y' => 4.5, 'h' => $h, 'bold' => false, 'align' => 'center'];
     }
     return ['items' => $items, 'notes' => $notes, 'stripe_bottom' => $stripeBottom];
 }
@@ -296,28 +360,67 @@ function cad_loto_area(array $poly): float {
     return $a / 2;
 }
 
-/** Diagonal hazard stripes clipped to the inset tag outline above $bottom. */
-function cad_loto_stripes(array $p, float $bottom): array {
-    $region = cad_loto_outline($p, 3.5);
-    if (cad_loto_area($region) < 0) $region = array_reverse($region);
-    $region = cad_loto_clip_half($region, static fn($q) => $q[1] >= $bottom, static function ($a, $b) use ($bottom) {
-        $t = ($bottom - $a[1]) / ($b[1] - $a[1]);
-        return [$a[0] + $t * ($b[0] - $a[0]), $bottom];
-    });
-    if (count($region) < 3) return [];
+/** Keep the part of a polygon where a*x + b*y + c >= 0. */
+function cad_loto_half(array $poly, float $a, float $b, float $c): array {
+    if (!$poly) return [];
+    $out = cad_loto_clip_half(
+        $poly,
+        static fn($q) => $a * $q[0] + $b * $q[1] + $c >= -1e-9,
+        static function ($p, $q) use ($a, $b, $c) {
+            $dp = $a * $p[0] + $b * $p[1] + $c;
+            $dq = $a * $q[0] + $b * $q[1] + $c;
+            $t = abs($dp - $dq) < 1e-12 ? 0.0 : $dp / ($dp - $dq);
+            return [$p[0] + $t * ($q[0] - $p[0]), $p[1] + $t * ($q[1] - $p[1])];
+        }
+    );
+    $clean = [];
+    foreach ($out as $q) {
+        $n = count($clean);
+        if ($n && hypot($clean[$n - 1][0] - $q[0], $clean[$n - 1][1] - $q[1]) < 0.001) continue;
+        $clean[] = $q;
+    }
+    $n = count($clean);
+    if ($n > 1 && hypot($clean[0][0] - $clean[$n - 1][0], $clean[0][1] - $clean[$n - 1][1]) < 0.001) array_pop($clean);
+    return count($clean) >= 3 ? $clean : [];
+}
+
+/** Diagonal hazard stripes clipped to a uniform inset above $bottom, excluding the white panel. */
+function cad_loto_stripes(array $p, float $bottom, ?array $panel = null): array {
     $W = (float)$p['tag_w']; $H = (float)$p['tag_h'];
-    $period = 13.0; $stripe = 5.6;
+    $clip = (float)$p['corner_clip'];
+    $m = min(4.0, $W * 0.06);
+    $region = cad_loto_rect($m, $bottom, $W - $m, $H - $m);
+    if ($clip > 0.05) {
+        // Offset the clipped corners by the same perpendicular distance as the straight edges.
+        $d = $m * M_SQRT2;
+        $region = cad_loto_half($region, -1.0, -1.0, $W + $H - $clip - $d);
+        $region = cad_loto_half($region, 1.0, -1.0, $H - $clip - $d);
+    }
+    if (count($region) < 3) return [];
+    $period = 12.0; $stripe = 5.0;
     $out = [];
-    // Stripe: points where x - y = c. Band between c and c + stripe*sqrt(2).
     $cs = $stripe * M_SQRT2;
-    for ($c = -$H - $period - ($W + $H + 50); $c < $W + $H + $period; $c += $period) {
-        $big = $W + $H + 50;
-        // Stripes rise toward the right, as on the 497A tag.
-        $quad = [[$c - $big, $big], [$c + $cs - $big, $big], [$c + $cs + $big, -$big], [$c + $big, -$big]];
-        // ensure CCW
-        if (cad_loto_area($quad) < 0) $quad = array_reverse($quad);
-        $poly = cad_loto_clip_poly($quad, $region);
-        if (count($poly) >= 3 && abs(cad_loto_area($poly)) > 4.0) $out[] = $poly;
+    // Start symmetrically around the center line.
+    $start = floor((-$H - $period) / $period) * $period + 3.0;
+    for ($c = $start; $c < $W + $H + $period; $c += $period) {
+        // Stripes rise toward the right: constant x... y - x.
+        $band = cad_loto_half($region, 1.0, -1.0, -$c);
+        $band = cad_loto_half($band, -1.0, 1.0, $c + $cs);
+        if (count($band) < 3) continue;
+        $pieces = [$band];
+        if ($panel !== null) {
+            [$x0, $y0, $x1, $y1] = $panel;
+            $middle = cad_loto_half(cad_loto_half($band, 1.0, 0.0, -$x0), -1.0, 0.0, $x1);
+            $pieces = [
+                cad_loto_half($band, -1.0, 0.0, $x0),
+                cad_loto_half($band, 1.0, 0.0, -$x1),
+                cad_loto_half($middle, 0.0, 1.0, -$y1),
+                cad_loto_half($middle, 0.0, -1.0, $y0),
+            ];
+        }
+        foreach ($pieces as $poly) {
+            if (count($poly) >= 3 && abs(cad_loto_area($poly)) > 1.5) $out[] = $poly;
+        }
     }
     return $out;
 }

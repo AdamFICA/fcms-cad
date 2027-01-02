@@ -122,10 +122,10 @@ function cad_gen_sweep(int $maxAge = 3600): void {
     }
     $now = time();
     foreach ([CAD_DESIGNS, CAD_EXPORTS] as $root) {
-        foreach (['.bit-gen-*', '.bracket-gen-*', '.bin-gen-*', '.tool-gen-*', '.gbase-gen-*', '.drill-gen-*', '.loto-gen-*'] as $pat) {
+        foreach (['.bit-gen-*', '.bracket-gen-*', '.bin-gen-*', '.tool-gen-*', '.gbase-gen-*', '.drill-gen-*', '.loto-gen-*', '.gplate-gen-*'] as $pat) {
             foreach (glob($root . '/' . $pat, GLOB_ONLYDIR) ?: [] as $d) {
                 $name = basename($d);
-                if (!preg_match('/^\.(bit|bracket|bin|tool|gbase|drill|loto)-gen-[a-f0-9]{10}$/', $name)) {
+                if (!preg_match('/^\.(bit|bracket|bin|tool|gbase|drill|loto|gplate)-gen-[a-f0-9]{10}$/', $name)) {
                     continue;
                 }
                 $m = @filemtime($d);
@@ -371,7 +371,7 @@ function cad_job_handle_generator_post(string $generator, array $user): ?string 
         return 'The form expired. Reload the page and try again.';
     }
     $action = (string)($_POST['action'] ?? '');
-    $allowed = in_array($generator, ['bin', 'tool-holder', 'tool-outline', 'drill-index', 'loto-placard'], true) ? ['3mf', 'sc', 'stl', 'save', 'render'] : ['3mf', 'sc', 'stl', 'save'];
+    $allowed = in_array($generator, ['bin', 'tool-holder', 'tool-outline', 'drill-index', 'loto-placard', 'gridfinity-plate'], true) ? ['3mf', 'sc', 'stl', 'save', 'render'] : ['3mf', 'sc', 'stl', 'save'];
     if ($generator === 'gridfinity-base') {
         $allowed = ['step', 'stl', '3mf', 'json', 'sc', 'zip', 'save', 'render'];
     }
@@ -382,7 +382,7 @@ function cad_job_handle_generator_post(string $generator, array $user): ?string 
         return 'Visibility must be public or private.';
     }
     cad_session_release();
-    $resolve = $generator === 'loto-placard' ? cad_loto_resolve($_POST) : ($generator === 'drill-index' ? cad_di_resolve($_POST) : ($generator === 'gridfinity-base' ? cad_gbase_resolve($_POST) : ($generator === 'tool-outline' ? cad_to_resolve($_POST) : ($generator === 'tool-holder' ? cad_th_resolve($_POST) : ($generator === 'bin' ? cad_bin_resolve($_POST) : ($generator === 'bit-holder' ? cad_bit_resolve($_POST) : cad_bracket_resolve($_POST)))))));
+    $resolve = $generator === 'gridfinity-plate' ? cad_gp_resolve($_POST) : ($generator === 'loto-placard' ? cad_loto_resolve($_POST) : ($generator === 'drill-index' ? cad_di_resolve($_POST) : ($generator === 'gridfinity-base' ? cad_gbase_resolve($_POST) : ($generator === 'tool-outline' ? cad_to_resolve($_POST) : ($generator === 'tool-holder' ? cad_th_resolve($_POST) : ($generator === 'bin' ? cad_bin_resolve($_POST) : ($generator === 'bit-holder' ? cad_bit_resolve($_POST) : cad_bracket_resolve($_POST))))))));
     if (!$resolve['ok']) {
         return implode(' ', $resolve['errors']);
     }
@@ -419,7 +419,7 @@ function cad_job_page(array $user): void {
         return;
     }
     $isThumb = ($job['generator'] ?? '') === 'thumbnail';
-    $back = ($job['generator'] ?? '') === 'loto-placard' ? '/loto-placard' : (($job['generator'] ?? '') === 'drill-index' ? '/drill-index' : (($job['generator'] ?? '') === 'gridfinity-base' ? '/gridfinity-base' : (($job['generator'] ?? '') === 'tool-outline' ? '/tool-outline' : (($job['generator'] ?? '') === 'tool-holder' ? '/tool-holder' : (($job['generator'] ?? '') === 'brackets' ? '/brackets' : ((($job['generator'] ?? '') === 'bin') ? '/bin' : '/bit-holder'))))));
+    $back = ($job['generator'] ?? '') === 'gridfinity-plate' ? '/gridfinity-plate' : (($job['generator'] ?? '') === 'loto-placard' ? '/loto-placard' : (($job['generator'] ?? '') === 'drill-index' ? '/drill-index' : (($job['generator'] ?? '') === 'gridfinity-base' ? '/gridfinity-base' : (($job['generator'] ?? '') === 'tool-outline' ? '/tool-outline' : (($job['generator'] ?? '') === 'tool-holder' ? '/tool-holder' : (($job['generator'] ?? '') === 'brackets' ? '/brackets' : ((($job['generator'] ?? '') === 'bin') ? '/bin' : '/bit-holder')))))));
     $isScUpdate = ($job['generator'] ?? '') === 'sc-update';
     if ($isThumb || $isScUpdate) {
         $req = json_decode((string)@file_get_contents(cad_job_dir($id) . '/request.json'), true);
@@ -447,7 +447,7 @@ function cad_job_progress_js(?string $jobId = null, bool $standalone = false): s
 <script>
 (function () {
   var cfg = window.CAD_JOB_CFG || {};
-  var forms = [document.getElementById('bit-form'), document.getElementById('bracket-form'), document.getElementById('bin-form'), document.getElementById('tool-holder-form'), document.getElementById('tool-outline-form'), document.getElementById('gbase-form'), document.getElementById('drill-index-form'), document.getElementById('loto-placard-form')].filter(Boolean);
+  var forms = [document.getElementById('bit-form'), document.getElementById('bracket-form'), document.getElementById('bin-form'), document.getElementById('tool-holder-form'), document.getElementById('tool-outline-form'), document.getElementById('gbase-form'), document.getElementById('drill-index-form'), document.getElementById('loto-placard-form'), document.getElementById('gridfinity-plate-form')].filter(Boolean);
   var form = forms[0] || null;
   var busy = false;
   var box = null;
@@ -737,6 +737,8 @@ function cad_job_cleanup_staging(): void {
             cad_to_unstage($id);
         } elseif ($kind === 'loto') {
             cad_loto_unstage($id);
+        } elseif ($kind === 'gplate') {
+            cad_gp_unstage($id);
         } elseif ($kind === 'drill') {
             cad_di_unstage($id);
         } elseif ($kind === 'gbase') {

@@ -1086,6 +1086,7 @@ function cad_print_generator_routes(): array {
         'tool-holder' => '/tool-holder',
         'drill-index' => '/drill-index',
         'loto-placard' => '/loto-placard',
+        'gridfinity-plate' => '/gridfinity-plate',
         'tool-outline' => '/tool-outline',
         'bracket-generator' => '/brackets',
     ];

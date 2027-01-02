@@ -384,6 +384,7 @@ tr.bom-group td { background: #f1f3f6; font-weight: 700; font-size: 0.85rem; tex
   /* These two pages cap themselves with an inline <style>, so the wide cap needs !important. */
   main.wrap:has(.tool-holder-page),
   main.wrap:has(.drill-index-page),
+  main.wrap:has(.gridfinity-plate-page),
   main.wrap:has(.tool-outline-page) { max-width: 1720px !important; }
   #bin-svg svg, #gbase-svg svg { max-width: 100% !important; }
 
@@ -442,7 +443,8 @@ tr.bom-group td { background: #f1f3f6; font-weight: 700; font-size: 0.85rem; tex
 @media (min-width: 2400px) {
   .wrap, .top-inner { max-width: 2800px; }
   main.wrap:has(.tool-holder-page),
-  main.wrap:has(.drill-index-page) { max-width: 2800px !important; }
+  main.wrap:has(.drill-index-page),
+  main.wrap:has(.gridfinity-plate-page) { max-width: 2800px !important; }
   main.wrap:has(.tool-outline-page) { max-width: 3360px !important; }
 
   /* Generators, three columns: inputs | preview | summary, with Generate under the summary on the right. */

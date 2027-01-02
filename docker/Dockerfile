@@ -3,9 +3,9 @@
 # image uses the same php:8.5.13-apache pin rather than floating php:8.2-apache.
 FROM php:8.5.13-apache
 
-ARG SOLIDCRAFT_VERSION=0.79.0
-ARG SOLIDCRAFT_CLI_SHA256=c77785a39ba873d269dad803162bb5a4a3c06e96f4977acc9e7e2971195039aa
-ARG SOLIDCRAFT_WEB_SHA256=e66d268889e622cb31a46729126896ffba6f836fb4fec822ede4c6675b401500
+ARG SOLIDCRAFT_VERSION=0.80.0
+ARG SOLIDCRAFT_CLI_SHA256=c5dd4e3825644b31a2f049091d56d8842fd01255594a5b843099b52f8d8513f1
+ARG SOLIDCRAFT_WEB_SHA256=9bd8fc9ad4ae25ae430c7a0963d482872bd76d6ef725406c2aa81fb12a5ba731
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git unzip curl ca-certificates python3 \

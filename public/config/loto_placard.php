@@ -181,7 +181,7 @@ function cad_loto_layout(array $p): array {
     // Inner stadium in the same black sketch makes the band a ring, so the red oval inside survives.
     $items[] = ['kind' => 'stadium', 'color' => 'black', 'cx' => $cx, 'cy' => $bandCy, 'w' => $bandW - 4.6, 'h' => $bandH - 4.6, 'hole' => true];
     $items[] = ['kind' => 'stadium', 'color' => 'red', 'cx' => $cx, 'cy' => $bandCy, 'w' => $bandW - 4.6, 'h' => $bandH - 4.6];
-    [$dangerH] = cad_loto_fit('DANGER', min(8.2, $bandH - 8.0), $bandW - 5.0, 3.5);
+    [$dangerH] = cad_loto_fit('DANGER', min(7.6, $bandH - 8.6), $bandW - 5.0, 3.5);
     $items[] = ['kind' => 'text', 'color' => 'white', 'text' => 'DANGER', 'x' => $cx, 'y' => $bandCy, 'h' => $dangerH, 'bold' => true];
 
     // Legend, up to two lines, split at spaces when long.
@@ -260,7 +260,7 @@ function cad_loto_layout(array $p): array {
         $blocks[] = ['type' => 'left', 'text' => 'Expected Completion:', 'h' => $h, 'gap' => 1.25];
         // Flat, flush white area for a handwritten date or a 1 in strip of tape.
         $boxH = min(26.0, max(12.0, $H * 0.20));
-        if ($H >= 140.0) $boxH = 26.0;
+        if ($H >= 140.0) $boxH = 27.0;
         $blocks[] = ['type' => 'box', 'h' => $boxH, 'gap' => 0.55];
     }
 
@@ -280,7 +280,7 @@ function cad_loto_layout(array $p): array {
         $cy = $y - $b['h'] / 2;
         if ($b['type'] === 'box') {
             $lw = 0.7;
-            // Outer border encloses a clear inner area of the requested height.
+            // Thin flush outline around the clear white write-on area.
             $items[] = ['kind' => 'poly', 'color' => 'black', 'pts' => cad_loto_rect($left, $y - $b['h'], $right, $y)];
             $items[] = ['kind' => 'poly', 'color' => 'black', 'pts' => cad_loto_rect($left + $lw, $y - $b['h'] + $lw, $right - $lw, $y - $lw), 'hole' => true];
         } else {

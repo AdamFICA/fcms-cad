@@ -1,0 +1,977 @@
+<?php
+/**
+ * LOTO Placard Generator (/cad/loto-placard).
+ * Lockout/tagout danger tag modelled on the Master Lock 497A "DANGER - DO NOT OPERATE"
+ * tag (5-3/4 in x 3-1/8 in, 146 x 79 mm). The face prints down on the bed; the top end
+ * turns 90 degrees up into a tab with two holes for the padlock shackle.
+ *
+ * Usage: php generate_loto_placard.php generator-params.json output.json
+ */
+function cad_loto_dep(string $file, string $check): void {
+    if (function_exists($check)) return;
+    foreach ([__DIR__ . '/' . $file, '/var/www/html/config/' . $file, dirname(__DIR__, 2) . '/public/config/' . $file] as $p) {
+        if (is_file($p)) {
+            require_once $p;
+            if (function_exists($check)) return;
+        }
+    }
+    throw new RuntimeException('Required generator file ' . $file . ' was not found.');
+}
+cad_loto_dep('size_labels.php', 'cad_label_commands');
+
+function cad_loto_mm(float $v): string { return cad_label_mm($v); }
+function cad_loto_fmt(float $v, int $d = 2): string {
+    $s = number_format($v, $d, '.', '');
+    if (str_contains($s, '.')) $s = rtrim(rtrim($s, '0'), '.');
+    return ($s === '-0' || $s === '') ? '0' : $s;
+}
+function cad_loto_bool(array $in, string $key, bool $default): bool {
+    if (!array_key_exists($key, $in)) return $default;
+    $v = $in[$key];
+    if (is_array($v)) $v = end($v);
+    if (is_bool($v)) return $v;
+    return !in_array((string)$v, ['0', '', 'false', 'off'], true);
+}
+
+function cad_loto_defaults(): array {
+    return [
+        'tag_w' => 79.0, 'tag_h' => 146.0, 'thickness' => 2.2,
+        'corner_clip' => 13.0, 'corner_r' => 4.0,
+        'inlay_depth' => 0.5, 'color_mode' => 'multicolor', 'single_style' => 'debossed',
+        'shank_d' => 6.35, 'hole_d' => 7.2, 'hole_spacing' => 25.5,
+        'tab_w' => 48.0, 'tab_t' => 0.0, 'hole_clear' => 2.5, 'tab_edge' => 3.5,
+        'gusset' => 6.0, 'bend_fillet' => 1.2,
+        'legend' => 'DO NOT OPERATE',
+        'removed_by' => "This lock/tag may\nonly be removed by:",
+        'field_name' => '', 'field_company' => '', 'field_phone' => '', 'field_dept' => '',
+        'show_dept' => true, 'show_expected' => true,
+        'footer' => '',
+        'stripes' => true,
+    ];
+}
+
+/** Public placeholder text shown when a field is empty. */
+function cad_loto_placeholders(): array {
+    return ['field_name' => 'Your name', 'field_company' => 'Company', 'field_phone' => '(000) 000-0000', 'field_dept' => 'Department'];
+}
+
+function cad_loto_resolve(array $in): array {
+    $p = cad_loto_defaults();
+    $errors = []; $warnings = [];
+    $nums = [
+        'tag_w' => [40, 200, 'Tag width'], 'tag_h' => [60, 250, 'Tag height'],
+        'thickness' => [1.2, 6, 'Plate thickness'], 'corner_clip' => [0, 40, 'Top corner clip'],
+        'corner_r' => [0, 20, 'Bottom corner radius'], 'inlay_depth' => [0.2, 1.2, 'Inlay depth'],
+        'shank_d' => [2, 15, 'Shank diameter'], 'hole_d' => [2.5, 18, 'Hole diameter'],
+        'hole_spacing' => [8, 80, 'Hole spacing'], 'tab_w' => [15, 200, 'Tab width'],
+        'tab_t' => [0, 8, 'Tab thickness'], 'hole_clear' => [0.5, 15, 'Hole clearance above plate'],
+        'tab_edge' => [1.5, 15, 'Tab edge margin'], 'gusset' => [0, 20, 'Gusset size'],
+        'bend_fillet' => [0, 5, 'Bend fillet'],
+    ];
+    foreach ($nums as $k => [$lo, $hi, $name]) {
+        if (!array_key_exists($k, $in) || $in[$k] === '' || $in[$k] === null) continue;
+        $v = $in[$k];
+        if (!is_scalar($v) || !is_numeric($v) || !is_finite((float)$v)) { $errors[] = $name . ' must be a number.'; continue; }
+        $v = (float)$v;
+        if ($v < $lo || $v > $hi) {
+            $errors[] = $name . ' must be between ' . cad_loto_fmt((float)$lo) . ' and ' . cad_loto_fmt((float)$hi) . '.';
+            $v = max($lo, min($hi, $v));
+        }
+        $p[$k] = $v;
+    }
+    if (isset($in['color_mode']) && in_array($in['color_mode'], ['multicolor', 'single'], true)) $p['color_mode'] = $in['color_mode'];
+    if (isset($in['single_style']) && in_array($in['single_style'], ['debossed', 'embossed'], true)) $p['single_style'] = $in['single_style'];
+    foreach (['show_dept', 'show_expected', 'stripes'] as $k) $p[$k] = cad_loto_bool($in, $k, (bool)$p[$k]);
+    foreach (['legend', 'removed_by', 'field_name', 'field_company', 'field_phone', 'field_dept', 'footer'] as $k) {
+        if (array_key_exists($k, $in) && is_scalar($in[$k])) {
+            $v = str_replace(["\r\n", "\r"], "\n", trim((string)$in[$k]));
+            $v = preg_replace('/[^\P{C}\n]+/u', '', $v) ?? '';
+            $max = $k === 'removed_by' ? 120 : 60;
+            if (mb_strlen($v) > $max) { $warnings[] = ucfirst(str_replace('_', ' ', $k)) . ' was shortened to ' . $max . ' characters.'; $v = mb_substr($v, 0, $max); }
+            $p[$k] = $v;
+        }
+    }
+    if ($p['legend'] === '') $p['legend'] = 'DO NOT OPERATE';
+
+    $T = (float)$p['thickness'];
+    $tabT = (float)$p['tab_t'] > 0 ? (float)$p['tab_t'] : $T;
+    $p['tab_t_eff'] = $tabT;
+    if ((float)$p['hole_d'] < (float)$p['shank_d'] + 0.2) $warnings[] = 'The hole diameter is less than 0.2 mm larger than the shank; the shackle may not pass through.';
+    if ((float)$p['hole_spacing'] <= (float)$p['hole_d']) $errors[] = 'The hole spacing must be larger than the hole diameter.';
+    $needW = (float)$p['hole_spacing'] + (float)$p['hole_d'] + 2 * (float)$p['tab_edge'];
+    if ((float)$p['tab_w'] < $needW - 1e-6) {
+        $warnings[] = 'The tab was widened to ' . cad_loto_fmt($needW, 1) . ' mm to fit both holes with the edge margin.';
+        $p['tab_w'] = $needW;
+    }
+    if ((float)$p['tab_w'] > (float)$p['tag_w'] - 2 * (float)$p['corner_clip'] + 1e-6 && (float)$p['corner_clip'] > 0) {
+        if ((float)$p['tab_w'] > (float)$p['tag_w']) $errors[] = 'The tab is wider than the tag.';
+    }
+    if ((float)$p['inlay_depth'] > $T - 0.6) {
+        $errors[] = 'The inlay depth must leave at least 0.6 mm of plate behind it.';
+    }
+    if ((float)$p['corner_clip'] * 2 >= (float)$p['tag_w']) $errors[] = 'The top corner clips are too large for the tag width.';
+    $p['hole_z'] = $T + (float)$p['hole_clear'] + (float)$p['hole_d'] / 2;
+    $p['tab_h'] = $p['hole_z'] + (float)$p['hole_d'] / 2 + (float)$p['tab_edge'];
+    if ($p['bend_fillet'] > 0 && $T + $p['bend_fillet'] > $p['hole_z'] - (float)$p['hole_d'] / 2 - 0.4) {
+        $p['bend_fillet'] = max(0.0, $p['hole_z'] - (float)$p['hole_d'] / 2 - 0.4 - $T);
+    }
+
+    // Text layout (face coordinates, mm from the bottom-left of the tag).
+    $p['layout'] = cad_loto_layout($p);
+    $spec = $p;
+    return ['ok' => !$errors, 'errors' => array_values(array_unique($errors)), 'warnings' => $warnings, 'spec' => $spec];
+}
+
+/** Width estimate for bold text, scaled from the size-label helper. */
+function cad_loto_text_width(string $text, float $h): float {
+    return cad_label_width($text, $h) * 1.0;
+}
+
+function cad_loto_fit(string $text, float $h, float $maxW, float $minH = 2.2): array {
+    $w = cad_loto_text_width($text, $h);
+    if ($w <= $maxW || $text === '') return [$h, false];
+    $scaled = $h * ($maxW - 0.2) / max(0.01, $w - 0.2);
+    return [max($minH, $scaled), true];
+}
+
+/**
+ * Face layout. Returns drawing items in face coordinates (x right, y up, origin bottom-left of tag),
+ * as seen when looking at the finished face.
+ * Item: ['kind'=>'poly'|'text', 'color'=>'red'|'black', 'pts'=>..., 'text'=>..., 'x','y','h','align']
+ */
+function cad_loto_layout(array $p): array {
+    $W = (float)$p['tag_w']; $H = (float)$p['tag_h'];
+    $items = []; $notes = [];
+    $cx = $W / 2;
+    $margin = 6.0;
+    $maxW = $W - 2 * $margin - 4.0;
+
+    // Header: black stadium band, red stadium, white DANGER.
+    $bandW = min(66.0, $W - 12.0); $bandH = 19.0;
+    $bandTop = $H - 31.0;
+    $bandCy = $bandTop - $bandH / 2;
+    $items[] = ['kind' => 'stadium', 'color' => 'black', 'cx' => $cx, 'cy' => $bandCy, 'w' => $bandW, 'h' => $bandH];
+    // Inner stadium in the same black sketch makes the band a ring, so the red oval inside survives.
+    $items[] = ['kind' => 'stadium', 'color' => 'black', 'cx' => $cx, 'cy' => $bandCy, 'w' => $bandW - 5.0, 'h' => $bandH - 5.0, 'hole' => true];
+    $items[] = ['kind' => 'stadium', 'color' => 'red', 'cx' => $cx, 'cy' => $bandCy, 'w' => $bandW - 5.0, 'h' => $bandH - 5.0];
+    $items[] = ['kind' => 'text', 'color' => 'white', 'text' => 'DANGER', 'x' => $cx, 'y' => $bandCy, 'h' => 9.0, 'bold' => true];
+
+    // Legend, up to two lines, split at spaces when long.
+    $legend = trim((string)$p['legend']);
+    $lines = array_values(array_filter(array_map('trim', explode("\n", $legend)), static fn($l) => $l !== ''));
+    if (count($lines) === 1 && mb_strlen($lines[0]) > 9 && str_contains($lines[0], ' ')) {
+        $words = preg_split('/\s+/', $lines[0]) ?: [$lines[0]];
+        if (count($words) >= 2) {
+            $best = null;
+            for ($i = 1; $i < count($words); $i++) {
+                $a = implode(' ', array_slice($words, 0, $i)); $b = implode(' ', array_slice($words, $i));
+                $score = max(mb_strlen($a), mb_strlen($b));
+                if ($best === null || $score < $best[0]) $best = [$score, [$a, $b]];
+            }
+            $lines = $best[1];
+        }
+    }
+    $legH = 8.5;
+    $y = $bandCy - $bandH / 2 - 7.0;
+    foreach ($lines as $ln) {
+        [$h, $shrunk] = cad_loto_fit($ln, $legH, $maxW, 3.5);
+        if ($shrunk) $notes[] = 'Legend line "' . $ln . '" shrunk to ' . cad_loto_fmt($h, 1) . ' mm.';
+        $items[] = ['kind' => 'text', 'color' => 'black', 'text' => $ln, 'x' => $cx, 'y' => $y - $h / 2, 'h' => $h, 'bold' => true];
+        $y -= $h + 2.0;
+    }
+    $legendBottom = $y;
+
+    // Stripes: upper area down to just below the legend.
+    $stripeBottom = $legendBottom - 3.0;
+    if ($p['stripes']) {
+        foreach (cad_loto_stripes($p, $stripeBottom) as $poly) $items[] = ['kind' => 'poly', 'color' => 'red', 'pts' => $poly];
+    }
+
+    // Lower block.
+    $y = $stripeBottom - 5.0;
+    $rb = array_values(array_filter(array_map('trim', explode("\n", (string)$p['removed_by'])), static fn($l) => $l !== ''));
+    foreach ($rb as $ln) {
+        [$h] = cad_loto_fit($ln, 4.6, $W - 12);
+        $items[] = ['kind' => 'text', 'color' => 'black', 'text' => $ln, 'x' => $cx, 'y' => $y - $h / 2, 'h' => $h, 'bold' => false];
+        $y -= $h + 1.6;
+    }
+    $y -= 1.0;
+    $ph = cad_loto_placeholders();
+    $rows = [['Name :', 'field_name', false]];
+    $rows[] = ['Company :', 'field_company', false];
+    if ($p['show_dept']) $rows[] = ['Dept. :', 'field_dept', false];
+    if ($p['show_expected']) $rows[] = ['Expected Completion :', '', true];
+    $rowH = 5.0; $pitch = 10.0;
+    $phoneSpace = 16.0;
+    $avail = $y - (8.0 + $phoneSpace);
+    if (count($rows) > 1) $pitch = min($pitch, max(7.0, $avail / count($rows)));
+    foreach ($rows as [$label, $key, $blank]) {
+        $base = $y - $rowH;
+        $items[] = ['kind' => 'text', 'color' => 'black', 'text' => $label, 'x' => 6.0 + cad_loto_text_width($label, 3.6) / 2, 'y' => $base + $rowH / 2, 'h' => 3.6, 'bold' => false, 'align' => 'center'];
+        $lx = 6.0 + cad_loto_text_width($label, 3.6) + 1.5;
+        $items[] = ['kind' => 'poly', 'color' => 'black', 'pts' => [[$lx, $base - 0.35], [$W - 7.0, $base - 0.35], [$W - 7.0, $base + 0.15], [$lx, $base + 0.15]]];
+        if (!$blank && $key !== '') {
+            $val = (string)$p[$key];
+            $placeholder = $val === '';
+            if ($placeholder) $val = $ph[$key];
+            [$h, $shrunk] = cad_loto_fit($val, $rowH, $W - 7.0 - $lx - 2.0, 2.4);
+            if ($shrunk) $notes[] = $label . ' "' . $val . '" shrunk to ' . cad_loto_fmt($h, 1) . ' mm.';
+            $items[] = ['kind' => 'text', 'color' => 'black', 'text' => $val, 'x' => $lx + 2.0 + cad_loto_text_width($val, $h) / 2, 'y' => $base + 1.0 + $h / 2, 'h' => $h, 'bold' => false, 'align' => 'center', 'placeholder' => $placeholder, 'hand' => true];
+        }
+        $y -= $pitch;
+    }
+    // Phone.
+    $phone = (string)$p['field_phone'];
+    $placeholder = $phone === '';
+    if ($placeholder) $phone = $ph['field_phone'];
+    [$h, $shrunk] = cad_loto_fit($phone, 6.0, $W - 14, 3.0);
+    if ($shrunk) $notes[] = 'Phone shrunk to ' . cad_loto_fmt($h, 1) . ' mm.';
+    $py = max(9.0, $y - 2.0);
+    $items[] = ['kind' => 'text', 'color' => 'black', 'text' => $phone, 'x' => $cx, 'y' => $py, 'h' => $h, 'bold' => false, 'placeholder' => $placeholder, 'hand' => true];
+    if ((string)$p['footer'] !== '') {
+        $items[] = ['kind' => 'text', 'color' => 'black', 'text' => (string)$p['footer'], 'x' => $W - 6.0, 'y' => 4.5, 'h' => 2.6, 'bold' => false, 'align' => 'right'];
+    }
+    return ['items' => $items, 'notes' => $notes, 'stripe_bottom' => $stripeBottom];
+}
+
+/** Tag outline polygon, clockwise or ccw, face coordinates. */
+function cad_loto_outline(array $p, float $inset = 0.0): array {
+    $W = (float)$p['tag_w']; $H = (float)$p['tag_h'];
+    $clip = (float)$p['corner_clip']; $r = (float)$p['corner_r'];
+    $x0 = $inset; $y0 = $inset; $x1 = $W - $inset; $y1 = $H - $inset;
+    $pts = [];
+    $arc = static function (float $cx, float $cy, float $rr, float $a0, float $a1) use (&$pts): void {
+        $n = 8;
+        for ($i = 0; $i <= $n; $i++) {
+            $a = deg2rad($a0 + ($a1 - $a0) * $i / $n);
+            $pts[] = [$cx + $rr * cos($a), $cy + $rr * sin($a)];
+        }
+    };
+    $rr = max(0.0, $r - $inset * 0.0);
+    // bottom-left corner
+    if ($rr > 0.05) $arc($x0 + $rr, $y0 + $rr, $rr, 180, 270); else $pts[] = [$x0, $y0];
+    if ($rr > 0.05) $arc($x1 - $rr, $y0 + $rr, $rr, 270, 360); else $pts[] = [$x1, $y0];
+    if ($clip > 0.05) { $pts[] = [$x1, $y1 - $clip]; $pts[] = [$x1 - $clip, $y1]; }
+    else $pts[] = [$x1, $y1];
+    if ($clip > 0.05) { $pts[] = [$x0 + $clip, $y1]; $pts[] = [$x0, $y1 - $clip]; }
+    else $pts[] = [$x0, $y1];
+    return $pts;
+}
+
+function cad_loto_clip_half(array $poly, callable $inside, callable $intersect): array {
+    $out = [];
+    $n = count($poly);
+    for ($i = 0; $i < $n; $i++) {
+        $a = $poly[$i]; $b = $poly[($i + 1) % $n];
+        $ia = $inside($a); $ib = $inside($b);
+        if ($ia) $out[] = $a;
+        if ($ia !== $ib) $out[] = $intersect($a, $b);
+    }
+    return $out;
+}
+
+function cad_loto_clip_poly(array $subject, array $clip): array {
+    // Sutherland-Hodgman, clip polygon convex and CCW.
+    $n = count($clip);
+    $out = $subject;
+    for ($i = 0; $i < $n && $out; $i++) {
+        $a = $clip[$i]; $b = $clip[($i + 1) % $n];
+        $inside = static fn($p) => ($b[0] - $a[0]) * ($p[1] - $a[1]) - ($b[1] - $a[1]) * ($p[0] - $a[0]) >= -1e-9;
+        $inter = static function ($p, $q) use ($a, $b) {
+            $dx1 = $q[0] - $p[0]; $dy1 = $q[1] - $p[1];
+            $dx2 = $b[0] - $a[0]; $dy2 = $b[1] - $a[1];
+            $den = $dx1 * $dy2 - $dy1 * $dx2;
+            if (abs($den) < 1e-12) return $p;
+            $t = (($a[0] - $p[0]) * $dy2 - ($a[1] - $p[1]) * $dx2) / $den;
+            return [$p[0] + $t * $dx1, $p[1] + $t * $dy1];
+        };
+        $out = cad_loto_clip_half($out, $inside, $inter);
+    }
+    return $out;
+}
+
+function cad_loto_area(array $poly): float {
+    $a = 0.0; $n = count($poly);
+    for ($i = 0; $i < $n; $i++) { $j = ($i + 1) % $n; $a += $poly[$i][0] * $poly[$j][1] - $poly[$j][0] * $poly[$i][1]; }
+    return $a / 2;
+}
+
+/** Diagonal hazard stripes clipped to the inset tag outline above $bottom. */
+function cad_loto_stripes(array $p, float $bottom): array {
+    $region = cad_loto_outline($p, 3.5);
+    if (cad_loto_area($region) < 0) $region = array_reverse($region);
+    $region = cad_loto_clip_half($region, static fn($q) => $q[1] >= $bottom, static function ($a, $b) use ($bottom) {
+        $t = ($bottom - $a[1]) / ($b[1] - $a[1]);
+        return [$a[0] + $t * ($b[0] - $a[0]), $bottom];
+    });
+    if (count($region) < 3) return [];
+    $W = (float)$p['tag_w']; $H = (float)$p['tag_h'];
+    $period = 13.0; $stripe = 5.6;
+    $out = [];
+    // Stripe: points where x - y = c. Band between c and c + stripe*sqrt(2).
+    $cs = $stripe * M_SQRT2;
+    for ($c = -$H - $period - ($W + $H + 50); $c < $W + $H + $period; $c += $period) {
+        $big = $W + $H + 50;
+        // Stripes rise toward the right, as on the 497A tag.
+        $quad = [[$c - $big, $big], [$c + $cs - $big, $big], [$c + $cs + $big, -$big], [$c + $big, -$big]];
+        // ensure CCW
+        if (cad_loto_area($quad) < 0) $quad = array_reverse($quad);
+        $poly = cad_loto_clip_poly($quad, $region);
+        if (count($poly) >= 3 && abs(cad_loto_area($poly)) > 4.0) $out[] = $poly;
+    }
+    return $out;
+}
+
+function cad_loto_stadium(float $cx, float $cy, float $w, float $h): array {
+    $r = $h / 2; $dx = $w / 2 - $r;
+    $pts = [];
+    $n = 14;
+    for ($i = 0; $i <= $n; $i++) { $a = deg2rad(-90 + 180 * $i / $n); $pts[] = [$cx + $dx + $r * cos($a), $cy + $r * sin($a)]; }
+    for ($i = 0; $i <= $n; $i++) { $a = deg2rad(90 + 180 * $i / $n); $pts[] = [$cx - $dx + $r * cos($a), $cy + $r * sin($a)]; }
+    return $pts;
+}
+
+/** Convert face coordinates to the mirrored bottom-face sketch (normal -Z). */
+$GLOBALS['cad_loto_face_w'] = 79.0;
+function cad_loto_sk(array $pts): array {
+    $W = (float)$GLOBALS['cad_loto_face_w'];
+    return array_map(static fn($q) => [round((float)$q[0] - $W, 4), round((float)$q[1], 4)], $pts);
+}
+
+function cad_loto_script(array $s): array {
+    $cmds = [];
+    $add = static function (string $c, array|stdClass $p) use (&$cmds): void {
+        $cmds[] = ['command' => $c, 'params' => ($p === [] ? new stdClass() : $p)];
+    };
+    $mm = 'cad_loto_mm';
+    $W = (float)$s['tag_w']; $H = (float)$s['tag_h']; $T = (float)$s['thickness'];
+    $depth = (float)$s['inlay_depth'];
+    $multi = $s['color_mode'] === 'multicolor';
+    $emboss = !$multi && $s['single_style'] === 'embossed';
+    $tabT = (float)$s['tab_t_eff']; $tabW = (float)$s['tab_w']; $tabH = (float)$s['tab_h'];
+    $body = 'Placard';
+
+    foreach ([
+        'tag_width' => $mm($W), 'tag_height' => $mm($H), 'plate_thickness' => $mm($T),
+        'hole_diameter' => $mm((float)$s['hole_d']), 'hole_spacing' => $mm((float)$s['hole_spacing']),
+    ] as $k => $v) $add('parameters.add', ['name' => $k, 'expression' => $v, 'unit' => 'mm']);
+
+    $GLOBALS['cad_loto_face_w'] = $W;
+    $bottomPlane = ['origin' => ['0 mm', '0 mm', '0 mm'], 'x_dir' => [-1, 0, 0], 'y_dir' => [0, 1, 0]];
+
+    // Plate.
+    $add('sketch.create', ['plane' => 'XY', 'name' => 'TagOutline']);
+    $add('sketch.line', ['points' => array_map(static fn($q) => [round($q[0], 4), round($q[1], 4)], cad_loto_outline($s)), 'closed' => true]);
+    $add('sketch.finish', new stdClass());
+    $add('solid.extrude', ['distance' => $mm($T), 'operation' => 'new', 'body_name' => $body, 'name' => 'TagPlate']);
+
+    // Tab rising from the top edge.
+    $add('solid.box', ['length' => $mm($tabW), 'width' => $mm($tabT), 'height' => $mm($tabH),
+        'corner' => [$mm($W / 2 - $tabW / 2), $mm($H - $tabT), '0 mm'], 'operation' => 'join', 'targets' => [$body], 'name' => 'LockTab']);
+
+    // Two shackle holes through the tab, along Y.
+    $hz = (float)$s['hole_z']; $sp = (float)$s['hole_spacing'];
+    foreach ([-1, 1] as $i => $sx) {
+        $add('solid.cylinder', ['diameter' => $mm((float)$s['hole_d']), 'height' => $mm($tabT + 2),
+            'base' => [$mm($W / 2 + $sx * $sp / 2), $mm($H + 1), $mm($hz)], 'axis' => [0, -1, 0],
+            'operation' => 'cut', 'targets' => [$body], 'name' => 'ShackleHole' . ($i + 1)]);
+    }
+
+    // Gussets on the back (top side) of the plate, outside the holes.
+    $g = (float)$s['gusset'];
+    if ($g > 0.2) {
+        $gw = 2.4;
+        $gx = min($tabW / 2 - $gw - 0.5, $sp / 2 + (float)$s['hole_d'] / 2 + 2.0);
+        $yTab = $H - $tabT;
+        foreach ([-1, 1] as $i => $sx) {
+            $x = $W / 2 + $sx * $gx - ($sx < 0 ? $gw : 0);
+            $add('sketch.create', ['plane' => ['origin' => [$mm($x), '0 mm', '0 mm'], 'x_dir' => [0, 1, 0], 'y_dir' => [0, 0, 1]], 'name' => 'Gusset' . ($i + 1)]);
+            $add('sketch.line', ['points' => [[round($yTab - $g, 4), round($T - 0.01, 4)], [round($yTab + 0.01, 4), round($T - 0.01, 4)], [round($yTab + 0.01, 4), round($T + $g, 4)]], 'closed' => true]);
+            $add('sketch.finish', new stdClass());
+            $add('solid.extrude', ['distance' => $mm($gw), 'operation' => 'join', 'targets' => [$body], 'name' => 'GussetJoin' . ($i + 1)]);
+        }
+    }
+
+    // Face artwork.
+    $items = $s['layout']['items'];
+    $groups = ['red' => [], 'black' => [], 'white' => []];
+    foreach ($items as $it) $groups[$it['color']][] = $it;
+
+    $draw = static function (string $name, array $list, array $plane) use ($add): void {
+        $add('sketch.create', ['plane' => $plane, 'name' => $name]);
+        foreach ($list as $it) {
+            if ($it['kind'] === 'poly') {
+                $add('sketch.line', ['points' => cad_loto_sk($it['pts']), 'closed' => true]);
+            } elseif ($it['kind'] === 'stadium') {
+                $add('sketch.line', ['points' => cad_loto_sk(cad_loto_stadium((float)$it['cx'], (float)$it['cy'], (float)$it['w'], (float)$it['h'])), 'closed' => true]);
+            } else {
+                $align = $it['align'] ?? 'center';
+                $x = (float)$it['x'];
+                $add('sketch.text', [
+                    'text' => (string)$it['text'], 'at' => [round($x - (float)$GLOBALS['cad_loto_face_w'], 4), round((float)$it['y'], 4)],
+                    'height' => cad_loto_mm((float)$it['h']), 'bold' => !empty($it['bold']),
+                    // The bottom-face sketch is mirrored, so left and right alignment swap.
+                    'align' => $align === 'left' ? 'right' : ($align === 'right' ? 'left' : 'center'),
+                    'vertical_align' => 'middle',
+                ]);
+            }
+        }
+        $add('sketch.finish', new stdClass());
+    };
+
+    if ($emboss) {
+        // Raised artwork on the back face so the printed face stays flat on the bed.
+        $top = ['origin' => ['0 mm', '0 mm', $mm($T)], 'x_dir' => [1, 0, 0], 'y_dir' => [0, 1, 0]];
+        $all = array_merge($groups['red'], $groups['black']);
+        // top face is viewed from +Z, so text is not mirrored: use world coordinates directly.
+        $add('sketch.create', ['plane' => $top, 'name' => 'BackArtwork']);
+        foreach ($all as $it) {
+            if ($it['kind'] === 'poly') $add('sketch.line', ['points' => array_map(static fn($q) => [round($q[0], 4), round($q[1], 4)], $it['pts']), 'closed' => true]);
+            elseif ($it['kind'] === 'stadium') $add('sketch.line', ['points' => array_map(static fn($q) => [round($q[0], 4), round($q[1], 4)], cad_loto_stadium((float)$it['cx'], (float)$it['cy'], (float)$it['w'], (float)$it['h'])), 'closed' => true]);
+            else {
+                $align = $it['align'] ?? 'center';
+                $add('sketch.text', ['text' => (string)$it['text'], 'at' => [round((float)$it['x'], 4), round((float)$it['y'], 4)], 'height' => cad_loto_mm((float)$it['h']), 'bold' => !empty($it['bold']), 'align' => $align, 'vertical_align' => 'middle']);
+            }
+        }
+        $add('sketch.finish', new stdClass());
+        $add('solid.extrude', ['distance' => $mm($depth), 'operation' => 'join', 'targets' => [$body], 'name' => 'BackArtworkRaise']);
+    } else {
+        $n = 0;
+        foreach (['red', 'black'] as $color) {
+            if (!$groups[$color]) continue;
+            $n++;
+            $draw(ucfirst($color) . 'Art', $groups[$color], $bottomPlane);
+            if ($multi) {
+                $add('solid.extrude', ['distance' => $mm($depth), 'direction' => 'negative', 'operation' => 'new', 'body_name' => ucfirst($color), 'name' => ucfirst($color) . 'Body']);
+            } else {
+                $add('solid.extrude', ['distance' => $mm($depth), 'direction' => 'negative', 'operation' => 'cut', 'targets' => [$body], 'name' => ucfirst($color) . 'Deboss']);
+            }
+        }
+        if ($multi) {
+            // White DANGER letters are cut out of the red oval so the white plate shows through.
+            if ($groups['white']) {
+                $draw('WhiteArt', $groups['white'], $bottomPlane);
+                $add('solid.extrude', ['distance' => $mm($depth + 0.2), 'direction' => 'negative', 'operation' => 'cut', 'targets' => ['Red'], 'name' => 'WhiteLettersCut']);
+            }
+            if ($groups['red'] && $groups['black']) {
+                $add('solid.combine', ['target' => 'Red', 'tools' => ['Black'], 'operation' => 'cut', 'keep_tools' => true, 'name' => 'RedMinusBlack']);
+            }
+            $tools = [];
+            if ($groups['red']) $tools[] = 'Red';
+            if ($groups['black']) $tools[] = 'Black';
+            if ($tools) $add('solid.combine', ['target' => $body, 'tools' => $tools, 'operation' => 'cut', 'keep_tools' => true, 'name' => 'PlatePockets']);
+            $add('appearance.assign', ['bodies' => [$body], 'color' => '#f5f5f5']);
+            if ($groups['red']) $add('appearance.assign', ['bodies' => ['Red'], 'color' => '#d71920']);
+            if ($groups['black']) $add('appearance.assign', ['bodies' => ['Black'], 'color' => '#111111']);
+        }
+    }
+
+    // Bend fillet on the inside corner between the plate top and the tab.
+    $bf = (float)$s['bend_fillet'];
+    if ($bf > 0.05) {
+        $add('solid.fillet', ['edges' => [[round($W / 2, 3), round($H - $tabT, 3), round($T, 3)]], 'radius' => $mm($bf), 'name' => 'BendFillet']);
+    }
+
+    $add('document.metadata.set', ['key' => 'com.fullcircle.cad_repo', 'value' => [
+        'generator' => 'loto-placard', 'tag' => [$W, $H], 'thickness' => $T, 'color_mode' => $s['color_mode'],
+    ]]);
+    return $cmds;
+}
+
+function cad_loto_json(array $s): string {
+    return json_encode(cad_loto_script($s), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
+}
+
+function cad_loto_params(array $s): array {
+    $out = [];
+    foreach (array_keys(cad_loto_defaults()) as $k) $out[$k] = $s[$k];
+    return $out;
+}
+
+function cad_loto_names(array $s): array {
+    $who = trim((string)$s['field_name']);
+    $title = $who !== '' ? 'LOTO placard – ' . $who : 'LOTO placard – DANGER DO NOT OPERATE';
+    $slug = $who !== '' ? 'loto-placard-' . strtolower(trim(preg_replace('/[^a-z0-9]+/i', '-', $who) ?? '', '-')) : 'loto-placard-danger-do-not-operate';
+    $slug = trim($slug, '-') ?: 'loto-placard';
+    $msg = 'Generate LOTO placard: ' . cad_loto_fmt((float)$s['tag_w']) . ' x ' . cad_loto_fmt((float)$s['tag_h']) . ' mm, ' . ($s['color_mode'] === 'multicolor' ? 'white/red/black inlay' : 'single color ' . $s['single_style']);
+    return ['slug' => $slug, 'title' => $title, 'message' => $msg];
+}
+
+function cad_loto_description(array $s): string {
+    return 'Lockout/tagout danger placard ' . cad_loto_fmt((float)$s['tag_w']) . ' x ' . cad_loto_fmt((float)$s['tag_h']) . ' mm, '
+        . cad_loto_fmt((float)$s['thickness']) . ' mm thick, face printed down. Top end turns up into a tab with two '
+        . cad_loto_fmt((float)$s['hole_d']) . ' mm holes spaced ' . cad_loto_fmt((float)$s['hole_spacing']) . ' mm for the lock shackle. '
+        . ($s['color_mode'] === 'multicolor' ? 'White, red and black inlay ' . cad_loto_fmt((float)$s['inlay_depth']) . ' mm deep.' : 'Single color, ' . $s['single_style'] . '.');
+}
+
+function cad_loto_rows(array $s): array {
+    $f = 'cad_loto_fmt';
+    return [
+        ['Tag', $f((float)$s['tag_w']) . ' x ' . $f((float)$s['tag_h']) . ' mm, ' . $f((float)$s['thickness']) . ' mm thick'],
+        ['Corners', 'Top clips ' . $f((float)$s['corner_clip']) . ' mm; bottom radius ' . $f((float)$s['corner_r']) . ' mm'],
+        ['Lock tab', $f((float)$s['tab_w']) . ' mm wide, ' . $f((float)$s['tab_t_eff']) . ' mm thick, ' . $f((float)$s['tab_h']) . ' mm tall'],
+        ['Shackle holes', '2 holes, ' . $f((float)$s['hole_d']) . ' mm diameter, ' . $f((float)$s['hole_spacing']) . ' mm center spacing; shank ' . $f((float)$s['shank_d']) . ' mm'],
+        ['Face', $s['color_mode'] === 'multicolor' ? 'White / red / black, inlaid ' . $f((float)$s['inlay_depth']) . ' mm, printed face down' : 'Single color, ' . $s['single_style'] . ', ' . $f((float)$s['inlay_depth']) . ' mm'],
+        ['Legend', (string)$s['legend']],
+        ['Name', (string)$s['field_name'] !== '' ? (string)$s['field_name'] : 'placeholder'],
+        ['Company', (string)$s['field_company'] !== '' ? (string)$s['field_company'] : 'placeholder'],
+        ['Phone', (string)$s['field_phone'] !== '' ? (string)$s['field_phone'] : 'placeholder'],
+    ];
+}
+
+/**
+ * Replace the single mesh in a Bambu 3MF with white, red and black parts taken
+ * from the SolidCraft 3MF, and add white, red and black filament slots.
+ */
+function cad_loto_color_3mf(string $bambu, string $sc3mf): array {
+    cad_loto_dep('zip.php', 'cad_zip_read');
+    $src = cad_zip_read($sc3mf);
+    if (!isset($src['3D/3dmodel.model'])) return ['ok' => false, 'error' => 'SolidCraft did not write a 3MF model.'];
+    $xml = $src['3D/3dmodel.model'];
+    $groups = ['white' => [], 'red' => [], 'black' => []];
+    if (!preg_match_all('/<object id="(\d+)"[^>]*name="([^"]+)"[^>]*>(.*?)<\/object>/s', $xml, $mm, PREG_SET_ORDER)) {
+        return ['ok' => false, 'error' => 'Could not read the colored bodies.'];
+    }
+    $all = [];
+    foreach ($mm as $m) {
+        $name = html_entity_decode($m[2], ENT_QUOTES | ENT_XML1, 'UTF-8');
+        $key = str_starts_with($name, 'Red') ? 'red' : (str_starts_with($name, 'Black') ? 'black' : 'white');
+        preg_match_all('/<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"/', $m[3], $vv, PREG_SET_ORDER);
+        $verts = [];
+        foreach ($vv as $v) {
+            $verts[] = [(float)$v[1], (float)$v[2], (float)$v[3]];
+            $all[] = [(float)$v[1], (float)$v[2], (float)$v[3]];
+        }
+        preg_match_all('/<triangle v1="(\d+)" v2="(\d+)" v3="(\d+)"/', $m[3], $tt, PREG_SET_ORDER);
+        $tris = [];
+        foreach ($tt as $t) $tris[] = [(int)$t[1], (int)$t[2], (int)$t[3]];
+        if ($verts && $tris) $groups[$key][] = [$verts, $tris];
+    }
+    if (!$all || !$groups['white']) return ['ok' => false, 'error' => 'The colored bodies were not found in the 3MF.'];
+    $minx = $maxx = $all[0][0]; $miny = $maxy = $all[0][1]; $minz = $all[0][2];
+    foreach ($all as $v) {
+        $minx = min($minx, $v[0]); $maxx = max($maxx, $v[0]);
+        $miny = min($miny, $v[1]); $maxy = max($maxy, $v[1]);
+        $minz = min($minz, $v[2]);
+    }
+    $cx = ($minx + $maxx) / 2; $cy = ($miny + $maxy) / 2;
+
+    $entries = cad_zip_read($bambu);
+    $modelKey = '3D/Objects/object_1.model';
+    if (!isset($entries[$modelKey], $entries['3D/3dmodel.model'], $entries['Metadata/model_settings.config'])) {
+        return ['ok' => false, 'error' => 'Unexpected Bambu 3MF structure.'];
+    }
+    $old = $entries[$modelKey];
+    $headEnd = strpos($old, '<resources>');
+    if ($headEnd === false || !preg_match('/<object id="(\d+)"/', $old, $mo)) return ['ok' => false, 'error' => 'Unexpected Bambu mesh header.'];
+    $header = substr($old, 0, $headEnd);
+    $nextId = 1;
+    preg_match_all('/objectid="(\d+)"/', $entries['3D/3dmodel.model'], $ids);
+    foreach ($ids[1] as $id) $nextId = max($nextId, (int)$id);
+    preg_match_all('/<object id="(\d+)"/', $old, $oids);
+    foreach ($oids[1] as $id) $nextId = max($nextId, (int)$id);
+
+    $partsXml = '';
+    $components = '';
+    $settingsParts = '';
+    $labels = ['white' => ['White placard', '1'], 'red' => ['Red artwork', '2'], 'black' => ['Black artwork', '3']];
+    $first = true;
+    $used = [];
+    foreach (['white', 'red', 'black'] as $key) {
+        if (!$groups[$key]) continue;
+        $id = $first ? (int)$mo[1] : ++$nextId;
+        $first = false;
+        $used[] = [$id, $key];
+        $partsXml .= '  <object id="' . $id . '" p:UUID="' . cad_uuid() . '" type="model"><mesh><vertices>' . "\n";
+        $trisOut = '';
+        $base = 0; $faces = 0;
+        foreach ($groups[$key] as [$verts, $tris]) {
+            foreach ($verts as $v) {
+                $partsXml .= '<vertex x="' . cad_fmt($v[0] - $cx) . '" y="' . cad_fmt($v[1] - $cy) . '" z="' . cad_fmt($v[2] - $minz) . '"/>' . "\n";
+            }
+            foreach ($tris as $t) {
+                $trisOut .= '<triangle v1="' . ($t[0] + $base) . '" v2="' . ($t[1] + $base) . '" v3="' . ($t[2] + $base) . '"/>' . "\n";
+                $faces++;
+            }
+            $base += count($verts);
+        }
+        $partsXml .= '</vertices><triangles>' . "\n" . $trisOut . "</triangles></mesh></object>\n";
+        $components .= '    <component p:path="/' . $modelKey . '" objectid="' . $id . '" p:UUID="' . cad_uuid() . '" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>' . "\n";
+        $settingsParts .= '    <part id="' . $id . '" subtype="normal_part">' . "\n"
+            . '      <metadata key="name" value="' . $labels[$key][0] . '"/>' . "\n"
+            . '      <metadata key="extruder" value="' . $labels[$key][1] . '"/>' . "\n"
+            . '      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>' . "\n"
+            . '      <mesh_stat face_count="' . $faces . '" edges_fixed="0" degenerate_facets="0" facets_removed="0" facets_reversed="0" backwards_edges="0"/>' . "\n"
+            . "    </part>\n";
+    }
+    $entries[$modelKey] = $header . "<resources>\n" . $partsXml . "</resources>\n<build/>\n</model>\n";
+
+    $root = $entries['3D/3dmodel.model'];
+    $root = preg_replace('/<components>.*?<\/components>/s', "<components>\n" . $components . "   </components>", $root, 1);
+    $entries['3D/3dmodel.model'] = $root;
+
+    $ms = $entries['Metadata/model_settings.config'];
+    $ms = preg_replace('/<part\b.*?<\/part>\s*/s', '', $ms);
+    $ms = preg_replace('/(<object id="\d+">)/', '$1' . "\n" . rtrim($settingsParts), $ms, 1);
+    $entries['Metadata/model_settings.config'] = $ms;
+
+    if (count($used) > 1 && isset($entries['Metadata/project_settings.config'])) {
+        $doc = json_decode($entries['Metadata/project_settings.config'], true);
+        if (is_array($doc)) {
+            $colors = ['#F5F5F5', '#D71920', '#161616'];
+            $n = count($used);
+            foreach ($doc as $k => $v) {
+                if (!is_array($v) || count($v) !== 1) continue;
+                if (str_starts_with($k, 'filament_') || in_array($k, ['default_filament_colour'], true)) {
+                    $doc[$k] = array_fill(0, $n, $v[0]);
+                }
+            }
+            foreach (['filament_colour', 'filament_multi_colour'] as $ck) {
+                if (isset($doc[$ck])) $doc[$ck] = array_slice($colors, 0, $n);
+            }
+            if (isset($doc['filament_self_index']) && is_array($doc['filament_self_index'])) {
+                // leave variant arrays unchanged
+            }
+            $entries['Metadata/project_settings.config'] = json_encode($doc, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+        }
+    }
+    cad_zip_write($bambu, $entries);
+    return ['ok' => true, 'parts' => array_map(static fn($u) => $u[1], $used)];
+}
+
+function cad_loto_unstage(string $id): void {
+    $GLOBALS['cad_staged_ids']['loto'] = null;
+    if (!preg_match('/^\.loto-gen-[a-f0-9]{10}$/', $id)) return;
+    cad_rmdir_tree(CAD_DESIGNS . '/' . $id);
+    cad_rmdir_tree(CAD_EXPORTS . '/' . $id);
+}
+
+function cad_loto_build(string $json, string $stl, ?string $sc = null, ?string $mf = null): array {
+    $dir = dirname($stl);
+    if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) return ['ok' => false, 'error' => 'Could not create the export folder.'];
+    $argv = [CAD_CLI, 'run', $json, '--out', $stl];
+    if ($sc !== null) array_push($argv, '--save', $sc);
+    if ($mf !== null) array_push($argv, '--out', $mf);
+    array_push($argv, '--validation', 'off');
+    $run = cad_proc($argv, dirname($json), CAD_BUILD_TIMEOUT);
+    if ($run['code'] !== 0 || !is_file($stl) || filesize($stl) <= 84 || ($sc !== null && (!is_file($sc) || filesize($sc) < 16))) {
+        if (!empty($run['timed_out'])) return ['ok' => false, 'error' => cad_job_timeout_message('loto-placard')];
+        $msg = trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']);
+        return ['ok' => false, 'error' => 'SolidCraft could not build the LOTO placard.' . ($msg !== '' ? ' ' . cad_format_cli_error($msg) : '')];
+    }
+    return ['ok' => true];
+}
+
+function cad_loto_is_pla(string $presetId): bool {
+    return str_contains($presetId, '-pla-');
+}
+
+/** PLA by default, PETG when selected. Maps the nozzle choice onto a PLA or PETG preset. */
+function cad_loto_preset(array $in, string $presetId): string {
+    $mat = (string)($in['print_material'] ?? '');
+    if ($mat === '' && cad_print_preset_is_petg($presetId)) $mat = 'petg';
+    if ($mat !== 'petg') $mat = 'pla';
+    $setup = function_exists('cad_nozzle_generator_request') ? cad_nozzle_generator_request($in['nozzle'] ?? null) : '06hf';
+    $dia = function_exists('cad_nozzle_setups') ? (string)(cad_nozzle_setups()[$setup]['diameter'] ?? '0.6') : '0.6';
+    $noz = $dia === '0.6' ? '06' : ($dia === '0.4' ? '04' : '08');
+    $want = 'x2d-' . $noz . '-' . $mat . ($noz === '04' ? '-detail' : '-fast');
+    $presets = cad_3mf_presets();
+    if (isset($presets[$want])) return $want;
+    $fallback = 'x2d-06-' . $mat . '-fast';
+    return isset($presets[$fallback]) ? $fallback : $presetId;
+}
+
+function cad_loto_material_field(array $in, string $printId): string {
+    $petg = (($in['print_material'] ?? '') === 'petg') || cad_print_preset_is_petg($printId);
+    return '<label>Material<select name="print_material" id="loto-print-material">'
+        . '<option value="pla"' . ($petg ? '' : ' selected') . '>PLA (default)</option>'
+        . '<option value="petg"' . ($petg ? ' selected' : '') . '>PETG</option>'
+        . '</select></label>';
+}
+
+
+function cad_loto_handle_post(array $user): string {
+    if (cad_job_current() === null && !cad_csrf_ok()) return 'The form expired. Reload the page and try again.';
+    require_once __DIR__ . '/autoname.php';
+    $r = cad_loto_resolve($_POST);
+    if (!$r['ok']) return implode(' ', $r['errors']);
+    $s = $r['spec'];
+    $action = (string)($_POST['action'] ?? '');
+    if (!in_array($action, ['3mf', 'stl', 'sc', 'save', 'render'], true)) return 'Unknown action.';
+    $presets = cad_3mf_presets();
+    $presetId = is_string($_POST['print_preset'] ?? null) ? $_POST['print_preset'] : '';
+    $presetId = cad_loto_preset($_POST, $presetId);
+
+    $names = null; $visibility = null;
+    if ($action === 'save') {
+        $names = cad_autoname_for_save(cad_loto_names($s), $_POST);
+        if (!$names['ok']) return $names['error'];
+        if (file_exists(CAD_DESIGNS . '/' . $names['slug'])) {
+            if (!cad_can_view_project($names['slug'], $user)) return 'That project name is not available. Choose another project name.';
+            return 'A project named ' . $names['slug'] . ' already exists. Choose another project name.';
+        }
+        $visibility = cad_requested_visibility($_POST);
+        if ($visibility === null) return 'Visibility must be public or private.';
+    }
+
+    $base = cad_loto_names($s)['slug'];
+    $id = '.loto-gen-' . bin2hex(random_bytes(5));
+    $tmp = CAD_DESIGNS . '/' . $id;
+    if (!mkdir($tmp, 0775, true) && !is_dir($tmp)) return 'Could not create a temporary folder.';
+    $GLOBALS['cad_staged_ids']['loto'] = $id;
+    register_shutdown_function(static function () use ($id): void { cad_loto_unstage($id); });
+    try {
+        cad_job_stage_safe('Generating design', 5);
+        $json = $tmp . '/' . $base . '.json';
+        if (file_put_contents($json, cad_loto_json($s)) === false) return 'Could not write the generated design.';
+        cad_job_stage_safe('Building with solidcraft-cli', 10, $action === 'save' ? ['build', 'pack', 'save'] : ($action === '3mf' ? ['build', 'pack'] : ['build']));
+        $stl = CAD_EXPORTS . '/' . $id . '/' . $base . '/' . $base . '.stl';
+        $sc = $tmp . '/' . $base . '.sc';
+        $scm = $tmp . '/' . $base . '-bodies.3mf';
+        $needSc = $action === 'save' || $action === 'sc';
+        $needMf = $s['color_mode'] === 'multicolor' && in_array($action, ['3mf', 'save'], true);
+        $b = cad_loto_build($json, $stl, $needSc ? $sc : null, $needMf ? $scm : null);
+        if (!$b['ok']) return (string)$b['error'];
+
+        if ($action === 'stl') { cad_job_deliver($stl, $base . '.stl', 'model/stl'); return ''; }
+        if ($action === 'sc') { cad_job_deliver($sc, $base . '.sc', 'application/octet-stream'); return ''; }
+        if ($action === 'render') {
+            cad_job_stage_safe('Rendering preview', 75, ['build']);
+            $png = $tmp . '/' . $base . '.png';
+            $shot = cad_thumb_render($stl, $png);
+            if (!$shot['ok']) return $shot['error'];
+            $jobId = cad_job_current();
+            if ($jobId === null) {
+                header('Content-Type: image/png'); header('Cache-Control: no-store');
+                readfile($png); cad_loto_unstage($id); exit;
+            }
+            if (!@copy($png, cad_job_dir($jobId) . '/preview.png')) return 'Could not store the preview image.';
+            cad_job_update($jobId, ['state' => 'done', 'stage' => 'Preview ready', 'percent' => 100, 'preview' => true, 'finished' => microtime(true)]);
+            return '';
+        }
+
+        $dest = $tmp . '/' . $base . '.3mf';
+        $built = cad_build_multiplate_3mf($id, [['rel' => $id . '/' . $base . '.json', 'name' => cad_loto_names($s)['title']]], $dest, ['preset' => $presetId, 'fuzzy_skin' => cad_fuzzy_skin_enabled($_POST)]);
+        if (!$built['ok'] || !is_file($dest)) return 'Could not build the .3mf: ' . (string)($built['error'] ?? 'unknown error');
+        if ($needMf) {
+            $col = cad_loto_color_3mf($dest, $scm);
+            if (!$col['ok']) return (string)$col['error'];
+        }
+        $dl = $base . (cad_loto_is_pla($presetId) ? '-pla' : (cad_print_preset_is_petg($presetId) ? '-petg' : '')) . '.3mf';
+        if ($action === '3mf') { cad_job_deliver($dest, $dl, 'model/3mf'); return ''; }
+
+        $slug = $names['slug']; $dir = CAD_DESIGNS . '/' . $slug;
+        if (file_exists($dir) || !mkdir($dir, 0775)) return 'Could not create the project folder.';
+        if (!cad_initialize_project_access($slug, $user, $visibility) || !mkdir($dir . '/print-files', 0775, true)) {
+            cad_rmdir_tree($dir); return 'Could not create the project folder.';
+        }
+        $params = cad_fuzzy_skin_params(cad_loto_params($s), $_POST);
+        $params['print_material'] = cad_loto_is_pla($presetId) ? 'pla' : (cad_print_preset_is_petg($presetId) ? 'petg' : 'pla');
+        $ok = copy($json, $dir . '/' . $base . '.json')
+          && copy($dest, $dir . '/print-files/' . $dl)
+          && copy($sc, $dir . '/' . $base . '.sc')
+          && copy(__FILE__, $dir . '/generate_loto_placard.php')
+          && copy(__DIR__ . '/size_labels.php', $dir . '/size_labels.php')
+          && file_put_contents($dir . '/generator-params.json', json_encode($params, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n") !== false;
+        if (!$ok) { cad_rmdir_tree($dir); return 'Could not write the project files.'; }
+
+        $readme = '# ' . $names['title'] . "\n\n" . cad_loto_description($s) . "\n\n";
+        foreach (cad_loto_rows($s) as $row) $readme .= '- **' . $row[0] . ':** ' . $row[1] . "\n";
+        $readme .= "\n## Printing\n\nPrint preset: " . $presetId . ". Print with the face down on the bed so the lettering is bed-smooth. The lock tab rises from the top edge. No supports needed. Brim stays on.\n\n"
+          . "In the multicolor .3mf the white placard, red artwork and black artwork are separate parts of one object, assigned to filament slots 1 (white), 2 (red) and 3 (black).\n\n"
+          . "Regenerate with:\n\n    php generate_loto_placard.php generator-params.json " . $base . ".json\n\n    solidcraft-cli run " . $base . ".json --out " . $base . ".stl --save " . $base . ".sc\n";
+        file_put_contents($dir . '/README.md', $readme);
+
+        $mat = cad_loto_is_pla($presetId) ? 'PLA' : (cad_print_preset_is_petg($presetId) ? 'PETG' : 'PLA');
+        $meta = cad_project_meta($slug);
+        $meta['title'] = $names['title'];
+        $meta['status'] = 'Draft';
+        $meta['printer'] = 'Bambu Lab X2D';
+        $meta['material'] = $mat;
+        $meta['description'] = cad_loto_description($s);
+        $meta['tags'] = array_values(array_unique(array_filter(array_map('cad_tag_slug', ['loto', 'lockout-tagout', 'placard', strtolower($mat), 'bambu-x2d']))));
+        $meta['notes'] = "Generated by the CAD Repo LOTO Placard Generator.\nGenerator: generate_loto_placard.php with size_labels.php and generator-params.json.\nPrint preset: " . (string)($presets[$presetId]['label'] ?? $presetId) . '.';
+        $meta['generator'] = ['name' => 'loto-placard', 'script' => 'generate_loto_placard.php', 'print_preset' => $presetId, 'print_material' => strtolower($mat), 'nozzle' => cad_nozzle_generator_request($_POST['nozzle'] ?? null), 'parameters' => $params];
+        $meta['visibility'] = $visibility;
+        $meta['owner'] = cad_owner_identity($user);
+        cad_project_meta_write($slug, $meta);
+        cad_project_stamp_creator($slug, $user);
+        cad_stamp_solidcraft_version($slug);
+
+        $projectExport = CAD_EXPORTS . '/' . $slug . '/' . $base;
+        if (is_dir($projectExport) || mkdir($projectExport, 0775, true)) {
+            @copy($stl, $projectExport . '/' . $base . '.stl');
+        }
+        if (function_exists('cad_thumb_update')) {
+            cad_job_stage_safe('Rendering thumbnail', 92);
+            $thumbSource = cad_thumb_source($slug);
+            $fresh = $thumbSource !== null ? ['_path_' . $thumbSource['path'] => $stl] : [];
+            cad_thumb_update($slug, 'auto', $fresh);
+        }
+        $c = cad_git_commit_paths([$slug], mb_substr($names['message'], 0, 200), $user);
+        if (function_exists('cad_revision_auto_initial')) cad_revision_auto_initial($slug, $user);
+        cad_loto_unstage($id);
+        [$msg, $kind] = cad_commit_note($c, 'Saved ' . $slug . ' to CAD Repo and committed it.');
+        cad_flash($msg, $kind);
+        cad_job_finish_redirect('/project/' . rawurlencode($slug), 'Saved ' . $slug . ' to CAD Repo.');
+    } finally {
+        cad_loto_unstage($id);
+    }
+    return '';
+}
+
+
+function cad_loto_svg(array $s): string {
+    $W = (float)$s['tag_w']; $H = (float)$s['tag_h'];
+    $items = $s['layout']['items'];
+    $out = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 ' . ($W + 8) . ' ' . ($H + 8) . '" style="width:100%;max-width:360px;height:auto;background:#ddd">';
+    $pts = static function (array $poly) use ($H): string {
+        return implode(' ', array_map(static fn($q) => round($q[0], 2) . ',' . round($H - $q[1], 2), $poly));
+    };
+    $out .= '<polygon points="' . $pts(cad_loto_outline($s)) . '" fill="#f7f7f7" stroke="#999"/>';
+    foreach (['red', 'black'] as $color) {
+        foreach ($items as $it) {
+            if ($it['color'] !== $color || $it['kind'] === 'text') continue;
+            $poly = $it['kind'] === 'stadium' ? cad_loto_stadium((float)$it['cx'], (float)$it['cy'], (float)$it['w'], (float)$it['h']) : $it['pts'];
+            $fill = !empty($it['hole']) ? '#f7f7f7' : ($color === 'red' ? '#d71920' : '#111');
+            $out .= '<polygon points="' . $pts($poly) . '" fill="' . $fill . '"/>';
+        }
+    }
+    foreach ($items as $it) {
+        if ($it['kind'] !== 'text') continue;
+        $fill = $it['color'] === 'white' ? '#fff' : ($it['color'] === 'red' ? '#d71920' : '#111');
+        $anchor = ($it['align'] ?? 'center') === 'left' ? 'start' : (($it['align'] ?? '') === 'right' ? 'end' : 'middle');
+        $out .= '<text x="' . round((float)$it['x'], 2) . '" y="' . round($H - (float)$it['y'], 2) . '" font-size="' . round((float)$it['h'] * 1.25, 2) . '" font-family="Arial, sans-serif" font-weight="' . (!empty($it['bold']) ? '700' : '400') . '" text-anchor="' . $anchor . '" dominant-baseline="middle" fill="' . $fill . '">' . cad_h((string)$it['text']) . '</text>';
+    }
+    return $out . '</svg>';
+}
+
+function cad_loto_page(array $user): void {
+    require_once __DIR__ . '/autoname.php';
+    $method = (string)($_SERVER['REQUEST_METHOD'] ?? 'GET');
+    $action = $method === 'POST' ? (string)($_POST['action'] ?? '') : '';
+    if ($action === 'autoname') {
+        header('Content-Type: application/json');
+        if (!cad_csrf_ok()) {
+            cad_session_release(); http_response_code(400);
+            echo json_encode(['ok' => false, 'errors' => ['The form expired. Reload the page and try again.']]);
+            exit;
+        }
+        cad_session_release();
+        $r = cad_loto_resolve($_POST);
+        $auto = cad_loto_names($r['spec']);
+        echo json_encode(['autoname' => function_exists('cad_autoname_payload') ? cad_autoname_payload($auto) : $auto], JSON_UNESCAPED_SLASHES);
+        exit;
+    }
+    cad_gen_sweep();
+    $in = $_GET; $error = '';
+    if ($method === 'POST') {
+        $in = $_POST;
+        $error = cad_job_handle_generator_post('loto-placard', $user) ?? '';
+    }
+    $r = cad_loto_resolve($in); $s = $r['spec'];
+    if (!$r['ok'] && $error === '') $error = implode(' ', $r['errors']);
+    $printPresets = cad_3mf_presets();
+    $printId = cad_loto_preset($in, is_string($in['print_preset'] ?? null) ? $in['print_preset'] : '');
+
+    $h = '<div class="bracket-page loto-page"><h1>LOTO Placard Generator</h1>' . cad_gensave_banner($user)
+      . '<p class="muted">A lockout/tagout danger placard based on the Master Lock 497A tag. The face prints down on the bed, and the top end turns up 90&deg; into a tab with two holes for the padlock shackle.</p>'
+      . '<p class="small muted">OSHA 1910.147(c)(5): tags must be durable, standardized within the facility (color, shape or size, print and format), identify the employee who applied them, and, when used without a lock, be attached with a non-reusable, hand-attachable, self-locking device rated at least 50 lb. 1910.145(f) and ANSI Z535 set the DANGER header colors. A tag hung on the lock shackle is secured by the lock. Your employer\'s LOTO program must accept the design.</p>';
+    if ($error !== '') $h .= '<p class="flash err">' . cad_h($error) . '</p>';
+    foreach ($r['warnings'] as $w) $h .= '<p class="flash warn">' . cad_h($w) . '</p>';
+    foreach ($s['layout']['notes'] as $w) $h .= '<p class="flash warn">' . cad_h($w) . '</p>';
+    $h .= '<form method="post" action="' . cad_h(cad_url('/loto-placard')) . '" id="loto-placard-form">';
+    $h .= '<input type="hidden" name="csrf" value="' . cad_h(cad_csrf()) . '">';
+    $number = static function (string $key, string $label, float $min, float $max, string $step, string $hint = '') use ($s): string {
+        return '<label>' . cad_h($label) . '<input type="number" name="' . $key . '" min="' . $min . '" max="' . $max . '" step="' . $step . '" value="' . cad_h(cad_loto_fmt((float)$s[$key], 2)) . '">'
+          . ($hint !== '' ? '<span class="small muted">' . cad_h($hint) . '</span>' : '') . '</label>';
+    };
+    $select = static function (string $key, string $label, array $opts, string $hint = '') use ($s): string {
+        $o = '<label>' . cad_h($label) . '<select name="' . cad_h($key) . '">';
+        foreach ($opts as $k => $v) $o .= '<option value="' . cad_h((string)$k) . '"' . ((string)$k === (string)$s[$key] ? ' selected' : '') . '>' . cad_h($v) . '</option>';
+        return $o . '</select>' . ($hint !== '' ? '<span class="small muted">' . cad_h($hint) . '</span>' : '') . '</label>';
+    };
+    $check = static function (string $key, string $label) use ($s): string {
+        return '<label class="check"><input type="hidden" name="' . $key . '" value="0"><input type="checkbox" name="' . $key . '" value="1"' . ($s[$key] ? ' checked' : '') . '> ' . cad_h($label) . '</label>';
+    };
+    $text = static function (string $key, string $label, string $ph = '') use ($s): string {
+        return '<label>' . cad_h($label) . '<input type="text" name="' . $key . '" maxlength="120" placeholder="' . cad_h($ph) . '" value="' . cad_h((string)$s[$key]) . '"></label>';
+    };
+
+    $h .= '<div class="bracket-layout"><div class="bracket-form-col">';
+    $h .= '<section class="panel"><h2>1. Dimensions</h2><div class="bracket-fields">';
+    $h .= $number('tag_w', 'Tag width (mm)', 40, 200, '0.5', 'Master Lock 497A: 3-1/8 in (79 mm).');
+    $h .= $number('tag_h', 'Tag height (mm)', 60, 250, '0.5', 'Master Lock 497A: 5-3/4 in (146 mm).');
+    $h .= $number('thickness', 'Plate thickness (mm)', 1.2, 6, '0.1', 'Default 2.2 mm.');
+    $h .= $number('corner_clip', 'Top corner clip (mm)', 0, 40, '0.5');
+    $h .= $number('corner_r', 'Bottom corner radius (mm)', 0, 20, '0.5');
+    $h .= $number('inlay_depth', 'Inlay / relief depth (mm)', 0.2, 1.2, '0.1', 'Color depth in the face. Default 0.5 mm.');
+    $h .= $select('color_mode', 'Colors', ['multicolor' => 'White, red and black (separate parts)', 'single' => 'Single color']);
+    $h .= $select('single_style', 'Single-color style', ['debossed' => 'Debossed into the face', 'embossed' => 'Embossed on the back (face stays flat)']);
+    $h .= '<div>' . $check('stripes', 'Diagonal hazard stripes') . '</div>';
+    $h .= '</div></section>';
+
+    $h .= '<section class="panel"><h2>2. Lock tab</h2><div class="bracket-fields">';
+    $h .= $number('shank_d', 'Shackle diameter (mm)', 2, 15, '0.05', 'Master Lock 410: 1/4 in (6.35 mm).');
+    $h .= $number('hole_d', 'Hole diameter (mm)', 2.5, 18, '0.1', 'Default 7.2 mm.');
+    $h .= $number('hole_spacing', 'Hole center spacing (mm)', 8, 80, '0.1', 'Inside shackle width plus one shackle diameter. Default 25.5 mm.');
+    $h .= $number('tab_w', 'Tab width (mm)', 15, 200, '0.5');
+    $h .= $number('tab_t', 'Tab thickness (mm)', 0, 8, '0.1', '0 uses the plate thickness.');
+    $h .= $number('hole_clear', 'Clearance from plate to hole (mm)', 0.5, 15, '0.1');
+    $h .= $number('tab_edge', 'Material above holes (mm)', 1.5, 15, '0.1');
+    $h .= $number('gusset', 'Gusset size (mm)', 0, 20, '0.5', '0 removes the gussets.');
+    $h .= $number('bend_fillet', 'Bend fillet (mm)', 0, 5, '0.1');
+    $h .= '</div></section>';
+
+    $h .= '<section class="panel"><h2>3. Text fields</h2><div class="bracket-fields">';
+    $h .= $text('legend', 'Legend', 'DO NOT OPERATE');
+    $h .= '<label>Removal note<textarea name="removed_by" rows="2" maxlength="120">' . cad_h((string)$s['removed_by']) . '</textarea></label>';
+    $h .= $text('field_name', 'Name', 'Your name');
+    $h .= $text('field_company', 'Company', 'Company');
+    $h .= $text('field_phone', 'Phone', '(000) 000-0000');
+    $h .= $text('field_dept', 'Department', 'Department');
+    $h .= '<div>' . $check('show_dept', 'Department line') . '<br>' . $check('show_expected', 'Expected completion line') . '</div>';
+    $h .= $text('footer', 'Footer text (optional)', '');
+    $h .= '<p class="small muted">Empty name, company, phone and department fields print placeholder text. Long text shrinks to fit.</p>';
+    $h .= '</div></section></div>';
+
+    $rows = '';
+    foreach (cad_loto_rows($s) as $row) $rows .= '<tr><th>' . cad_h($row[0]) . '</th><td>' . cad_h($row[1]) . '</td></tr>';
+    $h .= '<div class="bracket-side-col"><section class="panel"><h2>Preview</h2><h3>Face</h3>' . cad_loto_svg($s)
+      . '<div class="actions preview-actions"><button class="btn secondary" type="submit" name="action" value="render">Preview 3D</button></div></section>'
+      . '<section class="panel"><h2>Spec summary</h2><table class="spec-table"><tbody>' . $rows . '</tbody></table></section></div>';
+
+    $h .= '<section class="panel gen-print-panel" id="gen-print-settings"><h2>4. Print settings</h2><div class="bracket-fields">';
+    $h .= cad_loto_material_field($in, $printId);
+    $pp = '<label>Print preset<select name="print_preset">';
+    foreach ($printPresets as $k => $p) {
+        if (!str_contains((string)$k, '-pla-') && !str_contains((string)$k, '-petg-')) continue;
+        $pp .= '<option value="' . cad_h((string)$k) . '"' . ((string)$k === $printId ? ' selected' : '') . '>' . cad_h((string)$p['label']) . '</option>';
+    }
+    $pp .= '</select></label>';
+    $h .= $pp;
+    $h .= cad_fuzzy_skin_field($in);
+    $h .= cad_nozzle_generator_field($in);
+    $h .= '<p class="small muted">Brim stays on (preset brim). Print face down. No supports needed. Fuzzy skin is off by default.</p></div></section>';
+
+    $h .= '<section class="panel gen-final-panel"><h2>5. Generate / Save</h2>';
+    $h .= '<div class="actions preview-actions"><button class="btn secondary" type="submit" name="action" value="render">Preview</button></div>';
+    $h .= '<div class="actions"><button class="btn" type="submit" name="action" value="3mf">Download .3MF</button><button class="btn secondary" type="submit" name="action" value="stl">Download .STL</button><button class="btn secondary" type="submit" name="action" value="sc">Download SolidCraft .sc</button></div>';
+    if (function_exists('cad_autoname_fields')) $h .= cad_autoname_fields(cad_autoname_payload(cad_loto_names($s)), $in);
+    $h .= cad_visibility_select((string)(is_string($in['visibility'] ?? null) ? $in['visibility'] : 'private'));
+    $h .= cad_gensave_buttons('<button class="btn" type="submit" name="action" value="save">Save to CAD Repo as Project</button>', $user) . '</div>';
+    $h .= '<p class="small muted">Saving creates a project with the SolidCraft design, a Bambu Studio .3mf, the generator script and its parameters, a thumbnail, and Rev A.</p></section></div></form></div>';
+    if (function_exists('cad_autoname_js')) $h .= cad_autoname_js();
+    $h .= cad_job_progress_js();
+    cad_layout('LOTO Placard Generator', $h, $user, '/loto-placard');
+}
+
+if (PHP_SAPI === 'cli' && isset($_SERVER['SCRIPT_FILENAME']) && realpath($_SERVER['SCRIPT_FILENAME']) === __FILE__) {
+    if (($argc ?? 0) < 3) { fwrite(STDERR, "Usage: php generate_loto_placard.php generator-params.json output.json\n"); exit(1); }
+    $input = json_decode((string)file_get_contents($argv[1]), true);
+    if (!is_array($input)) { fwrite(STDERR, "Could not read parameters.\n"); exit(1); }
+    $result = cad_loto_resolve($input);
+    if (!$result['ok']) { fwrite(STDERR, implode("\n", $result['errors']) . "\n"); exit(1); }
+    file_put_contents($argv[2], cad_loto_json($result['spec']));
+    echo "ok\n";
+}

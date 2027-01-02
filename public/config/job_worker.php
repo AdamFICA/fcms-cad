@@ -15,6 +15,7 @@ require_once __DIR__ . '/bins.php';
 require_once __DIR__ . '/gridfinity_bases.php';
 require_once __DIR__ . '/tool_holders.php';
 require_once __DIR__ . '/drill_index.php';
+require_once __DIR__ . '/loto_placard.php';
 require_once __DIR__ . '/tool_outline.php';
 require_once __DIR__ . '/jobs.php';
 
@@ -104,13 +105,13 @@ try {
     }
     $_POST = $post;
     $action = (string)($post['action'] ?? '');
-    $resolve = $generator === 'drill-index' ? cad_di_resolve($post) : ($generator === 'gridfinity-base' ? cad_gbase_resolve($post) : ($generator === 'tool-outline' ? cad_to_resolve($post) : ($generator === 'tool-holder' ? cad_th_resolve($post) : ($generator === 'bin' ? cad_bin_resolve($post) : ($generator === 'bit-holder' ? cad_bit_resolve($post) : cad_bracket_resolve($post))))));
+    $resolve = $generator === 'loto-placard' ? cad_loto_resolve($post) : ($generator === 'drill-index' ? cad_di_resolve($post) : ($generator === 'gridfinity-base' ? cad_gbase_resolve($post) : ($generator === 'tool-outline' ? cad_to_resolve($post) : ($generator === 'tool-holder' ? cad_th_resolve($post) : ($generator === 'bin' ? cad_bin_resolve($post) : ($generator === 'bit-holder' ? cad_bit_resolve($post) : cad_bracket_resolve($post)))))));
     if (!$resolve['ok']) {
         cad_job_update($id, ['state' => 'failed', 'stage' => 'Failed', 'error' => implode(' ', $resolve['errors'])]);
         exit(0);
     }
     cad_job_update($id, ['phase_estimates' => cad_job_estimate($generator, $resolve['spec'], $action)]);
-    $error = $generator === 'drill-index' ? cad_di_handle_post($user) : ($generator === 'gridfinity-base' ? cad_gbase_handle_post($user) : ($generator === 'tool-outline' ? cad_to_handle_post($user) : ($generator === 'tool-holder' ? cad_th_handle_post($user) : ($generator === 'bin' ? cad_bin_handle_post($user) : ($generator === 'bit-holder' ? cad_bit_handle_post($user) : cad_bracket_handle_post($user))))));
+    $error = $generator === 'loto-placard' ? cad_loto_handle_post($user) : ($generator === 'drill-index' ? cad_di_handle_post($user) : ($generator === 'gridfinity-base' ? cad_gbase_handle_post($user) : ($generator === 'tool-outline' ? cad_to_handle_post($user) : ($generator === 'tool-holder' ? cad_th_handle_post($user) : ($generator === 'bin' ? cad_bin_handle_post($user) : ($generator === 'bit-holder' ? cad_bit_handle_post($user) : cad_bracket_handle_post($user)))))));
     cad_job_cleanup_staging();
     $job = cad_job_read($id);
     if ($job !== null && in_array($job['state'] ?? '', ['queued', 'running'], true)) {

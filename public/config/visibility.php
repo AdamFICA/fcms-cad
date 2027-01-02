@@ -206,7 +206,7 @@ function cad_guard_project_request(string $path, string $method): void {
             cad_guard_file_path($kind === 'export' ? CAD_EXPORTS : CAD_DESIGNS, $_GET['path'] ?? '');
         }
     }
-    if (($path === '/brackets' || $path === '/bit-holder' || $path === '/bin' || $path === '/tool-holder' || $path === '/tool-outline' || $path === '/gridfinity-base') && $method === 'POST' && ($_POST['action'] ?? '') === 'save') {
+    if (($path === '/brackets' || $path === '/bit-holder' || $path === '/bin' || $path === '/tool-holder' || $path === '/tool-outline' || $path === '/gridfinity-base' || $path === '/drill-index') && $method === 'POST' && ($_POST['action'] ?? '') === 'save') {
         $p = $_POST['project_slug'] ?? '';
         if (is_string($p)) {
             $slug = strtolower(trim($p));

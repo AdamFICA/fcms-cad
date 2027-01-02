@@ -985,6 +985,7 @@ function cad_print_generator_routes(): array {
         'gridfinity-base' => '/gridfinity-base',
         'bit-holder' => '/bit-holder',
         'tool-holder' => '/tool-holder',
+        'drill-index' => '/drill-index',
         'tool-outline' => '/tool-outline',
         'bracket-generator' => '/brackets',
     ];

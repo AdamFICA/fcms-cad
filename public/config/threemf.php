@@ -552,7 +552,7 @@ function cad_ensure_stl(string $slug, string $designRel): array {
     }
     $argv = [CAD_CLI, 'run', $src, '--out', $stl];
     // Generator staging folders (.bit-gen-*, .bracket-gen-*).
-    if (str_starts_with($slug, '.bit-gen-') || str_starts_with($slug, '.bracket-gen-') || str_starts_with($slug, '.bin-gen-') || str_starts_with($slug, '.outline-gen-')) {
+    if (str_starts_with($slug, '.bit-gen-') || str_starts_with($slug, '.bracket-gen-') || str_starts_with($slug, '.bin-gen-') || str_starts_with($slug, '.outline-gen-') || str_starts_with($slug, '.drill-gen-')) {
         // Generator designs are machine-built; skipping the per-feature full
         // check cuts large bit holders from minutes to under a minute.
         $argv[] = '--validation';
@@ -561,7 +561,7 @@ function cad_ensure_stl(string $slug, string $designRel): array {
     $run = cad_proc($argv, $outDir, CAD_BUILD_TIMEOUT);
     if ($run['code'] !== 0 || !is_file($stl) || filesize($stl) <= 84) {
         if (!empty($run['timed_out'])) {
-            $gen = str_starts_with($slug, '.bit-gen-') ? 'bit-holder' : (str_starts_with($slug, '.bracket-gen-') ? 'brackets' : (str_starts_with($slug, '.bin-gen-') ? 'bin' : (str_starts_with($slug, '.outline-gen-') ? 'tool-outline' : 'project')));
+            $gen = str_starts_with($slug, '.drill-gen-') ? 'drill-index' : (str_starts_with($slug, '.bit-gen-') ? 'bit-holder' : (str_starts_with($slug, '.bracket-gen-') ? 'brackets' : (str_starts_with($slug, '.bin-gen-') ? 'bin' : (str_starts_with($slug, '.outline-gen-') ? 'tool-outline' : 'project'))));
             return ['ok' => false, 'error' => cad_job_timeout_message($gen)];
         }
         $msg = trim($run['stderr'] !== '' ? $run['stderr'] : $run['stdout']);
@@ -887,7 +887,7 @@ function cad_fuzzy_skin_project_enabled(string $slug): bool {
         return false;
     }
     $name = (string)($doc['generator']['name'] ?? '');
-    if (!in_array($name, ['gridfinity-bin', 'gridfinity-base', 'bit-holder', 'tool-holder', 'tool-outline'], true)) {
+    if (!in_array($name, ['gridfinity-bin', 'gridfinity-base', 'bit-holder', 'tool-holder', 'tool-outline', 'drill-index'], true)) {
         return false;
     }
     $params = $doc['generator']['parameters'] ?? null;

@@ -144,7 +144,7 @@ function cad_gensave_is_generated(string $rel): bool {
     if ($rel === 'project.json' || str_starts_with($rel, 'photos/')) {
         return false;
     }
-    if (in_array($rel, ['generator-params.json', 'README.md', 'outline-top-view.svg', 'outline-photo.jpg', 'outline-photo.png', 'tool_outline_multi.php', 'tool_outline_magnets.php'], true)) {
+    if (in_array($rel, ['generator-params.json', 'README.md', 'outline-top-view.svg', 'outline-photo.jpg', 'outline-photo.png', 'tool_outline_multi.php', 'tool_outline_magnets.php', 'size_labels.php'], true)) {
         return true;
     }
     if (preg_match('#^generate_[a-z0-9_]+\.php$#', $rel)) {

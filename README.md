@@ -68,6 +68,10 @@ The `commit` always names the snapshot itself. Recording the revision, or editin
 - New projects created with New design, Upload, or the Bit Holder, Shipping Brackets and Gridfinity Bin generators start as Rev A automatically. When the automatic thumbnail is committed right after creation, Rev A moves forward to that commit so it includes the thumbnail.
 - Visibility rules apply unchanged: revisions, revision pages and revision downloads of a private project return 404 to anyone who is not the owner or an admin. Revision labels and file paths are validated strictly, and only files inside that project at that revision's commit can be read.
 
+## Drill Bit Index Generator
+
+/cad/drill-index builds a compact Gridfinity index with stepped rows of angled drill bit holes, crush ribs and size labels. It selects the smallest fitting grid from the requested row split and lean. Default bit lengths follow DIN 338. Saved projects include generate_drill_index.php, size_labels.php and generator-params.json.
+
 ## Tool Holder Generator
 
 /cad/tool-holder builds parametric Gridfinity holders for pliers, combination wrenches, or a mix of both. It loads presets, sizes slots for each tool, checks the drawer height, and reports end and side overhang. The optional edge trim shifts the slots to fit more tools. Saved projects include generate_tool_holder.php and generator-params.json.

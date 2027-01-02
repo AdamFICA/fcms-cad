@@ -525,35 +525,61 @@ function cad_loto_rows(array $s): array {
  */
 function cad_loto_color_3mf(string $bambu, string $sc3mf): array {
     cad_loto_dep('zip.php', 'cad_zip_read');
-    $src = cad_zip_read($sc3mf);
-    if (!isset($src['3D/3dmodel.model'])) return ['ok' => false, 'error' => 'SolidCraft did not write a 3MF model.'];
-    $xml = $src['3D/3dmodel.model'];
-    $groups = ['white' => [], 'red' => [], 'black' => []];
-    if (!preg_match_all('/<object id="(\d+)"[^>]*name="([^"]+)"[^>]*>(.*?)<\/object>/s', $xml, $mm, PREG_SET_ORDER)) {
-        return ['ok' => false, 'error' => 'Could not read the colored bodies.'];
-    }
-    $all = [];
-    foreach ($mm as $m) {
-        $name = html_entity_decode($m[2], ENT_QUOTES | ENT_XML1, 'UTF-8');
-        $key = str_starts_with($name, 'Red') ? 'red' : (str_starts_with($name, 'Black') ? 'black' : 'white');
-        preg_match_all('/<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"/', $m[3], $vv, PREG_SET_ORDER);
-        $verts = [];
-        foreach ($vv as $v) {
-            $verts[] = [(float)$v[1], (float)$v[2], (float)$v[3]];
-            $all[] = [(float)$v[1], (float)$v[2], (float)$v[3]];
+    $tmpModel = tempnam(sys_get_temp_dir(), 'lotomodel');
+    if ($tmpModel === false) return ['ok' => false, 'error' => 'Could not create a temporary file.'];
+    cad_loto_dep('zip.php', 'cad_zip_read');
+    $srcZip = cad_zip_read($sc3mf);
+    if (!isset($srcZip['3D/3dmodel.model'])) { @unlink($tmpModel); return ['ok' => false, 'error' => 'SolidCraft did not write a 3MF model.']; }
+    file_put_contents($tmpModel, $srcZip['3D/3dmodel.model']);
+    unset($srcZip);
+
+    $vertsOut = ['white' => '', 'red' => '', 'black' => ''];
+    $trisOut = ['white' => '', 'red' => '', 'black' => ''];
+    $counts = ['white' => 0, 'red' => 0, 'black' => 0];
+    $bases = ['white' => 0, 'red' => 0, 'black' => 0];
+    $minx = $miny = $minz = INF;
+    $maxx = $maxy = -INF;
+    $reader = new XMLReader();
+    if (!$reader->open($tmpModel)) { @unlink($tmpModel); return ['ok' => false, 'error' => 'Could not read the SolidCraft 3MF model.']; }
+    $key = 'white';
+    $localVerts = 0;
+    $objVerts = '';
+    $objTris = [];
+    $flush = static function () use (&$key, &$localVerts, &$objVerts, &$objTris, &$vertsOut, &$trisOut, &$counts, &$bases): void {
+        if ($objVerts === '' && !$objTris) return;
+        $vertsOut[$key] .= $objVerts;
+        foreach ($objTris as $t) {
+            $trisOut[$key] .= '<triangle v1="' . ($t[0] + $bases[$key]) . '" v2="' . ($t[1] + $bases[$key]) . '" v3="' . ($t[2] + $bases[$key]) . '"/>' . "\n";
+            $counts[$key]++;
         }
-        preg_match_all('/<triangle v1="(\d+)" v2="(\d+)" v3="(\d+)"/', $m[3], $tt, PREG_SET_ORDER);
-        $tris = [];
-        foreach ($tt as $t) $tris[] = [(int)$t[1], (int)$t[2], (int)$t[3]];
-        if ($verts && $tris) $groups[$key][] = [$verts, $tris];
+        $bases[$key] += $localVerts;
+        $objVerts = '';
+        $objTris = [];
+        $localVerts = 0;
+    };
+    while ($reader->read()) {
+        if ($reader->nodeType !== XMLReader::ELEMENT) continue;
+        if ($reader->name === 'object') {
+            $flush();
+            $name = (string)$reader->getAttribute('name');
+            $key = str_starts_with($name, 'Red') ? 'red' : (str_starts_with($name, 'Black') ? 'black' : 'white');
+        } elseif ($reader->name === 'vertex') {
+            $x = (float)$reader->getAttribute('x');
+            $y = (float)$reader->getAttribute('y');
+            $z = (float)$reader->getAttribute('z');
+            $minx = min($minx, $x); $maxx = max($maxx, $x);
+            $miny = min($miny, $y); $maxy = max($maxy, $y);
+            $minz = min($minz, $z);
+            $objVerts .= $x . ' ' . $y . ' ' . $z . "\n";
+            $localVerts++;
+        } elseif ($reader->name === 'triangle') {
+            $objTris[] = [(int)$reader->getAttribute('v1'), (int)$reader->getAttribute('v2'), (int)$reader->getAttribute('v3')];
+        }
     }
-    if (!$all || !$groups['white']) return ['ok' => false, 'error' => 'The colored bodies were not found in the 3MF.'];
-    $minx = $maxx = $all[0][0]; $miny = $maxy = $all[0][1]; $minz = $all[0][2];
-    foreach ($all as $v) {
-        $minx = min($minx, $v[0]); $maxx = max($maxx, $v[0]);
-        $miny = min($miny, $v[1]); $maxy = max($maxy, $v[1]);
-        $minz = min($minz, $v[2]);
-    }
+    $flush();
+    $reader->close();
+    @unlink($tmpModel);
+    if (!is_finite($minx) || $bases['white'] === 0) return ['ok' => false, 'error' => 'The colored bodies were not found in the 3MF.'];
     $cx = ($minx + $maxx) / 2; $cy = ($miny + $maxy) / 2;
 
     $entries = cad_zip_read($bambu);
@@ -578,30 +604,23 @@ function cad_loto_color_3mf(string $bambu, string $sc3mf): array {
     $first = true;
     $used = [];
     foreach (['white', 'red', 'black'] as $key) {
-        if (!$groups[$key]) continue;
+        if ($counts[$key] === 0) continue;
         $id = $first ? (int)$mo[1] : ++$nextId;
         $first = false;
         $used[] = [$id, $key];
         $partsXml .= '  <object id="' . $id . '" p:UUID="' . cad_uuid() . '" type="model"><mesh><vertices>' . "\n";
-        $trisOut = '';
-        $base = 0; $faces = 0;
-        foreach ($groups[$key] as [$verts, $tris]) {
-            foreach ($verts as $v) {
-                $partsXml .= '<vertex x="' . cad_fmt($v[0] - $cx) . '" y="' . cad_fmt($v[1] - $cy) . '" z="' . cad_fmt($v[2] - $minz) . '"/>' . "\n";
-            }
-            foreach ($tris as $t) {
-                $trisOut .= '<triangle v1="' . ($t[0] + $base) . '" v2="' . ($t[1] + $base) . '" v3="' . ($t[2] + $base) . '"/>' . "\n";
-                $faces++;
-            }
-            $base += count($verts);
+        foreach (explode("\n", $vertsOut[$key]) as $line) {
+            if ($line === '') continue;
+            [$x, $y, $z] = array_map('floatval', explode(' ', $line));
+            $partsXml .= '<vertex x="' . cad_fmt($x - $cx) . '" y="' . cad_fmt($y - $cy) . '" z="' . cad_fmt($z - $minz) . '"/>' . "\n";
         }
-        $partsXml .= '</vertices><triangles>' . "\n" . $trisOut . "</triangles></mesh></object>\n";
+        $partsXml .= '</vertices><triangles>' . "\n" . $trisOut[$key] . "</triangles></mesh></object>\n";
         $components .= '    <component p:path="/' . $modelKey . '" objectid="' . $id . '" p:UUID="' . cad_uuid() . '" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>' . "\n";
         $settingsParts .= '    <part id="' . $id . '" subtype="normal_part">' . "\n"
             . '      <metadata key="name" value="' . $labels[$key][0] . '"/>' . "\n"
             . '      <metadata key="extruder" value="' . $labels[$key][1] . '"/>' . "\n"
             . '      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>' . "\n"
-            . '      <mesh_stat face_count="' . $faces . '" edges_fixed="0" degenerate_facets="0" facets_removed="0" facets_reversed="0" backwards_edges="0"/>' . "\n"
+            . '      <mesh_stat face_count="' . $counts[$key] . '" edges_fixed="0" degenerate_facets="0" facets_removed="0" facets_reversed="0" backwards_edges="0"/>' . "\n"
             . "    </part>\n";
     }
     $entries[$modelKey] = $header . "<resources>\n" . $partsXml . "</resources>\n<build/>\n</model>\n";
